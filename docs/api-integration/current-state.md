@@ -90,7 +90,7 @@ The rollout's affected checks, migrations and usable rollback are required for G
 
 ### Staging handoff
 
-P6-00 and production are on hold. P6-02 continues on staging in coordination with the P6-03 workload session. Use the selected candidate above as the evidence baseline and record the actual database target for each check. Use the isolated candidate for checks that need writes while the shared target is being fenced or moved. Verify database-dependent flows again through the switched staging binding. Production remains on hold. The P5-07 candidate is parked with both admission gates closed, and its original hosted export remains preserved for supplemental observation. [Release coordination](briefs/release-coordination.md) · [P5-07 verification](baselines/2026-11-27-p507-protected/verification.md)
+P6-02 staging acceptance is complete on the recorded targets. The P6-03 workload candidate is parked. P6-00 and production remain on hold. When the shared staging database move resumes, record the exact target and verify database-dependent flows again through the switched staging binding. The P5-07 candidate is parked with both admission gates closed, and its original hosted export remains preserved for supplemental observation. [Release coordination](briefs/release-coordination.md) · [P5-07 verification](baselines/2026-11-27-p507-protected/verification.md)
 
 ## November 20 Lightsail staging update
 
