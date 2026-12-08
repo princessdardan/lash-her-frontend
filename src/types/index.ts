@@ -367,6 +367,11 @@ export interface TTrainingProgram {
   heroImage?: TSanityImage;
   heroBadges?: string[];
   slug: string;
+  previewVideo?: {
+    isReady: boolean;
+    playbackId: string | null;
+    thumbTime: number | null;
+  } | null;
   detailHeading?: string;
   detailEyebrow?: string;
   detailDescription?: string;
@@ -414,6 +419,26 @@ export interface TTrainingProgramsPage {
   title: string;
   description: string;
   trainingPrograms: TTrainingProgram[];
+}
+
+export interface TLandingPage {
+  _id: string;
+  title: string;
+  slug: string;
+  eyebrow?: string;
+  heading: string;
+  description: string;
+  heroImage?: TSanityImage;
+  body?: TPortableTextBlock[];
+  signup?: {
+    heading?: string;
+    description?: string;
+    submitLabel?: string;
+    mobileDockLabel?: string;
+    successMessage?: string;
+    privacyPolicySlug?: string;
+  };
+  seo?: { title?: string; description?: string; noIndex?: boolean };
 }
 
 export type TPolicyPageType =

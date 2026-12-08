@@ -21,6 +21,7 @@ import type {
   TProductsPage,
   TProductsGroupedCatalog,
   TPolicyPage,
+  TLandingPage,
   TPromotionCode,
   TService,
   TServiceEditorial,
@@ -47,6 +48,7 @@ const CONTROL_STRING_KEYS = new Set([
   "heroSize",
   "layout",
   "orientation",
+  "playbackId",
   "sku",
   "value",
 ]);
@@ -535,6 +537,57 @@ async function getProductsPageData(): Promise<TProductsPage | null> {
   ]);
 }
 
+async function getLandingPageBySlug(
+  slug: string,
+  options: SanityFetchOptions = {},
+): Promise<TLandingPage | null> {
+  const query = groq`*[_type == "landingPage" && slug.current == $slug][0]{
+    _id, title, "slug": slug.current, eyebrow, heading, description,
+    heroImage{ asset, hotspot, crop, alt },
+    body[]{ ..., _key },
+    signup{ heading, description, submitLabel, mobileDockLabel, successMessage, "privacyPolicySlug": privacyPolicy->slug.current },
+    seo{ title, description, noIndex }
+  }`;
+  return sanityFetch<TLandingPage | null>(
+    query,
+    { slug },
+    ["landingPage", "policyPage"],
+    options,
+  );
+}
+
+async function getAllLandingPageSlugs(): Promise<Array<{ slug: string }>> {
+  const query = groq`*[_type == "landingPage" && defined(slug.current)]{ "slug": slug.current }`;
+  return sanityFetch<Array<{ slug: string }>>(query, {}, ["landingPage"], {
+    stega: false,
+  });
+}
+
+async function getLandingPageSignupDetails(
+  slug: string,
+): Promise<Pick<TLandingPage, "_id" | "title" | "slug"> | null> {
+  const query = groq`*[_type == "landingPage" && slug.current == $slug][0]{ _id, title, "slug": slug.current }`;
+  const options = { perspective: "published", cache: "no-store" } as const;
+
+  try {
+    return await client.fetch(query, { slug }, { ...options, useCdn: false });
+  } catch (error) {
+    // Sanity returns 402 when a plan quota is exhausted. The CDN can still
+    // serve published content while the live API is blocked.
+    if (
+      !(
+        error instanceof Error &&
+        "statusCode" in error &&
+        error.statusCode === 402
+      )
+    ) {
+      throw error;
+    }
+
+    return client.fetch(query, { slug }, { ...options, useCdn: true });
+  }
+}
+
 async function getPolicyPageBySlug(
   slug: string,
   options: SanityFetchOptions = {},
@@ -560,6 +613,11 @@ async function getTrainingProgramBySlug(
     heroSubtitle,
     heroImage{ asset, hotspot, crop, alt },
     heroBadges,
+    "previewVideo": previewVideo.asset->{
+      "isReady": _type == "mux.videoAsset" && status == "ready",
+      "playbackId": data.playback_ids[policy == "public"][0].id,
+      thumbTime
+    },
     detailHeading,
     detailEyebrow,
     detailDescription,
@@ -627,7 +685,7 @@ async function getTrainingProgramBySlug(
   return sanityFetch<TTrainingProgram | null>(
     query,
     { slug },
-    ["trainingProgram"],
+    ["trainingProgram", "trainingProgramPreviewVideo"],
     options,
   );
 }
@@ -1202,6 +1260,9 @@ async function getLegacyShortCourseMigrationExport() {
 export const loaders = {
   getLegacyShortCourseMigrationExport,
   getLegacyShortCourseSlugs,
+  getLandingPageBySlug,
+  getAllLandingPageSlugs,
+  getLandingPageSignupDetails,
   getShortCourseSummary,
   getShortCourseSignupDetails,
   getShortCourseContent,
