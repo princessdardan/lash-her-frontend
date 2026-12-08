@@ -14,8 +14,9 @@ import { Button } from "@/components/ui/button";
 import {
   SquareCommerceCardForm,
   type SquareCommerceCardFormHandle,
-  type SquareCommerceTokenResult,
 } from "@/components/commerce/square-commerce-card-form";
+import { SquareAfterpayButton } from "@/components/payments/square-afterpay-button";
+import type { SquareCheckoutPayment } from "@/lib/payments/square/afterpay-policy";
 import type { publicCourseOrder } from "@/lib/course-purchases/checkout";
 import type { CourseBilling } from "@/lib/course-purchases/schema";
 import { courseBillingSchema } from "@/lib/course-purchases/billing";
@@ -68,6 +69,7 @@ const copy = {
     refundedPending: "Refund confirmed. Access removal is pending.",
     refundedStatus: "This purchase was refunded.",
     check: "Check order status",
+    retry: "Retry payment confirmation",
     quoteError: "The total could not be calculated.",
     chargeError: "The payment result is unavailable.",
     refreshError: "Payment status cannot be checked yet.",
@@ -106,6 +108,7 @@ const copy = {
     refundedPending: "Remboursement confirmé. Le retrait de l’accès est en attente.",
     refundedStatus: "Cet achat a été remboursé.",
     check: "Vérifier l’état de la commande",
+    retry: "Réessayer de confirmer le paiement",
     quoteError: "Le total n’a pas pu être calculé.",
     chargeError: "Le résultat du paiement est indisponible.",
     refreshError: "L’état du paiement ne peut pas encore être vérifié.",
@@ -179,6 +182,7 @@ export function CoursePurchaseForm({
   const [error, setError] = useState<string>();
   const [ready, setReady] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [canRetry, setCanRetry] = useState(false);
   const [acceptedTermsOrderId, setAcceptedTermsOrderId] = useState<string>();
   const hydrated = useSyncExternalStore(
     subscribeHydration,
@@ -189,9 +193,23 @@ export function CoursePurchaseForm({
   const summaryHeading = useRef<HTMLHeadingElement>(null);
   const focusAfterBillingChange = useRef(false);
   const card = useRef<SquareCommerceCardFormHandle>(null);
-  const pendingToken = useRef<SquareCommerceTokenResult | null>(null);
+  const pendingToken = useRef<SquareCheckoutPayment | null>(null);
+  const paymentBusy = useRef(false);
   const showError = useCallback((message: string) => setError(message), []);
   const showCardUnavailable = useCallback(() => setError(labels.cardError), [labels.cardError]);
+
+  function startPayment() {
+    if (paymentBusy.current) return false;
+    paymentBusy.current = true;
+    setBusy(true);
+    setError(undefined);
+    return true;
+  }
+
+  function endPayment() {
+    paymentBusy.current = false;
+    setBusy(false);
+  }
 
   async function quote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -241,7 +259,7 @@ export function CoursePurchaseForm({
     }
   }
 
-  async function charge(token: SquareCommerceTokenResult) {
+  async function charge(token: SquareCheckoutPayment) {
     if (!order) return;
     pendingToken.current = token;
     try {
@@ -252,14 +270,16 @@ export function CoursePurchaseForm({
         ...token,
       });
       setOrder(next);
-      if (next.status !== "charging") pendingToken.current = null;
+      setChecking(false);
+      setCanRetry(next.paymentRetryAvailable);
+      if (!next.paymentRetryAvailable) pendingToken.current = null;
     } catch (failure) {
       setError(
         failure instanceof Error
           ? failure.message
           : labels.chargeError,
       );
-      // Status must be checked before another card can be used on this order.
+      // Check status before preparing a different payment token.
       setChecking(true);
     }
   }
@@ -269,7 +289,10 @@ export function CoursePurchaseForm({
     setBusy(true);
     setError(undefined);
     try {
-      setOrder(await requestCourseOrder(language, labels.refreshError, undefined, order.id));
+      const next = await requestCourseOrder(language, labels.refreshError, undefined, order.id);
+      setOrder(next);
+      if (!next.paymentRetryAvailable) pendingToken.current = null;
+      setCanRetry(pendingToken.current !== null);
       setChecking(false);
     } catch (failure) {
       setError(
@@ -282,6 +305,7 @@ export function CoursePurchaseForm({
     }
   }
 
+  const termsRequired = Boolean(order?.purchaseTerms && acceptedTermsOrderId !== order.id);
   const quoteForm =
     salesOpen &&
     (!order ||
@@ -424,28 +448,45 @@ export function CoursePurchaseForm({
               />
               <Button
                 type="button"
-                disabled={busy || !ready || Boolean(order.purchaseTerms && acceptedTermsOrderId !== order.id)}
+                disabled={busy || !ready || termsRequired}
                 onClick={async () => {
-                  setBusy(true);
-                  setError(undefined);
+                  if (termsRequired || !startPayment()) return;
                   try {
-                    if (pendingToken.current)
-                      await charge(pendingToken.current);
-                    else await card.current?.tokenize();
+                    await card.current?.tokenize();
                   } catch {
                     setError(labels.cardError);
                   } finally {
-                    setBusy(false);
+                    endPayment();
                   }
                 }}
               >
                 {labels.pay(money(order.totalCents))}
               </Button>
+              {order.afterpayAvailable && (
+                <SquareAfterpayButton
+                  key={`afterpay-${order.id}`}
+                  amountCents={order.totalCents}
+                  configUrl={`${path}?config=square`}
+                  locale={language}
+                  disabled={busy || termsRequired}
+                  onStart={() => !termsRequired && startPayment()}
+                  onEnd={endPayment}
+                  onError={showError}
+                  onTokenized={async (payment) => {
+                    try {
+                      await charge(payment);
+                    } finally {
+                      endPayment();
+                    }
+                  }}
+                />
+              )}
               <Button
                 type="button"
                 variant="outline"
                 disabled={busy}
                 onClick={() => {
+                  if (paymentBusy.current) return;
                   pendingToken.current = null;
                   focusAfterBillingChange.current = true;
                   setBilling(undefined);
@@ -458,6 +499,24 @@ export function CoursePurchaseForm({
           )}
           {order.status === "charging" && (
             <p role="status">{labels.charging}</p>
+          )}
+          {salesOpen && order.paymentRetryAvailable && canRetry && !checking && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={async () => {
+                const token = pendingToken.current;
+                if (!token || !startPayment()) return;
+                try {
+                  await charge(token);
+                } finally {
+                  endPayment();
+                }
+              }}
+            >
+              {labels.retry}
+            </Button>
           )}
           {order.status === "paid" && order.access !== "active" && (
             <p role="status">

@@ -23,6 +23,8 @@ import {
   type SquarePayment,
   type SquareRefund,
 } from "@/lib/payments/square/payments-client";
+import type { SquarePaymentMethod } from "@/lib/payments/square/afterpay-policy";
+import { matchesCoursePaymentTender } from "./afterpay";
 import { PurchaseDependencyError } from "./course-api";
 import { rateTableRefundTax, rateTableTaxReference, readCourseTaxComponents } from "./tax";
 import { purchaseJobKey, type JobDetails } from "./job-key";
@@ -133,6 +135,7 @@ export async function reserveCourseCharge(
   id: string,
   customerId: string,
   fingerprint: string,
+  method: SquarePaymentMethod,
   acceptedTermsVersion?: string,
   squareOrderId?: string,
 ) {
@@ -158,6 +161,7 @@ export async function reserveCourseCharge(
           .set({
             status: "charging",
             sourceFingerprint: fingerprint,
+            paymentMethod: method,
             termsAcceptedAt: order.purchaseTerms ? new Date() : null,
             squareOrderId,
           })
@@ -169,6 +173,7 @@ export async function reserveCourseCharge(
         order.status === "charging" &&
         !order.squarePaymentId &&
         order.sourceFingerprint === fingerprint &&
+        (order.paymentMethod ?? "card") === method &&
         order.quoteExpiresAt.getTime() > Date.now()
       )
         return { order, send: true };
@@ -364,6 +369,12 @@ async function retireCourseGrant(
   return unsettled ? "revocation_pending" : "revoked";
 }
 
+export class SquareCourseTenderMismatch extends PurchaseDependencyError {
+  constructor() {
+    super(502, "Square payment tender does not match the Course order.");
+  }
+}
+
 type CaptureRecoveryBinding = {
   paymentId: string;
   unboundFingerprint?: string;
@@ -447,11 +458,21 @@ export async function observeCoursePayment(
     )
       throw new PurchaseDependencyError(502);
 
+    const completed = payment.status === "COMPLETED";
+    if (!completed && !refund && !dispute && order.status !== "charging")
+      return order;
+    // An uncaptured payment can be closed after Square confirms cancellation,
+    // including when its authorization had the wrong tender.
+    const unsuccessful = !order.chargedAt && !refund && !dispute &&
+      (payment.status === "CANCELED" || payment.status === "FAILED");
+    if (!matchesCoursePaymentTender(order.paymentMethod, payment) &&
+      (!unsuccessful || captureBinding !== undefined))
+      throw new SquareCourseTenderMismatch();
+
     if (captureBinding !== undefined) {
       const pending = payment.status === "APPROVED" || payment.status === "PENDING";
       if (
         payment.id !== captureBinding.paymentId ||
-        payment.source_type !== "CARD" ||
         (!pending && !["COMPLETED", "CANCELED", "FAILED"].includes(payment.status))
       )
         throw new PurchaseDependencyError(502);
@@ -462,11 +483,6 @@ export async function observeCoursePayment(
         verifiedAt(payment.updated_at);
       }
     }
-    const completed = payment.status === "COMPLETED";
-    if (!completed && !refund && !dispute && order.status !== "charging")
-      return order;
-    if ((completed || refund || dispute) && payment.source_type !== "CARD")
-      throw new PurchaseDependencyError(502);
     const disputeBlocked = dispute
       ? await recordCourseDispute(tx, order, payment, dispute)
       : order.disputeBlocked;

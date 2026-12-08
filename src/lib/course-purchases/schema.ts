@@ -78,6 +78,7 @@ export const coursePurchaseOrders = pgTable(
     })
       .notNull()
       .default("none"),
+    paymentMethod: text("payment_method", { enum: ["card", "afterpay"] }),
     sourceFingerprint: text("source_fingerprint"),
     squareOrderId: text("square_order_id"),
     squarePaymentId: text("square_payment_id"),
@@ -96,6 +97,10 @@ export const coursePurchaseOrders = pgTable(
       .on(table.customerId, table.courseId)
       .where(sql`${table.status} in ('charging', 'paid')`),
     uniqueIndex("course_purchase_square_payment").on(table.squarePaymentId),
+    check(
+      "course_purchase_payment_method",
+      sql`${table.paymentMethod} in ('card','afterpay')`,
+    ),
     check(
       "course_purchase_order_status",
       sql`${table.status} in ('quoted','charging','paid','failed','refunded')`,

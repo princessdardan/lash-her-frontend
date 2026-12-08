@@ -2,6 +2,7 @@ import "server-only";
 
 import { getSquareCommerceEnv } from "@/lib/env/private-checkout";
 import { getSquareCoursePayment } from "@/lib/payments/square/payments-client";
+import { matchesCoursePaymentTender } from "./afterpay";
 import { PurchaseDependencyError } from "./course-api";
 import {
   courseSaleSubject,
@@ -43,7 +44,7 @@ export async function courseSaleDocument(order: CourseOrder) {
   if (
     payment.id !== order.squarePaymentId || payment.order_id !== order.squareOrderId ||
     payment.reference_id !== orderReference(order.id) || payment.location_id !== order.squareLocationId ||
-    payment.status !== "COMPLETED" || payment.source_type !== "CARD" ||
+    payment.status !== "COMPLETED" || !matchesCoursePaymentTender(order.paymentMethod, payment) ||
     payment.amount_money.currency !== "CAD" || payment.amount_money.amount !== order.totalCents
   ) throw new PurchaseDependencyError(502);
 

@@ -610,6 +610,13 @@
       "when": 1795483273854,
       "tag": "0086_p408_square_course_order",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1796698204288,
+      "tag": "0087_course_afterpay_tender",
+      "breakpoints": true
     }
   ]
 }

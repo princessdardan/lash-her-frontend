@@ -10,7 +10,9 @@ import {
   createSquareCoursePayment,
   SquareApiError,
 } from "@/lib/payments/square/payments-client";
+import { validateSquareAfterpayPayment, type SquareCheckoutPayment } from "@/lib/payments/square/afterpay-policy";
 import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
+import { courseAfterpayAvailable } from "./afterpay";
 import { readCourseOffer, PurchaseDependencyError } from "./course-api";
 import { calculateCourseTax, getCourseSalesPolicy, readCourseTaxComponents } from "./tax";
 import type { CourseBilling } from "./schema";
@@ -22,6 +24,7 @@ import {
   recordDecline,
   reserveCourseCharge,
   saveCourseQuote,
+  SquareCourseTenderMismatch,
   type CourseOrder,
 } from "./store";
 
@@ -39,6 +42,9 @@ export function publicCourseOrder(order: CourseOrder) {
     status: order.status,
     access: order.access,
     currency: "CAD" as const,
+    afterpayAvailable: order.status === "quoted" && courseAfterpayAvailable(order),
+    paymentRetryAvailable: order.status === "charging" && !order.squarePaymentId &&
+      order.quoteExpiresAt.getTime() > Date.now(),
     priceCents: order.priceCents,
     taxCents: order.taxCents,
     taxComponents: readCourseTaxComponents(order.taxBreakdown).map(
@@ -113,12 +119,7 @@ const cardDeclines = new Set([
 
 export async function payForCourse(
   actor: CustomerActor,
-  input: {
-    orderId: string;
-    sourceId: string;
-    verificationToken?: string;
-    acceptedTermsVersion?: string;
-  },
+  input: SquareCheckoutPayment & { orderId: string; acceptedTermsVersion?: string },
   scopedCourseId?: string,
 ) {
   const square = requireCourseSquare();
@@ -158,6 +159,16 @@ export async function payForCourse(
       409,
       "Access or a purchase already exists for this course.", "existing_access",
     );
+  const method = input.method ?? "card";
+  if (current.status === "charging" && (current.paymentMethod ?? "card") !== method)
+    throw new PurchaseDependencyError(409, "A different payment method is already in use for this order.", "payment_method_changed");
+  if (method === "afterpay") {
+    const issue = validateSquareAfterpayPayment(input, current.totalCents, "CAD");
+    if (issue) throw new PurchaseDependencyError(422, issue, "afterpay_total");
+    if (!courseAfterpayAvailable(current))
+      throw new PurchaseDependencyError(422, "Afterpay is unavailable for this course purchase.", "afterpay_unavailable");
+  }
+
   let squareOrderId: string | undefined;
   if (current.status === "quoted" && current.purchaseTerms) {
     if (current.purchaseTerms.version !== input.acceptedTermsVersion)
@@ -180,6 +191,7 @@ export async function payForCourse(
       throw new PurchaseDependencyError(502);
     }
   }
+  // Keep in-flight legacy card orders compatible with the existing fingerprint.
   const fingerprint = createHash("sha256")
     .update(JSON.stringify([input.sourceId, input.verificationToken ?? null]))
     .digest("hex");
@@ -187,6 +199,7 @@ export async function payForCourse(
     current.id,
     actor.id,
     fingerprint,
+    method,
     input.acceptedTermsVersion,
     squareOrderId,
   );
@@ -211,14 +224,19 @@ export async function payForCourse(
         ? { verification_token: input.verificationToken }
         : {}),
     });
-    const authorized = await observeCoursePayment(order.id, payment);
+    const authorized = await observeCoursePayment(order.id, payment).catch(async (error: unknown) => {
+      // The store verifies the order binding before reporting a tender mismatch.
+      if (!(error instanceof SquareCourseTenderMismatch) || payment.status !== "APPROVED")
+        throw error;
+      const canceled = await cancelSquareCoursePayment(square, payment.id);
+      if (canceled.payment.id !== payment.id || canceled.payment.status !== "CANCELED")
+        throw new PurchaseDependencyError(502);
+      return observeCoursePayment(order.id, canceled.payment);
+    });
     if (authorized.status !== "charging" || payment.status !== "APPROVED")
       return authorized;
-    // Require a card authorization before capturing the payment.
-    const response =
-      payment.source_type === "CARD"
-        ? await completeSquareCoursePayment(square, payment)
-        : await cancelSquareCoursePayment(square, payment.id);
+    const response = await completeSquareCoursePayment(square, payment);
+    if (response.payment.id !== payment.id) throw new PurchaseDependencyError(502);
     return await observeCoursePayment(order.id, response.payment);
   } catch (error) {
     if (
