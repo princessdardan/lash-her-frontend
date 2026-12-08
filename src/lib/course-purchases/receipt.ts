@@ -18,7 +18,7 @@ type ReceiptOrder = Pick<
   | "taxCents"
   | "totalCents"
   | "disclosure"
->;
+> & Partial<Pick<CourseOrder, "paymentMethod">>;
 
 const dollars = coursePurchaseMoney("en-CA");
 const frenchDollars = coursePurchaseMoney("fr-CA");
@@ -62,6 +62,12 @@ export function courseRefundReceiptSubject(orderId: string, terms?: ReceiptOrder
     : `Your Lash Her Academy refund for order ${orderId}`;
 }
 
+function renderAfterpayTender(order: ReceiptOrder, french: boolean) {
+  return order.paymentMethod === "afterpay"
+    ? (french ? "<p>Mode de paiement : Afterpay</p>" : "<p>Payment method: Afterpay</p>")
+    : "";
+}
+
 function renderCourseOrderDetails(order: ReceiptOrder, includeRegistration: boolean) {
   const seller = order.receiptSeller;
   if (!seller || !order.chargedAt) throw new Error("Course order requires a seller and capture date");
@@ -91,6 +97,7 @@ function renderCourseOrderDetails(order: ReceiptOrder, includeRegistration: bool
     `<p>Sous-total : ${frenchDollars(order.totalCents - order.taxCents)}</p>`,
     ...taxDetails,
     `<p>Total payé : ${frenchDollars(order.totalCents)}</p>`,
+    renderAfterpayTender(order, true),
     `<p>${sellerDetails}</p>`,
     `<p>${escapeHtml(order.disclosure)}</p>`,
   ].join("");
@@ -102,6 +109,7 @@ function renderCourseOrderDetails(order: ReceiptOrder, includeRegistration: bool
     `<p>Subtotal: ${dollars(order.totalCents - order.taxCents)}</p>`,
     ...taxDetails,
     `<p>Total paid: ${dollars(order.totalCents)}</p>`,
+    renderAfterpayTender(order, false),
     `<p>${sellerDetails}</p>`,
     `<p>${escapeHtml(order.disclosure)}</p>`,
   ].join("");
@@ -112,7 +120,7 @@ export function renderCourseReceipt(order: ReceiptOrder) {
   // Preserve the body for legacy outbox jobs that may already have used their
   // Resend idempotency key.
   if (order.receiptSeller === null) {
-    return `${heading}<p>Order ${order.id}</p><p>Paid ${dollars(order.totalCents)} including tax of ${dollars(order.taxCents)}.</p><p>${escapeHtml(order.disclosure)}</p>`;
+    return `${heading}<p>Order ${order.id}</p><p>Paid ${dollars(order.totalCents)} including tax of ${dollars(order.taxCents)}.</p>${renderAfterpayTender(order, false)}<p>${escapeHtml(order.disclosure)}</p>`;
   }
 
   const title = coursePurchaseLanguage(order.purchaseTerms) === "fr-CA"
@@ -215,6 +223,7 @@ export function renderCourseRefundReceipt(
     `<p>Prix du cours remboursé : ${frenchDollars(refund.amountCents - allocation.taxCents)}</p>`,
     ...taxDetails,
     `<p>Total remboursé pour cette transaction : ${frenchDollars(refund.amountCents)}</p>`,
+    renderAfterpayTender(order, true),
     allocation.fullyRefunded ? "<p>Un remboursement intégral met fin à l’accès accordé par cet achat. Tout accès obtenu séparément demeure valide.</p>" : "",
     `<p>Pour obtenir de l’aide concernant ce remboursement, écrivez à ${escapeHtml(seller.email)} et indiquez votre numéro de commande.</p>`,
     "</div>",
@@ -231,6 +240,7 @@ export function renderCourseRefundReceipt(
     `<p>Course price refunded: ${dollars(refund.amountCents - allocation.taxCents)}</p>`,
     ...taxDetails,
     `<p>Total refunded in this transaction: ${dollars(refund.amountCents)}</p>`,
+    renderAfterpayTender(order, false),
     allocation.fullyRefunded ? "<p>A full refund ends the access granted by this purchase. Independent access remains valid.</p>" : "",
     `<p>For help with this refund, email ${escapeHtml(seller.email)} and include your order number.</p>`,
   ].join("");

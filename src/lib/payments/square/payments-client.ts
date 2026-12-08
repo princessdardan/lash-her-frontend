@@ -42,6 +42,7 @@ export interface SquarePayment {
   refunded_money?: SquareMoney;
   customer_id?: string;
   source_type?: string;
+  buy_now_pay_later_details?: { brand?: string };
   team_member_id?: string;
   version_token?: string;
   card_details?: { card?: { id?: string } };
@@ -725,6 +726,12 @@ function isSquarePayment(value: unknown): value is SquarePayment {
     value.source_type !== undefined &&
     typeof value.source_type !== "string"
   ) {
+    return false;
+  }
+
+  const bnpl = value.buy_now_pay_later_details;
+  if (bnpl !== undefined && (!isRecord(bnpl) ||
+    (bnpl.brand !== undefined && typeof bnpl.brand !== "string"))) {
     return false;
   }
 

@@ -38,13 +38,19 @@ const checkoutInput = v.variant("operation", [
     courseId: id,
     billing: courseBillingSchema,
   }),
-  v.strictObject({
-    operation: v.literal("charge"),
-    orderId: id,
-    sourceId: token,
-    verificationToken: v.optional(token),
-    acceptedTermsVersion: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(100))),
-  }),
+  v.pipe(
+    v.strictObject({
+      operation: v.literal("charge"),
+      orderId: id,
+      sourceId: token,
+      verificationToken: v.optional(token),
+      acceptedTermsVersion: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(100))),
+      method: v.optional(v.picklist(["card", "afterpay"])),
+      expectedAmountCents: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
+    }),
+    v.check((input) => input.method !== "afterpay" ||
+      (input.expectedAmountCents !== undefined && input.verificationToken === undefined)),
+  ),
 ]);
 
 function failed(error: unknown) {

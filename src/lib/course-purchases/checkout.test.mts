@@ -24,6 +24,7 @@ test("signed-in course quotes use the configured production province and saved t
   };
   const env = {
     COURSE_SALES_POLICY: JSON.stringify(fixture),
+    COURSE_AFTERPAY_ENABLED: "true",
     SQUARE_ENVIRONMENT: fixture.square.environment,
     SQUARE_APPLICATION_ID: fixture.square.applicationId,
     SQUARE_LOCATION_ID: fixture.square.locationId,
@@ -128,6 +129,11 @@ test("signed-in course quotes use the configured production province and saved t
   assert.equal(squareRequests.mock.callCount(), 0);
 
   const order = await quoteCourse(actor, courseId, billing);
+  await assert.rejects(payForCourse(actor, {
+    orderId: order.id, sourceId: "fixture-afterpay", method: "afterpay",
+    expectedAmountCents: order.totalCents - 1, acceptedTermsVersion: order.purchaseTerms?.version,
+  }), { status: 422, checkoutCode: "afterpay_total" });
+  assert.equal(squareRequests.mock.callCount(), 0);
   const components = readCourseTaxComponents(order.taxBreakdown);
   assert.deepEqual(components.map(({ ratePartsPerMillion }) => ratePartsPerMillion), [50_000, 99_750]);
   // Model the provider's documented half-even rounding from the actual
@@ -206,6 +212,7 @@ test("signed-in course quotes use the configured production province and saved t
   await t.test("Québec purchase confirmation and credit note use the saved French snapshot", async () => {
     const captured = {
       ...order,
+      paymentMethod: null,
       squareOrderId: "fixture-square-order",
       squarePaymentId: "fixture-square-payment",
       chargedAt: new Date("2026-12-07T02:00:01Z"),
@@ -214,12 +221,13 @@ test("signed-in course quotes use the configured production province and saved t
       access: "active",
     } satisfies CourseOrder;
     const squareReceiptUrl = "https://squareup.com/receipt/preview/fixture";
+    let tender: { source_type: string; buy_now_pay_later_details?: { brand: string } } = { source_type: "CARD" };
     squareRequests.mock.mockImplementation(async (url: RequestInfo | URL) => {
       assert.equal(url, "https://connect.squareup.com/v2/payments/fixture-square-payment");
       return Response.json({ payment: {
         id: captured.squarePaymentId, order_id: captured.squareOrderId,
         location_id: fixture.square.locationId, reference_id: orderReference(order.id),
-        status: "COMPLETED", source_type: "CARD",
+        status: "COMPLETED", ...tender,
         amount_money: { amount: order.totalCents, currency: "CAD" },
         receipt_url: squareReceiptUrl,
       } });
@@ -239,6 +247,17 @@ test("signed-in course quotes use the configured production province and saved t
     assert.match(confirmation.html, /« Fixture Course »/);
     assert.doesNotMatch(confirmation.html, /We received|View your Square receipt/);
 
+    const afterpayOrder = { ...captured, paymentMethod: "afterpay" } satisfies CourseOrder;
+    await assert.rejects(courseSaleDocument(afterpayOrder), { status: 502 });
+    tender = { source_type: "BUY_NOW_PAY_LATER", buy_now_pay_later_details: { brand: "CLEARPAY" } };
+    await assert.rejects(courseSaleDocument(afterpayOrder), { status: 502 });
+    tender.buy_now_pay_later_details = { brand: "AFTERPAY" };
+    const afterpay = await courseSaleDocument(afterpayOrder);
+    assert.match(afterpay.html, /Mode de paiement : Afterpay/);
+    assert.match(afterpay.html, /Total payé : 115,09\sCAD/);
+    assert.match(afterpay.html, /course-terms-ca-qc-fr-v2/);
+    assert.ok(afterpay.html.includes(squareReceiptUrl));
+
     const refund = { id: "refund-full", amountCents: order.totalCents, confirmedAt: new Date("2026-12-08T02:00:00Z") };
     const refunded = { ...captured, status: "refunded", access: "revoked", refundedCents: refund.amountCents } satisfies CourseOrder;
     assert.equal(publicCourseOrder(refunded).purchaseTerms?.language, "fr-CA");
@@ -253,6 +272,12 @@ test("signed-in course quotes use the configured production province and saved t
     assert.match(creditNote, /TVQ remboursée : 9,98\sCAD \(fixture-qc\)/);
     assert.match(creditNote, /Total remboursé pour cette transaction : 115,09\sCAD/);
     assert.match(creditNote, /Un remboursement intégral/);
+
+    const afterpayCredit = renderCourseRefundReceipt(
+      { ...refunded, paymentMethod: "afterpay" }, refund, allocation, refund.confirmedAt,
+    );
+    assert.match(afterpayCredit, /Mode de paiement : Afterpay/);
+    assert.match(afterpayCredit, /Total remboursé pour cette transaction : 115,09\sCAD/);
 
     // A historical order can have a Québec billing address without a saved locale.
     const historical = { ...refunded, purchaseTerms: null };

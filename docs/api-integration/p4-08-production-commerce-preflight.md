@@ -2,7 +2,9 @@
 
 ## Payment scope
 
-On November 23 the owner approved card-only Course checkout in Ontario, priced in CAD with 13% HST for the approved classification. Afterpay and GST/HST registration verification were deferred. Production sales require separate approval.
+On November 23 the owner approved card-only Course checkout in Ontario, priced in CAD with 13% HST for the approved classification. Afterpay and GST/HST registration verification were deferred in that qualification.
+
+The current checkout supports eligible Course Afterpay orders. The server-side `COURSE_AFTERPAY_ENABLED` switch defaults to off. The production release uses the matching production Square binding. [Reduced launch plan](reduced-launch-plan.md)
 
 ## Acceptance evidence
 
