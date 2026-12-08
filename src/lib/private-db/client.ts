@@ -6,6 +6,7 @@ import { Pool } from "pg";
 import { getCheckoutDatabaseUrl } from "@/lib/env/private-checkout";
 
 import { createPrivateDbPoolConfig } from "./pool-config";
+import { readProductionPostgresPool } from "./production-postgres-pool";
 import * as schema from "./schema";
 
 let pool: Pool | null = null;
@@ -20,7 +21,12 @@ function getPool(): Pool {
     return pool;
   }
 
-  pool = new Pool(createPrivateDbPoolConfig(getCheckoutDatabaseUrl()));
+  const url = getCheckoutDatabaseUrl();
+  const production = readProductionPostgresPool(url);
+  pool = new Pool(production ?? createPrivateDbPoolConfig(url));
+  if (production) {
+    pool.on("error", () => console.error("Production PostgreSQL relay idle connection closed"));
+  }
 
   return pool;
 }
