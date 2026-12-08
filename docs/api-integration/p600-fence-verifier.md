@@ -1,6 +1,6 @@
 # P6-00 database fence and provider drain verifier
 
-The offline verifier checks evidence for the exact P6-00 staging source. It uses PostgreSQL and provider authority records in place of original Vercel deployment configuration. The existing P2-00 release gate remains in force. Both the staging and isolated-fixture results have `migrationAuthorized` and `trafficAuthorized` set to `false`. A verified packet records an observation through a specified time.
+This optional offline diagnostic checks database and provider evidence for the exact historical P6-00 staging source when original Vercel deployment records are unavailable. The shared staging database move is deferred. A passing packet records an observation and is independent of feature delivery and production infrastructure preparation. Both result types set `migrationAuthorized` and `trafficAuthorized` to `false`. Any shared pending SQL still uses its existing P2-00 operator path.
 
 ## Evidence capture
 
