@@ -31,6 +31,7 @@ type CourseReceiptSeller = {
 
 export type CoursePurchaseTerms = {
   version: string;
+  language?: "en-CA" | "fr-CA";
   text: string;
 };
 

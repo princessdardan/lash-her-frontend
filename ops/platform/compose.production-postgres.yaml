@@ -1,0 +1,37 @@
+# Overlay for the existing production application Compose project.
+services:
+  gateway:
+    environment:
+      PRODUCTION_POSTGRES_RELAY_PROOFS_FILE: /config/postgres-relay-proofs.json
+    volumes:
+      - "${RELEASE_DIR}/postgres-relay-proofs.json:/config/postgres-relay-proofs.json:ro"
+    networks:
+      production_db: {ipv4_address: 172.29.60.10}
+  course-api:
+    environment:
+      NODE_EXTRA_CA_CERTS: /tls/ca.pem
+    volumes:
+      - "${RELEASE_DIR}/tls/ca.pem:/tls/ca.pem:ro"
+    networks:
+      production_db: {ipv4_address: 172.29.60.11}
+  course-publisher:
+    networks:
+      production_db: {ipv4_address: 172.29.60.12}
+  course-snapshot:
+    environment:
+      NODE_EXTRA_CA_CERTS: /tls/ca.pem
+    volumes:
+      - "${RELEASE_DIR}/tls/ca.pem:/tls/ca.pem:ro"
+    networks:
+      production_db: {ipv4_address: 172.29.60.13}
+  community-api:
+    networks:
+      production_db: {ipv4_address: 172.29.60.14}
+  community-worker:
+    networks:
+      production_db: {ipv4_address: 172.29.60.15}
+
+networks:
+  production_db:
+    external: true
+    name: lash-her-production-postgres

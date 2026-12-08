@@ -256,19 +256,21 @@ export function CoursePurchaseForm({
             )}
           </dl>
           <p className="break-all text-sm">Order reference: {order.id}</p>
-          <p>{order.disclosure}</p>
+          <p lang={order.purchaseTerms?.language}>{order.disclosure}</p>
           {salesOpen && order.status === "quoted" && billing && !checking && (
             <>
               {order.purchaseTerms && (
-                <section aria-labelledby="course-purchase-terms" className="space-y-3">
+                <section aria-labelledby="course-purchase-terms" className="space-y-3" lang={order.purchaseTerms.language}>
                   <dl>
-                    <dt className="font-medium">Billing details</dt>
+                    <dt className="font-medium">{order.purchaseTerms.language === "fr-CA" ? "Coordonnées de facturation" : "Billing details"}</dt>
                     <dd>{billing.name}</dd>
                     <dd>{billing.line1}</dd>
                     <dd>{billing.city}, {billing.region} {billing.postalCode}, {billing.country}</dd>
                     <dd>{email}</dd>
                   </dl>
-                  <h3 id="course-purchase-terms" className="font-heading text-xl">Course Purchase Terms</h3>
+                  <h3 id="course-purchase-terms" className="font-heading text-xl">
+                    {order.purchaseTerms.language === "fr-CA" ? "Conditions d’achat du cours" : "Course Purchase Terms"}
+                  </h3>
                   {order.seller && (
                     <p>
                       {order.seller.name} · {order.seller.address} · {order.seller.email}
@@ -285,7 +287,7 @@ export function CoursePurchaseForm({
                       disabled={busy}
                       onChange={(event) => setAcceptedTermsOrderId(event.target.checked ? order.id : undefined)}
                     />
-                    I agree to the Course Purchase Terms.
+                    {order.purchaseTerms.language === "fr-CA" ? "J’accepte les conditions d’achat du cours." : "I agree to the Course Purchase Terms."}
                   </label>
                 </section>
               )}

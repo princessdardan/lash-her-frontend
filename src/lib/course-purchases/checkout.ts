@@ -90,7 +90,7 @@ export async function quoteCourse(
     disclosure: policy.disclosure,
     receiptSeller: policy.receiptSeller,
     purchaseTerms: policy.purchaseTerms && {
-      version: policy.purchaseTerms.version,
+      ...policy.purchaseTerms,
       text: policy.purchaseTerms.text.replaceAll("[course title]", () => offer.title),
     },
     taxBehavior: policy.behavior,
@@ -145,6 +145,7 @@ export async function payForCourse(
   if (
     offer.revision !== current.courseRevision ||
     offer.priceCents !== current.priceCents ||
+    offer.taxClassification !== current.taxClassification ||
     policy.hash !== current.policyHash ||
     square.locationId !== current.squareLocationId
   )

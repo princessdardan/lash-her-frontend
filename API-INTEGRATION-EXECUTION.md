@@ -2,6 +2,18 @@
 
 **Canonical location** Frontend repository. [Product scope](API-INTEGRATION-PLAN.md) · [Runtime checkpoint](docs/api-integration/current-state.md)
 
+## Current execution queue · December 7, 2026
+
+Use the [reduced plan and execution prompts](docs/api-integration/reduced-launch-plan.md). It supersedes the older phase statuses for launch scheduling. Preserve their recorded results.
+
+| Work | Current disposition |
+| --- | --- |
+| Learning, Community, Ontario card and protected staging acceptance | Carry forward G3, Ontario G4, G5, P6-01 and P6-02. Reopen confirmed defects individually. |
+| Paid Course expansion | Ten-province tax and the Québec agreement are implemented. Finish French checkout and refund presentation, port the existing Course Afterpay work onto the staging migration chain, and run the two provider-backed disputes. |
+| Infrastructure and production | P6-00 in progress. Database and rollback tooling is prepared and the frontend launch-data restore passed. Finish the exact release bundle, hosted rollback pair and target readback. Durable Square intake, the live fence and drain, copy, migrations, caller TLS, data-bearing off-host backup, reconciliation and switch remain for the authorized window. |
+| Deferred checks | Skip the permanent shared staging DB move, P2 certification, P6-03 load and latency suite, P6-04 timed disaster drill and P6-05 operator rehearsal. |
+| Retirement | Retire staging after stable production and a dependency check. Track learner compatibility and Neon retention separately. |
+
 ## November 24 staging consolidation
 
 P4-01 through P4-08 and G4 are complete for held Ontario card checkout. On November 24, Dardan accepted the paired frontend and Course dispute fixture for P4-04 and G4. Provider-backed Square dispute verification and payment-to-access latency remain deferred. [Phase 4 decision and follow-ups](docs/api-integration/current-state.md#phase-4-commerce-review)

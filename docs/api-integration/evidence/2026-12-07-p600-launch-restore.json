@@ -1,0 +1,34 @@
+{
+  "status": "PRODUCTION_LAUNCH_DATA_RESTORED",
+  "dateToronto": "2026-12-07",
+  "service": "frontend",
+  "sourceEndpointId": "ep-morning-shadow-aqyf179j",
+  "sourceOid": "16391",
+  "sourceMajor": 17,
+  "targetMajor": 17,
+  "target": "temporary PostgreSQL cluster with a private Unix socket and no TCP listener",
+  "sourceVerifiedTls": true,
+  "sourceReadOnlySnapshot": true,
+  "relationsCompared": 70,
+  "rowsCompared": "4736",
+  "frontendMigrationSource": "0882a1eb3ec7eb37d97cec2a00ea31bb923694a9",
+  "lineage": {
+    "count": 82,
+    "digest": "db04e12cd59ce98615da0e68b09fd8fa31dcd7006c45f9c4eb4e4b9d1f2fe343",
+    "pending": [
+      "0080_customer_identity",
+      "0081_customer_auth_throttle_expiry",
+      "0082_customer_account_lifecycle",
+      "0083_course_purchases",
+      "0084_course_purchase_disputes",
+      "0085_p408_course_launch_terms",
+      "0086_p408_square_course_order"
+    ]
+  },
+  "financialRecordMatched": true,
+  "linkedCheckoutAccessMatched": true,
+  "coursePurchaseTableOnSource": false,
+  "sharedStagingTouched": false,
+  "productionChanged": false,
+  "writersResumed": false
+}

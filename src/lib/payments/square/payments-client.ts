@@ -303,24 +303,33 @@ export async function createSquareCourseOrder(
   },
 ) {
   const components = order.components.filter(({ ratePartsPerMillion }) => ratePartsPerMillion > 0);
-  const [tax] = components;
-  // Square rounds an exact half-cent down when the lower cent is even.
-  // For a single tax at that boundary, give Square the gross price with
-  // included tax so it preserves both the accepted amount and the exact rate.
-  const squareRoundsTaxDown = order.taxBehavior === "exclusive" && components.length === 1 &&
-    (BigInt(order.priceCents) * BigInt(tax.ratePartsPerMillion)) % BigInt(2_000_000) === BigInt(500_000);
-  const inclusive = order.taxBehavior === "inclusive" || squareRoundsTaxDown;
-  const linePrice = squareRoundsTaxDown ? order.totalCents : order.priceCents;
+  const roundsDownAtHalfCent = ({ ratePartsPerMillion }: SquareCourseTax) =>
+    order.taxBehavior === "exclusive" &&
+    (BigInt(order.priceCents) * BigInt(ratePartsPerMillion)) % BigInt(2_000_000) === BigInt(500_000);
+  // Preserve the established single-tax representation and idempotent request.
+  const useGrossPrice = components.length === 1 && roundsDownAtHalfCent(components[0]);
+  const inclusive = order.taxBehavior === "inclusive" || useGrossPrice;
+  const linePrice = useGrossPrice ? order.totalCents : order.priceCents;
 
   // Square permits only alphanumeric IDs on applied taxes. The quote's
   // component order is stable for retries with the same idempotency key.
-  const taxes = components.map(({ label, ratePartsPerMillion }, index) => ({
-    uid: `tax${index + 1}`,
-    name: label,
-    percentage: String(ratePartsPerMillion / 10_000),
-    type: inclusive ? "INCLUSIVE" : "ADDITIVE",
-    scope: "ORDER",
-  }));
+  const taxes = components.map((component, index) => {
+    const rate = component.ratePartsPerMillion / 10_000;
+    // Square uses half-even rounding. For multi-tax orders, move only a
+    // downward tie just above half a cent in the provider request. The accepted
+    // component keeps its statutory rate and exact cents for sale and refund.
+    // Square allows ten characters. Launch multi-tax rates fit eight decimals.
+    const percentage = !inclusive && roundsDownAtHalfCent(component)
+      ? `${rate.toFixed(rate < 10 ? 7 : 6)}1`
+      : String(rate);
+    return {
+      uid: `tax${index + 1}`,
+      name: component.label,
+      percentage,
+      type: inclusive ? "INCLUSIVE" : "ADDITIVE",
+      scope: "ORDER",
+    };
+  });
   const validate = (value: unknown): value is SquareCourseOrderResponse =>
     isRecord(value) && isRecord(value.order) &&
     typeof value.order.id === "string" && value.order.id.length > 0;
