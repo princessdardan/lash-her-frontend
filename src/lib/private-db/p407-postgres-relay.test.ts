@@ -4,6 +4,7 @@ import test from "node:test";
 import { VERCEL_PROJECT_BINDINGS } from "@/lib/env/application-environment.mjs";
 import {
   createP407PostgresStream,
+  p407PostgresProbeClientAddress,
   readP407PostgresRelay,
 } from "./p407-postgres-relay";
 import { resolveWriterAdmissionConfiguration } from "@/lib/writer-admission/config";
@@ -26,6 +27,14 @@ const staging = {
   P407_POSTGRES_RELAY_URL: endpoint,
   P407_POSTGRES_RELAY_DEPLOYMENT_PROOF: proof,
 };
+
+test("the relay probe requires one exact address in the isolated staging network", () => {
+  assert.equal(p407PostgresProbeClientAddress(), "172.29.40.10");
+  assert.equal(p407PostgresProbeClientAddress("172.29.49.10"), "172.29.49.10");
+  for (const invalid of ["", "172.29.49.10/24", "172.29.256.10", "172.29.49.11", "172.30.49.10"]) {
+    assert.throws(() => p407PostgresProbeClientAddress(invalid), /probe refused/u);
+  }
+});
 
 test("the relay is opt-in and has no direct fallback for its isolated database", () => {
   assert.equal(

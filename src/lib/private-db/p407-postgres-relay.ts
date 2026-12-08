@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isIPv4 } from "node:net";
 import { resolveApplicationEnvironment } from "@/lib/env/application-environment.mjs";
 import { createPostgresRelayStream, type PostgresRelaySocketConfig } from "@/lib/private-db/postgres-relay-stream";
 
@@ -8,6 +9,13 @@ const POSTGRES_HOST = "p4-07-db.lashher.com";
 const POSTGRES_PORT = 5432;
 export const P407_POSTGRES_DATABASE = "lash_her_p407_frontend";
 export const P407_POSTGRES_ROLE = "lash_her_p407_frontend_runtime";
+
+export function p407PostgresProbeClientAddress(value = "172.29.40.10"): string {
+  if (!isIPv4(value) || !value.startsWith("172.29.") || !value.endsWith(".10")) {
+    throw new Error("P4-07 PostgreSQL relay probe refused");
+  }
+  return value;
+}
 
 export function readP407PostgresRelay(
   connectionString: string,

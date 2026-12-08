@@ -143,7 +143,9 @@ With release-probe authentication and a fresh challenge, use
 `FRONTEND_P407_POSTGRES_RELAY_PROBE_PASS` for the exact candidate source.
 The probe checks the held feature controls and opens a PostgreSQL read-only
 transaction that verifies the runtime identity, TLS and the relay's fixed
-database-side address.
+database-side address. On a fresh private subnet, set the deployment-only
+`P407_POSTGRES_RELAY_CLIENT_IPV4` to the reserved relay IPv4 address ending in
+`.10`. The original isolated subnet uses `172.29.40.10` by default.
 
 ### Recover the scoped order when the callback is missing
 
