@@ -105,6 +105,7 @@ const SERVER_ONLY_TEST_FILES = new Set([
 
 const MODULE_MOCK_TEST_FILES = new Set([
   "src/lib/api-integration/community-discussions.test.mts",
+  "src/lib/course-purchases/checkout.test.mts",
 ]);
 
 const DB_TEST_FILES = new Set([

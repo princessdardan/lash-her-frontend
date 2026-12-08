@@ -36,6 +36,11 @@ const torontoDateTime = Intl.DateTimeFormat("en-CA", {
   timeStyle: "short",
   timeZone: "America/Toronto",
 });
+const torontoFrenchDateTime = Intl.DateTimeFormat("fr-CA", {
+  dateStyle: "long",
+  timeStyle: "short",
+  timeZone: "America/Toronto",
+});
 
 export const COURSE_RECEIPT_AND_TERMS_SUBJECT = "Your Lash Her course receipt and purchase terms";
 export const COURSE_AGREEMENT_SUBJECT = "Your Lash Her course purchase confirmation";
@@ -103,14 +108,17 @@ function renderCoursePurchaseConfirmation(order: ReceiptOrder, orderDetails: str
     customerSignInHref("/academy"),
     safeLearningUrl(process.env.NEXT_PUBLIC_SITE_URL) ?? "https://lashher.com",
   );
+  const buyer = [name, line1, `${city}, ${region} ${postalCode}`, country].map(escapeHtml).join("<br>");
+  const version = escapeHtml(order.purchaseTerms.version);
+  const terms = escapeHtml(order.purchaseTerms.text).replaceAll("\n", "<br>");
+  const agreement = order.purchaseTerms.language === "fr-CA"
+    ? `<div lang="fr-CA"><h2>Conditions d’achat du cours</h2><p>Coordonnées de la personne qui achète le cours : ${buyer}</p><p>Version ${version}<br>Acceptées le ${torontoFrenchDateTime.format(order.termsAcceptedAt)} (heure de Toronto)</p><p>${terms}</p></div>`
+    : `<h2>Course Purchase Terms</h2><p>Buyer: ${buyer}</p><p>Version ${version}<br>Accepted ${torontoDateTime.format(order.termsAcceptedAt)} (Toronto time)</p><p>${terms}</p>`;
   return [
     `<p>Hi ${escapeHtml(firstName)},</p>`,
     `<p>We received your payment for <strong>${escapeHtml(order.courseTitle)}</strong>. <a href="${escapeHtml(academySignInUrl.href)}">Sign in to Lash Her Academy</a> with the email address you used at checkout. Once your enrolment is active, you’ll see the course in your account.</p>`,
     orderDetails,
-    "<h2>Course Purchase Terms</h2>",
-    `<p>Buyer: ${[name, line1, `${city}, ${region} ${postalCode}`, country].map(escapeHtml).join("<br>")}</p>`,
-    `<p>Version ${escapeHtml(order.purchaseTerms.version)}<br>Accepted ${torontoDateTime.format(order.termsAcceptedAt)} (Toronto time)</p>`,
-    `<p>${escapeHtml(order.purchaseTerms.text).replaceAll("\n", "<br>")}</p>`,
+    agreement,
     `<p>For help with access or this purchase, email ${escapeHtml(seller.email)} and include your order number.</p>`,
   ].join("");
 }

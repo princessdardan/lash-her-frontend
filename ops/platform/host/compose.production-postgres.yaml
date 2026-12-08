@@ -1,0 +1,76 @@
+name: lash-her-production-postgres
+services:
+  postgres:
+    container_name: lash-her-production-postgres
+    image: postgres@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1
+    platform: linux/amd64
+    pull_policy: never
+    restart: unless-stopped
+    labels:
+      lash-her.environment: production
+      lash-her.activation: held
+    shm_size: 128m
+    command:
+      - postgres
+      - -c
+      - listen_addresses=172.29.60.2
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/lash-postgres-tls/cert.pem
+      - -c
+      - ssl_key_file=/etc/lash-postgres-tls/key.pem
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - hba_file=/etc/lash-postgres/pg_hba.conf
+      - -c
+      - ident_file=/etc/lash-postgres/pg_ident.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - max_connections=40
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=300
+      - -c
+      - "archive_command=/usr/local/libexec/lash-her/production-postgres-archive-wal %p %f"
+    volumes:
+      - type: bind
+        source: /var/lib/lash-her/production-postgres/data
+        target: /var/lib/postgresql
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/lash-her/production-postgres/tls
+        target: /etc/lash-postgres-tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/lash-her/production-postgres/pg_hba.conf
+        target: /etc/lash-postgres/pg_hba.conf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/lash-her/production-postgres/pg_ident.conf
+        target: /etc/lash-postgres/pg_ident.conf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/lash-her/production-postgres/maintenance-socket
+        target: /var/run/postgresql
+        bind: {create_host_path: false}
+      - type: bind
+        source: /usr/local/libexec/lash-her/production-postgres-archive-wal
+        target: /usr/local/libexec/lash-her/production-postgres-archive-wal
+        read_only: true
+        bind: {create_host_path: false}
+    networks:
+      production_db:
+        ipv4_address: 172.29.60.2
+        aliases: [postgres.production.lashher.internal]
+
+networks:
+  production_db:
+    external: true
+    name: lash-her-production-postgres

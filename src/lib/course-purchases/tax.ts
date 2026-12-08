@@ -20,6 +20,7 @@ const taxCode = v.pipe(
   v.regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u),
 );
 const zeroReason = v.picklist(["product_exempt", "zero_rated", "reduced_rated"]);
+const provincialTreatment = v.picklist(["collect", "product_exempt", "zero_rated", "not_collectible"]);
 const cents = v.pipe(
   v.number(),
   v.integer(),
@@ -40,7 +41,10 @@ const componentFields = {
 };
 const componentSnapshot = v.object({ ...componentFields, amount: cents });
 const componentRule = v.pipe(
-  v.strictObject({ ...componentFields, zeroReason: v.optional(zeroReason) }),
+  v.strictObject({
+    ...componentFields,
+    zeroReason: v.optional(v.union([zeroReason, v.literal("not_collectible")])),
+  }),
   v.check((rule) =>
     rule.ratePartsPerMillion === 0
       ? rule.zeroReason !== undefined
@@ -105,25 +109,94 @@ const legacyPolicySchema = v.strictObject({
   ),
 });
 
-// Canada Post's Forward Sortation Areas. The two territories that share X
-// use distinct three-character prefixes.
-const canadianPostalRegions: Record<string, RegExp | undefined> = {
+// Canada Post's province prefixes for the ten launch markets.
+const canadianPostalRegions = {
   AB: /^T/u,
   BC: /^V/u,
   MB: /^R/u,
   NB: /^E/u,
   NL: /^A/u,
   NS: /^B/u,
-  NT: /^(?:X0[EG]|X1A)/u,
-  NU: /^X0[ABC]/u,
   ON: /^[KLMNP]/u,
   PE: /^C/u,
   QC: /^[GHJ]/u,
   SK: /^S/u,
-  YT: /^Y/u,
 };
+type Province = keyof typeof canadianPostalRegions;
+const launchProvinces = Object.keys(canadianPostalRegions) as Province[];
+
+const federalRates = {
+  AB: 50_000, BC: 50_000, MB: 50_000, NB: 150_000, NL: 150_000,
+  NS: 140_000, ON: 130_000, PE: 150_000, QC: 50_000, SK: 50_000,
+} satisfies Record<Province, number>;
+const provincialRates: Partial<Record<Province, {
+  taxCode: string;
+  label: string;
+  ratePartsPerMillion: number;
+}>> = {
+  BC: { taxCode: "pst", label: "PST", ratePartsPerMillion: 70_000 },
+  MB: { taxCode: "rst", label: "RST", ratePartsPerMillion: 70_000 },
+  QC: { taxCode: "qst", label: "QST", ratePartsPerMillion: 99_750 },
+  SK: { taxCode: "pst", label: "PST", ratePartsPerMillion: 60_000 },
+};
+const registrationsSchema = v.strictObject({
+  gstHst: v.optional(boundedText(80)),
+  BC: v.optional(boundedText(80)),
+  MB: v.optional(boundedText(80)),
+  QC: v.optional(boundedText(80)),
+  SK: v.optional(boundedText(80)),
+});
+const launchTreatmentRule = v.strictObject({
+  taxCode,
+  treatment: v.literal("taxable-recorded-course"),
+  provincialTreatment: v.optional(provincialTreatment),
+});
+const explicitComponentRule = v.strictObject({
+  taxCode,
+  components: v.pipe(
+    v.array(componentRule),
+    v.minLength(1),
+    v.maxLength(10),
+    v.check((components) => uniqueTaxCodes(components)),
+  ),
+});
+
+const unavailableTreatment = () => new PurchaseDependencyError(
+  422, "Tax treatment is unavailable for this course and billing province.",
+);
+
+function resolveLaunchTreatment(
+  province: Province,
+  rule: v.InferOutput<typeof launchTreatmentRule>,
+  registrations: v.InferOutput<typeof registrationsSchema> | undefined,
+) {
+  const federalRate = federalRates[province];
+  const federalLabel = federalRate === 50_000 ? "GST" : "HST";
+  const components: v.InferOutput<typeof componentRule>[] = [{
+    taxCode: federalLabel.toLowerCase(),
+    label: federalLabel,
+    ratePartsPerMillion: federalRate,
+    registrationNumber: registrations?.gstHst,
+  }];
+  const provincialRate = provincialRates[province];
+  if (!provincialRate) {
+    if (rule.provincialTreatment !== undefined) throw unavailableTreatment();
+    return components;
+  }
+
+  const treatment = rule.provincialTreatment;
+  if (!treatment) throw unavailableTreatment();
+  if (treatment === "collect") {
+    const provincialRegistrations: Partial<Record<Province, string>> | undefined = registrations;
+    components.push({ ...provincialRate, registrationNumber: provincialRegistrations?.[province] });
+  } else {
+    components.push({ ...provincialRate, ratePartsPerMillion: 0, zeroReason: treatment });
+  }
+  return components;
+}
 const purchaseTermsSchema = v.strictObject({
   version: boundedText(100),
+  language: v.optional(v.picklist(["en-CA", "fr-CA"])),
   text: v.pipe(
     v.string(),
     v.trim(),
@@ -163,23 +236,25 @@ const componentPolicySchema = v.strictObject({
       v.check((value) => value.replace(/\D/gu, "").length >= 7),
     )),
   }),
+  registrations: v.optional(registrationsSchema),
+  defaultTerms: v.optional(purchaseTermsSchema),
+  international: v.optional(v.strictObject({
+    countries: v.pipe(
+      v.array(v.pipe(country, v.check((code) => code !== "CA"))),
+      v.minLength(1),
+    ),
+    disclosure: boundedText(2000),
+    classifications: v.pipe(v.array(taxCode), v.minLength(1)),
+  })),
   markets: v.pipe(
     v.array(v.strictObject({
       country: v.literal("CA"),
-      region: v.picklist(Object.keys(canadianPostalRegions)),
+      region: v.picklist(launchProvinces),
       behavior: v.literal("exclusive"),
       disclosure: boundedText(2000),
       terms: v.optional(purchaseTermsSchema),
       classifications: v.pipe(
-        v.record(taxCode, v.strictObject({
-          taxCode,
-          components: v.pipe(
-            v.array(componentRule),
-            v.minLength(1),
-            v.maxLength(10),
-            v.check((components) => uniqueTaxCodes(components)),
-          ),
-        })),
+        v.record(taxCode, v.union([launchTreatmentRule, explicitComponentRule])),
         v.check((entries) => Object.keys(entries).length > 0),
       ),
     })),
@@ -206,10 +281,11 @@ function readCourseSalesPolicy() {
         policy.square.locationId !== process.env.SQUARE_LOCATION_ID
       )
         throw new PurchaseDependencyError(503);
-      // D1 includes conditional Québec. Keep it closed on this candidate until
-      // the approved Québec evidence and agreement presentation are implemented.
       if (policy.square.environment === "production" &&
-        policy.markets.some((market) => market.region !== "ON" || !market.terms))
+        (policy.markets.some((market) => market.region === "QC"
+          ? market.terms?.language !== "fr-CA"
+          : !(market.terms ?? policy.defaultTerms)) ||
+          (policy.international && !policy.defaultTerms)))
         throw new PurchaseDependencyError(503);
     } else if (
       process.env.SQUARE_ENVIRONMENT === "production" ||
@@ -231,6 +307,27 @@ export function getCourseSalesPolicy(
   classification: string,
 ) {
   const policy = readCourseSalesPolicy();
+  const international = "formatVersion" in policy ? policy.international : undefined;
+  if ("formatVersion" in policy && international?.countries.includes(billing.country) &&
+    international.classifications.includes(classification)) {
+    if (billing.country === "US" && !/^[0-9]{5}(?:-[0-9]{4})?$/u.test(billing.postalCode.replaceAll(" ", "")))
+      throw new PurchaseDependencyError(422, "Enter a valid billing postal code.");
+    return {
+      version: policy.version,
+      hash: createHash("sha256").update(JSON.stringify(policy)).digest("hex"),
+      disclosure: international.disclosure,
+      behavior: "exclusive" as const,
+      receiptSeller: policy.seller,
+      purchaseTerms: policy.defaultTerms,
+      taxCode: "international-course",
+      components: [{
+        taxCode: "international-tax",
+        label: "Tax",
+        ratePartsPerMillion: 0,
+        zeroReason: "not_collectible" as const,
+      }],
+    };
+  }
   const matches = policy.markets.filter(
     (item) =>
       item.country === billing.country && item.region === billing.region,
@@ -257,21 +354,42 @@ export function getCourseSalesPolicy(
     );
   if (
     "formatVersion" in policy &&
-    !canadianPostalRegions[market.region]?.test(postal)
+    !canadianPostalRegions[market.region as Province]?.test(postal)
   )
     throw new PurchaseDependencyError(
       422,
       "Check that the billing postal code matches your province or territory.",
     );
-  return {
+  const rule = market.classifications[classification];
+  const components = "formatVersion" in policy && "treatment" in rule
+    ? resolveLaunchTreatment(market.region as Province, rule, policy.registrations)
+    : undefined;
+  if ("formatVersion" in policy && policy.square.environment === "production" &&
+    "components" in rule && market.region !== "ON") {
+    const province = market.region as Province;
+    const federalCode = federalRates[province] === 50_000 ? "gst" : "hst";
+    const provincialCode = provincialRates[province]?.taxCode;
+    const codes = new Set(rule.components.map(({ taxCode }) => taxCode));
+    if (!codes.has(federalCode) || (provincialCode && !codes.has(provincialCode)))
+      throw unavailableTreatment();
+  }
+  const snapshot = {
     version: policy.version,
-    hash: createHash("sha256").update(JSON.stringify(policy)).digest("hex"),
+    hash: createHash("sha256").update(JSON.stringify(
+      components ? { policy, components } : policy,
+    )).digest("hex"),
     disclosure: market.disclosure,
     behavior: market.behavior,
     receiptSeller: "seller" in policy ? policy.seller : undefined,
-    purchaseTerms: "terms" in market ? market.terms : undefined,
-    ...market.classifications[classification],
+    purchaseTerms: "formatVersion" in policy
+      ? ("terms" in market ? market.terms : undefined) ?? policy.defaultTerms
+      : undefined,
   };
+  if ("treatment" in rule) {
+    if (!components) throw new PurchaseDependencyError(503);
+    return { ...snapshot, taxCode: rule.taxCode, components };
+  }
+  return { ...snapshot, ...rule };
 }
 
 export function courseTaxReady() {

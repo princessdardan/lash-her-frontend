@@ -1,5 +1,11 @@
 # Unified Course and Community Platform Integration Plan
 
+## Current launch scope · December 7, 2026
+
+Follow the [reduced launch plan and execution prompts](../lash-her-frontend/docs/api-integration/reduced-launch-plan.md) for remaining delivery work. This decision supersedes older launch gates and market deferrals below. Carry forward the completed G3, Ontario G4, G5, P6-01 and P6-02 results. Work on confirmed gaps in the selected features.
+
+The release includes Academy, Community, Square card and eligible Course Afterpay, all ten Canadian provinces including Québec, and real Square Sandbox dispute wins and losses. Use a versioned provincial tax table. Production database migration, encrypted off-host backups, one demonstrated restore, payment reconciliation and compatible rollback remain required. Retire staging once production is stable and independent of it. The shared staging database move, separate Phase 2 certification, full launch load and latency measurements, timed disaster exercise and operator rehearsal are outside the release gate.
+
 **November 20 delivery decision — deploy to protected Lightsail staging first.** The APIs are already running. Start from the [live checkpoint](../lash-her-frontend/docs/api-integration/current-state.md#november-20-lightsail-staging-update) and the [active execution queue](../lash-her-frontend/API-INTEGRATION-EXECUTION.md#active-staging-work). Brief staging downtime is acceptable.
 
 1. Take the next item in the protected staging queue, or a higher-priority flow Dardan requests. Fix concrete defects found in the selected flow. Reuse the running release and deploy the changed components in a small update.
@@ -16,14 +22,14 @@ Current affordability decision (November 1, 2026): **Billing access, private cos
 
 Current release-policy decision (November 1, 2026): **Use one single-operator release procedure for staging and production.** Dardan explicitly starts each environment release. Use passing CI and the deployment tooling’s existing source, image and migration references. Verify the target, locks, lineage and usable recovery before applying changes. Production promotes the staging-tested builds. External signing keys, identity enrollment, per-run permits, mandatory approval environments/Apps, separate external executors and paid branch-protection upgrades are removed. See the [current policy](../lash-her-frontend/docs/api-integration/release-policy.md).
 
-Current launch-capacity decision (November 10, 2026): **Plan for 50–100 registered users and 5–10 concurrent learners at launch.** Use the launch workload below for P6-03 and G6. Larger stress and recovery profiles are separate, non-blocking growth tests under SCALE-01. See the [capacity decision](../lash-her-frontend/docs/api-integration/decisions/2026-11-10-launch-capacity.md).
+Current launch-capacity decision (November 10, 2026): **Plan for 50–100 registered users and 5–10 concurrent learners at launch.** The December 7 decision defers the full workload suite. Larger stress and recovery profiles are separate, non-blocking growth tests under SCALE-01. See the [capacity decision](../lash-her-frontend/docs/api-integration/decisions/2026-11-10-launch-capacity.md).
 
 The agreed launch scope is:
 
 - Unified free and paid courses, replacing the current Sanity short-course implementation.
 - Google and passwordless email-link sign-in.
 - Free enrollment with optional, separate marketing consent.
-- International paid-course sales by card through Square, charged in CAD in approved markets. Dardan deferred Afterpay from the first paid Course release on November 23, 2026. [P4-08 decision](docs/api-integration/p4-08-production-commerce-preflight.md#payment-scope)
+- One-time CAD Course sales by Square card and eligible Afterpay across all ten Canadian provinces, with province-specific tax and Québec agreement support.
 - A versioned tax rate table for approved course markets and classifications, with tax recorded in the purchase ledger.
 - Practice and graded quizzes.
 - Course communities with profiles, posts, comments, reactions, images, reporting, moderation, and in-app notifications.
@@ -181,7 +187,7 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 - Add an explicit international sales-policy configuration containing supported destinations, approved course tax classifications, registrations, and price-display treatment. Unknown or unapproved cases block checkout.
 - Store the approved tax treatment for each explicit zero-rate rule. Reject checkout for a destination or classification with no approved rule.
 - Include billing-address validation, supported tax-ID validation, appropriate invoice information, and country-specific checkout disclosures.
-- Before adding Course Afterpay in a later release, verify production location and course eligibility and enforce server-side limits on the final checkout amount. [Square Afterpay integration](https://developer.squareup.com/docs/web-payments/add-afterpay)
+- Before activating Course Afterpay, verify production location and course eligibility and enforce server-side limits on the final checkout amount. [Square Afterpay integration](https://developer.squareup.com/docs/web-payments/add-afterpay)
 - Extend the existing single Square webhook to handle online-course payments, refunds, and disputes. Validate signatures and provider state before applying financial transitions.
 - Grant access only after confirmed completed payment. Never grant from browser success messages or authorization-only states.
 - On a fully refunded course item, revoke its purchase grant, including for full-value goodwill. Partial goodwill preserves access unless an explicit audited access-removal action accompanies it. Disputes revoke the affected purchase grant. Verified resolution can issue a new grant command when the purchase remains valid.
@@ -473,13 +479,13 @@ Use the [task briefs](../lash-her-frontend/docs/api-integration/briefs/README.md
 
 - P2 identity/lifecycle: define outstanding-token/in-flight denial and outage recovery, export expiry and record-specific retention. Preserve v1 command ordering/tombstones and the 300-second user-token/30-second skew limits; existing video tokens may last 600 seconds. Frontend session revocation alone is not immediate downstream revocation.
 - P2/P3 learning/migration: define versioned content/quiz/progress/media mappings and repeatable import and hash checks. Record archive consequences for existing paid learners/history/community and support/refunds before paid publication; retain the existing archive access rule unless explicitly amended.
-- P4 commerce: specify quote version/expiry, concurrent purchase prevention, uncertain capture recovery and completed/refund/dispute ordering. Assign distinct semantic regrant commands after verified dispute resolution. Financial state and entitlement/tax/receipt jobs stay atomic and independently idempotent. Resolve Afterpay feasibility before a later release includes that method. Tax, legal and retention inputs are business supplied.
+- P4 commerce: specify quote version/expiry, concurrent purchase prevention, uncertain capture recovery and completed/refund/dispute ordering. Assign distinct semantic regrant commands after verified dispute resolution. Financial state and entitlement/tax/receipt jobs stay atomic and independently idempotent. Resolve Course-specific Afterpay eligibility before activation. Tax, legal and retention inputs are business supplied.
 - P5 media: supplement five images/10 MB compressed limits with measured decoded dimensions/pixels, CPU/memory/time/concurrency, queue/storage admission, upload finalization/ownership, orphan retention and signed-URL lifetime/revocation behavior before uploads are enabled.
 - P1-09/P2-00/P4/P6 release/recovery: define bounded stop of new work even when redeployment is unavailable, including historical deployment URLs, while preserving safe financial recovery and admitted work. Environment rollout flags alone do not prove immediate writer suspension.
 - P6 restore: define authority, restore/replay order/horizons/watermarks and tombstone/stream-version recovery across all three DBs, including acknowledged downstream work lost by restore and frontend history behind actual provider payments. Independent database restores alone do not establish platform consistency.
 - P4-07/P5-07/P6-03 measurements: define clock origins/endpoints, sample sizes, pending/error denominators, workload mix and degraded/catch-up behavior. Measure authoritative completed-payment-to-usable-access separately from webhook-receipt-to-ack; measure committed Course transition-to-Community projection. Both propagation targets remain P95 <60 seconds and P99 <5 minutes. Apply the launch reconciliation/recovery envelope below; define a separate time/resource envelope before any larger SCALE-01 run.
 
-### Launch workload and capacity acceptance
+### Deferred launch workload and capacity measurements
 
 The launch planning baseline is **50–100 registered users and 5–10 concurrent learners**. Registration count does not establish a paid/free enrollment split, average traffic or recurring subscribers; subscriptions remain outside launch scope. The remaining figures are conservative test allowances, not measured demand, sales forecasts, application quotas or resource-provisioning instructions.
 
@@ -496,7 +502,7 @@ The Community allowance models roughly one writer per four active learners, roun
 
 Use the load runner output to check latency, event completion and host saturation. Preserve authorization, ordering and idempotency under normal load and injected failures. Verify final state and keep the payment-to-access and Course-to-Community P95/P99 objectives. Measure recovery catch-up separately from normal propagation latency.
 
-Launch still requires termination/lease recovery, concurrent consumers, dead letters, snapshot expiry, missed-event/drift repair, key rotation and outage behavior at this scale, plus the P6-04 three-database restore and rollback checks and existing RPO ≤15 minutes/RTO ≤4 hours. Tune rate limits against measured traffic without weakening authorization; these lower workload targets do not change configured quotas.
+The deferred full workload includes termination/lease recovery, concurrent consumers, dead letters, snapshot expiry, missed-event/drift repair, key rotation and outage behavior at this scale, plus the P6-04 three-database restore and rollback checks and existing RPO ≤15 minutes/RTO ≤4 hours. Tune rate limits against measured traffic without weakening authorization; these lower workload targets do not change configured quotas.
 
 ### Larger stress and recovery tests
 

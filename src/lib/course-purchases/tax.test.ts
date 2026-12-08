@@ -264,6 +264,12 @@ test("a bound and effective Canadian policy quotes GST and QST independently", a
   assert.notEqual(getCourseSalesPolicy(billing, classification).hash, quotedPolicy.hash);
   configure({ ...production, markets: [{ ...ontario, terms: undefined }] });
   assert.equal(courseTaxReady(), false);
+  const frenchTerms = { ...terms, language: "fr-CA", text: "Conditions d’achat fictives." };
   configure({ ...production, markets: [ontario, { ...market, terms }] });
   assert.equal(courseTaxReady(), false);
+  configure({ ...production, markets: [ontario, { ...market, terms: frenchTerms }] });
+  assert.equal(courseTaxReady(), true);
+  assert.deepEqual(getCourseSalesPolicy(quebecBilling, classification).purchaseTerms, frenchTerms);
+  configure({ ...production, markets: [ontario, { ...withComponents([components[0]]), terms: frenchTerms }] });
+  assert.throws(() => getCourseSalesPolicy(quebecBilling, classification), { status: 422 });
 });
