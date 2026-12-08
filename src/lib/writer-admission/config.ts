@@ -4,6 +4,7 @@ import {
   hasP506PostgresRelayBinding,
   readPostgresRelay,
 } from "@/lib/private-db/postgres-relay";
+import { selectsProductionPostgresRelay } from "@/lib/private-db/production-postgres-pool";
 import { selectsP600Relay } from "@/lib/private-db/p600-postgres-relay.mjs";
 import stagingRelease from "../../../ops/staging/first-release.json" with { type: "json" };
 
@@ -59,6 +60,8 @@ export function resolveWriterAdmissionConfiguration(
     env.FRONTEND_WRITER_ADMISSION_MODE === "off"
   ) {
     if (
+      selectsProductionPostgresRelay(env.DATABASE_URL, env) ||
+      selectsProductionPostgresRelay(env.FRONTEND_WRITER_ADMISSION_DATABASE_URL, env) ||
       hasP506PostgresRelayBinding(env) ||
       selectsP600Relay(env.DATABASE_URL, env) ||
       selectsP600Relay(env.FRONTEND_WRITER_ADMISSION_DATABASE_URL, env)
@@ -99,7 +102,7 @@ export function resolveWriterAdmissionConfiguration(
     const url = new URL(env.FRONTEND_WRITER_ADMISSION_DATABASE_URL ?? "");
     const relay = readPostgresRelay(url.href, env);
     const isP506 = relay?.qualification === "P5-06";
-    const requiresRelay = isP506 || relay?.qualification === "P6-00";
+    const requiresRelay = isP506 || relay?.qualification === "P6-00" || relay?.qualification === "production";
     requireTargetUrl(url, target, requiresRelay);
     // Business writes use DATABASE_URL through getPrivateDb(), not this ledger
     // connection. Both must belong to the exact admitted database and login.
@@ -145,7 +148,7 @@ export function resolveWriterAdmissionConfiguration(
         user: target.user,
         password: decodeURIComponent(url.password),
         ssl:
-          relay?.qualification === "P6-00"
+          relay?.qualification === "P6-00" || relay?.qualification === "production"
             ? relay.connection.ssl
             : { rejectUnauthorized: true },
         enableChannelBinding: true,

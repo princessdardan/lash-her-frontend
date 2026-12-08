@@ -7,6 +7,7 @@ import {
   selectsP600Relay,
 } from "./p600-postgres-relay.mjs";
 import { readP407PostgresRelay } from "@/lib/private-db/p407-postgres-relay";
+import { readProductionPostgresPool } from "./production-postgres-pool";
 import { createPostgresRelayStream } from "@/lib/private-db/postgres-relay-stream";
 
 import {
@@ -49,6 +50,8 @@ export function readPostgresRelay(
   connectionString: string,
   env: Record<string, string | undefined> = process.env,
 ) {
+  const production = readProductionPostgresPool(connectionString, env);
+  if (production) return { qualification: "production" as const, connection: production, stream: production.stream };
   if (selectsP600Relay(connectionString, env)) {
     const config = readP600RelayConfig(connectionString, env);
     const url = new URL(connectionString);

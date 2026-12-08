@@ -31,7 +31,7 @@ function getPool(): Pool {
           ...config,
           // pg merges URI sslmode options after structured options. Use the structured
           // identity so the dedicated staging CA governs the inner PostgreSQL session.
-          ...(relay.qualification === "P6-00" && {
+          ...((relay.qualification === "P6-00" || relay.qualification === "production") && {
             connectionString: undefined,
             ...relay.connection,
           }),

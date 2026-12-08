@@ -376,17 +376,26 @@ def credential_names(name, environment):
     return f"{name.upper()}_{key}", key
 
 
-def docker_arguments(image, input_directory, receipt_directory, environment, release_id, user, name, checking=False, frontend=False, *, expected_profile=None):
+def docker_arguments(image, input_directory, receipt_directory, environment, release_id, user, name,
+                     checking=False, frontend=False, *, expected_profile=None, production_postgres_ca=None):
     expected = profile_context(expected_profile)
     mode = "--check" if checking else "--execute"
     if expected is not None:
         mode += "-profiled-current"
-    args = ["docker", "run", "--rm", "--name", name, "--network", "none" if checking else "bridge",
+    private = not checking and production_postgres_ca is not None
+    if private:
+        demand(environment == "production" and expected is None, "PRODUCTION_MIGRATION_NETWORK_REQUIRED")
+    network = "none" if checking else "lash-her-production-postgres" if private else "bridge"
+    args = ["docker", "run", "--rm", "--name", name, "--network", network,
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", user,
             "--memory", "256m", "--cpus", "0.5", "--pids-limit", "128", "--tmpfs", "/tmp:size=32m,mode=1777",
             "--mount", f"type=bind,src={input_directory},dst=/run/release-input,readonly"]
     if not checking:
         args += ["--mount", f"type=bind,src={receipt_directory},dst=/run/release-receipts"]
+        if private:
+            args += ["--ip", "172.29.60.20",
+                     "--mount", f"type=bind,src={production_postgres_ca},dst=/run/lash-postgres-ca.pem,readonly",
+                     "--env", "NODE_EXTRA_CA_CERTS=/run/lash-postgres-ca.pem"]
         if frontend:
             args += ["--env", credential_names("frontend", environment)[1]]
         else:
@@ -461,7 +470,8 @@ def profiled_current_attempt(scope, results, selected, kind):
     return results / (("runtime-" if kind == "runtime" else "") + action)
 
 
-def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/run/lock/lash-her-release.lock"), after_migrations=None, docker_env=None, before_frontend_migration=None, _p2_scope=None, *, expected_profile=None, _profiled_current_scope=None, _profiled_replacement_scope=None):
+def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/run/lock/lash-her-release.lock"), after_migrations=None, docker_env=None, before_frontend_migration=None, _p2_scope=None, *, expected_profile=None, _profiled_current_scope=None, _profiled_replacement_scope=None,
+            production_postgres_ca=None, close_production_migration_logins=None):
     expected = profile_context(expected_profile)
     replacement = _profiled_replacement_scope is not None
     demand(not replacement or _profiled_current_scope is None, "QUALIFICATION_TARGET_PROFILE_POLICY_REFUSED")
@@ -501,6 +511,16 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
     if not apply:
         return plan
     demand(confirmation == f"{environment}/{release_id}", "EXPLICIT_OPERATOR_CONFIRMATION_REQUIRED")
+    private_postgres = any(info["job"]["target"]["host"] == "postgres.production.lashher.internal" for info in jobs.values())
+    if private_postgres:
+        demand(environment == "production" and active_scope is None and expected is None
+               and production_postgres_ca is not None and callable(before_frontend_migration)
+               and callable(close_production_migration_logins) and set(jobs) == {"frontend", "course", "community"}
+               and all(info["job"]["target"]["host"] == "postgres.production.lashher.internal" for info in jobs.values()),
+               "PRODUCTION_POSTGRES_COORDINATOR_REQUIRED")
+    else:
+        demand(production_postgres_ca is None and close_production_migration_logins is None,
+               "PRODUCTION_MIGRATION_NETWORK_REQUIRED")
     private_directory(results)
     for directory in (results.resolve(), bundle.resolve()):
         demand(not any((parent / ".git").exists() for parent in (directory, *directory.parents)), "RELEASE_ARTIFACTS_OUTSIDE_CHECKOUT_REQUIRED")
@@ -687,7 +707,7 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                        **({} if info.get("frontend") else {"DATABASE_TARGET": environment})}
                 action = profiled_current_action_id(profiled_scope, release) if profiled_scope is not None else release_id
                 container_name = f"lash-migrate-{name}-{action}"
-                args = docker_arguments(info["image"], inputs.resolve(), receipts.resolve(), environment, release_id, f"{uid}:{gid}", container_name, frontend=info.get("frontend", False), expected_profile=expected)
+                args = docker_arguments(info["image"], inputs.resolve(), receipts.resolve(), environment, release_id, f"{uid}:{gid}", container_name, frontend=info.get("frontend", False), expected_profile=expected, production_postgres_ca=production_postgres_ca)
                 if profiled_scope is not None:
                     args[2:2] = ["--pull", "never", "--platform", "linux/amd64"]
                 if replacement:
@@ -727,6 +747,9 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                                and receipt.get("applied") == [], "FRONTEND_READ_ONLY_VERIFICATION_REQUIRED")
                         outcome["frontendMigrationMode"] = "verify-current-only"
                         outcome["frontendReadOnlyVerified"] = True
+            if close_production_migration_logins is not None:
+                outcome["phase"] = "close-production-migration-logins"
+                close_production_migration_logins()
             outcome["status"] = ("API_DATABASES_VERIFIED_FRONTEND_CONTINUATION_OPEN" if active_scope is not None
                                  else "DATABASES_VERIFIED")
             outcome["phase"] = "completed"
@@ -745,7 +768,11 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
             outcome["failureCode"] = code if isinstance(error, ValueError) and re.fullmatch(r"[A-Z_]{1,80}", code) else "EXECUTION_OR_INPUT_FAILURE"
             raise
         finally:
-            write_json(attempt, "migration-outcome.json", outcome)
+            try:
+                if close_production_migration_logins is not None:
+                    close_production_migration_logins()
+            finally:
+                write_json(attempt, "migration-outcome.json", outcome)
         # A reviewed in-process runtime coordinator may continue only after the
         # database stage's terminal receipt is durable, while this flock remains
         # held. There is no command/JSON/environment hook or CLI bypass.

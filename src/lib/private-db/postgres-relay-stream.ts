@@ -11,6 +11,7 @@ const proofHeaders = {
   "P4-07": "x-lash-p407-db-proof",
   "P5-06": "x-lash-p506-db-proof",
   "P6-00": "x-lash-p600-db-proof",
+  production: "x-lash-production-db-proof",
 } as const;
 type RelayQualification = keyof typeof proofHeaders;
 

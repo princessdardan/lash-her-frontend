@@ -31,6 +31,8 @@ const oneShotMuxFence = admission => admission?.muxCallback?.oneShot === true ||
 const admitsCommunityApplication = admission => admission?.valid === true && admission.version === 1 && admission.newWork === true;
 const emptyMuxEvidence = () => ({ admitted: 0, managedAcks: [] });
 
+import { createProductionPostgresRelay } from "./production-postgres-relay.mjs";
+
 export function createGateway(input, options = {}) {
   const config = validateConfig(input);
   const verify = options.verify ?? createWorkloadVerifier(config);
@@ -424,9 +426,13 @@ export function createGateway(input, options = {}) {
   server.keepAliveTimeout = 5000;
   server.maxRequestsPerSocket = 100;
   server.on("checkContinue", (_req, res) => { res.writeHead(417, { connection: "close" }); res.end(); });
-  server.on("upgrade", (_req, socket) => socket.destroy());
+  if (options.productionPostgresRelay && (config.appEnv !== "production" || config.publicHost !== "api.lashher.com")) {
+    throw new Error("Production PostgreSQL relay host refused");
+  }
+  const productionRelay = options.productionPostgresRelay ? createProductionPostgresRelay(options.productionPostgresRelay) : null;
+  server.on("upgrade", productionRelay?.upgrade ?? ((_req, socket) => socket.destroy()));
   server.on("close", () => agent.destroy());
-  return { server, counters, admissionState: () => {
+  return { server, closePostgresRelay: () => productionRelay?.close(), counters, admissionState: () => {
     const { interactive, muxCallback, ...state } = config.admission === undefined
       ? { valid: false, newWork: false, recovery: false } : currentAdmission();
     // Older release readers require the ordinary admission flags. A scoped
@@ -448,13 +454,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const configPath = process.env.GATEWAY_CONFIG_FILE;
   if (!configPath) throw new Error("GATEWAY_CONFIG_FILE is required");
   const config = JSON.parse(readFileSync(configPath, "utf8"));
-  const { server, counters, admissionState } = createGateway(config);
+  const proofFile = process.env.PRODUCTION_POSTGRES_RELAY_PROOFS_FILE;
+  const { server, closePostgresRelay, counters, admissionState } = createGateway(config, {
+    productionPostgresRelay: proofFile ? { proofEntries: JSON.parse(readFileSync(proofFile, "utf8")) } : undefined,
+  });
   const certificate = new X509Certificate(readFileSync(config.tlsCertFile));
   const operations = createOperationsServer(counters, { tls_not_after_seconds: Date.parse(certificate.validTo) / 1000 }, admissionState);
   operations.listen(9100, "0.0.0.0");
   server.listen(8443, "0.0.0.0");
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => {
     operations.close();
+    closePostgresRelay();
     server.close(() => { process.exitCode = 0; });
     setTimeout(() => server.closeAllConnections(), 10_000).unref();
   });

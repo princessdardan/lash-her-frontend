@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { buildExpectedPrivateDbMigrationLineage, assertAppliedMigrationLineage } from "../../src/lib/private-db/migration-lineage.ts";
-import { readMigrationCatalog } from "./frontend-schema.mjs";
+import { readMigrationCatalog, sameMigrationCatalog } from "./frontend-schema.mjs";
 import { assertSourceCheckout } from "./source-checkout.mjs";
 import { phase2ContractManifestBinding } from "./release.mjs";
 import { verifyPackagedFrontendSource } from "./frontend-image-source.mjs";
@@ -321,7 +321,7 @@ async function runFrontendMigrationCore(prepared, dependencies, expectedProfile,
       demand(!readOnlyExpected || same.default_read_only === "on", "FRONTEND_READ_ONLY_SESSION_CHANGED");
       const after = await journal(client);
       demand(assertAppliedMigrationLineage(artifact.expected, after) === artifact.migrations.at(-1).folderMillis, "FRONTEND_POST_LINEAGE_REFUSED");
-      demand(isDeepStrictEqual(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_SCHEMA_DRIFT");
+      demand(sameMigrationCatalog(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_SCHEMA_DRIFT");
       await verifyRuntime(client, target, true);
       demand(frontendMigrationArtifact().sqlArtifactSha256 === artifact.sqlArtifactSha256, "FRONTEND_SOURCE_CHANGED");
       databaseResult = { ...receiptBase, status: "DATABASE_VERIFIED", before, after, applied: pending.map(({ tag, hash }) => ({ tag, hash })),
@@ -354,7 +354,7 @@ async function runFrontendMigrationCore(prepared, dependencies, expectedProfile,
       await client.query("begin read only");
       try {
         demand(isDeepStrictEqual(await journal(client), databaseResult.after), "FRONTEND_CONTINUATION_LINEAGE_CHANGED");
-        demand(isDeepStrictEqual(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_CONTINUATION_SCHEMA_CHANGED");
+        demand(sameMigrationCatalog(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_CONTINUATION_SCHEMA_CHANGED");
         await verifyRuntime(client, target, true);
         demand(frontendMigrationArtifact().sqlArtifactSha256 === artifact.sqlArtifactSha256, "FRONTEND_SOURCE_CHANGED");
       } finally { await client.query("rollback"); }
