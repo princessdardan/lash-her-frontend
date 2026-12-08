@@ -4,17 +4,8 @@ import { createHash } from "node:crypto";
 import * as v from "valibot";
 import { PurchaseDependencyError } from "./course-api";
 import type { CourseBilling } from "./schema";
+import { boundedText, country, region } from "./billing";
 
-const boundedText = (limit: number) =>
-  v.pipe(
-    v.string(),
-    v.trim(),
-    v.minLength(1),
-    v.maxLength(limit),
-    v.regex(/^[^\u0000-\u001f\u007f]+$/u),
-  );
-const country = v.pipe(v.string(), v.regex(/^[A-Z]{2}$/u));
-const region = v.pipe(v.string(), v.regex(/^[A-Z0-9-]{1,12}$/u));
 const taxCode = v.pipe(
   v.string(),
   v.regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u),
@@ -73,14 +64,6 @@ const rateRule = v.pipe(
   }),
   v.check((rule) => (rule.rateBasisPoints === 0) === (rule.zeroReason !== undefined)),
 );
-export const courseBillingSchema = v.strictObject({
-  name: boundedText(160),
-  line1: boundedText(200),
-  city: boundedText(100),
-  region,
-  postalCode: boundedText(20),
-  country,
-});
 const legacyPolicySchema = v.strictObject({
   version: boundedText(100),
   markets: v.pipe(
@@ -162,7 +145,7 @@ const explicitComponentRule = v.strictObject({
 });
 
 const unavailableTreatment = () => new PurchaseDependencyError(
-  422, "Tax treatment is unavailable for this course and billing province.",
+  422, "Tax treatment is unavailable for this course and billing province.", "tax_unavailable",
 );
 
 function resolveLaunchTreatment(
@@ -311,7 +294,7 @@ export function getCourseSalesPolicy(
   if ("formatVersion" in policy && international?.countries.includes(billing.country) &&
     international.classifications.includes(classification)) {
     if (billing.country === "US" && !/^[0-9]{5}(?:-[0-9]{4})?$/u.test(billing.postalCode.replaceAll(" ", "")))
-      throw new PurchaseDependencyError(422, "Enter a valid billing postal code.");
+      throw new PurchaseDependencyError(422, "Enter a valid billing postal code.", "invalid_postal");
     return {
       version: policy.version,
       hash: createHash("sha256").update(JSON.stringify(policy)).digest("hex"),
@@ -340,7 +323,7 @@ export function getCourseSalesPolicy(
   )
     throw new PurchaseDependencyError(
       422,
-      "This billing destination or course is unavailable for checkout.",
+      "This billing destination or course is unavailable for checkout.", "destination_unavailable",
     );
   const postal = billing.postalCode.toUpperCase().replaceAll(" ", "");
   if (
@@ -350,7 +333,7 @@ export function getCourseSalesPolicy(
   )
     throw new PurchaseDependencyError(
       422,
-      "Enter a valid billing postal code.",
+      "Enter a valid billing postal code.", "invalid_postal",
     );
   if (
     "formatVersion" in policy &&
@@ -358,7 +341,7 @@ export function getCourseSalesPolicy(
   )
     throw new PurchaseDependencyError(
       422,
-      "Check that the billing postal code matches your province or territory.",
+      "Check that the billing postal code matches your province or territory.", "postal_mismatch",
     );
   const rule = market.classifications[classification];
   const components = "formatVersion" in policy && "treatment" in rule

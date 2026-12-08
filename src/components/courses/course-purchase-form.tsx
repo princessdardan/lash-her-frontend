@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import * as v from "valibot";
 import {
   useCallback,
   useEffect,
@@ -17,6 +18,15 @@ import {
 } from "@/components/commerce/square-commerce-card-form";
 import type { publicCourseOrder } from "@/lib/course-purchases/checkout";
 import type { CourseBilling } from "@/lib/course-purchases/schema";
+import { courseBillingSchema } from "@/lib/course-purchases/billing";
+import {
+  coursePurchaseLanguage,
+  coursePurchaseMoney,
+  courseTaxLabel,
+  frenchCourseCheckoutError,
+  type CoursePurchaseLanguage,
+} from "@/lib/course-purchases/presentation";
+
 const academyCourseHref = (courseId: string) => `/academy/courses/${courseId}`;
 
 type Purchase = ReturnType<typeof publicCourseOrder>;
@@ -24,14 +34,97 @@ const path = "/api/checkout/course";
 const subscribeHydration = () => () => {};
 const clientHydrated = () => true;
 const serverHydrated = () => false;
-const money = (amount: number) =>
-  Intl.NumberFormat("en-CA", {
-    style: "currency",
-    currency: "CAD",
-    currencyDisplay: "code",
-  }).format(amount / 100);
+const copy = {
+  "en-CA": {
+    title: (title: string) => `${title} checkout`,
+    billing: "Billing address",
+    name: "Full name",
+    line1: "Street address",
+    city: "City",
+    region: "Province or state code",
+    postalCode: "Postal code",
+    country: "Country code",
+    calculate: "Calculate total",
+    invalidField: (label: string) => `Check this billing field: ${label}.`,
+    summary: "Order summary",
+    course: "Course",
+    tax: "Tax",
+    taxIncluded: "Tax included",
+    total: "Total",
+    refunded: "Refunded",
+    reference: "Order reference:",
+    billingDetails: "Billing details",
+    terms: "Course Purchase Terms",
+    accept: "I agree to the Course Purchase Terms.",
+    tender: "Card payment in Canadian dollars, processed by Square.",
+    pay: (total: string) => `Pay ${total}`,
+    edit: "Edit billing address",
+    declined: "The payment was declined. Recalculate the total to try again.",
+    charging: "Payment is awaiting confirmation.",
+    revoked: "Course access has been removed.",
+    revocationPending: "Course access removal is pending.",
+    paid: "Payment received. Course access is being prepared.",
+    open: "Open course in Academy",
+    refundedPending: "Refund confirmed. Access removal is pending.",
+    refundedStatus: "This purchase was refunded.",
+    check: "Check order status",
+    quoteError: "The total could not be calculated.",
+    chargeError: "The payment result is unavailable.",
+    refreshError: "Payment status cannot be checked yet.",
+    cardError: "The card could not be prepared. Check the payment details.",
+  },
+  "fr-CA": {
+    title: (title: string) => `Paiement pour ${title}`,
+    billing: "Adresse de facturation",
+    name: "Nom complet",
+    line1: "Adresse municipale",
+    city: "Ville",
+    region: "Code de la province ou de l’État",
+    postalCode: "Code postal",
+    country: "Code du pays",
+    calculate: "Calculer le total",
+    invalidField: (label: string) => `Vérifiez ce champ de facturation : ${label}.`,
+    summary: "Résumé de la commande",
+    course: "Cours",
+    tax: "Taxes",
+    taxIncluded: "Taxes incluses",
+    total: "Total",
+    refunded: "Montant remboursé",
+    reference: "Référence de la commande :",
+    billingDetails: "Coordonnées de facturation",
+    terms: "Conditions d’achat du cours",
+    accept: "J’accepte les conditions d’achat du cours.",
+    tender: "Paiement par carte en dollars canadiens, traité par Square.",
+    pay: (total: string) => `Payer ${total}`,
+    edit: "Modifier l’adresse de facturation",
+    declined: "Le paiement a été refusé. Calculez le total de nouveau pour réessayer.",
+    charging: "Le paiement est en attente de confirmation.",
+    revoked: "L’accès au cours a été retiré.",
+    revocationPending: "Le retrait de l’accès au cours est en attente.",
+    paid: "Paiement reçu. Votre accès au cours est en cours de préparation.",
+    open: "Ouvrir le cours dans Lash Her Academy",
+    refundedPending: "Remboursement confirmé. Le retrait de l’accès est en attente.",
+    refundedStatus: "Cet achat a été remboursé.",
+    check: "Vérifier l’état de la commande",
+    quoteError: "Le total n’a pas pu être calculé.",
+    chargeError: "Le résultat du paiement est indisponible.",
+    refreshError: "L’état du paiement ne peut pas encore être vérifié.",
+    cardError: "La carte n’a pas pu être préparée. Vérifiez les renseignements de paiement.",
+  },
+};
+
+const billingFields = [
+  ["name", "name"],
+  ["line1", "address-line1"],
+  ["city", "address-level2"],
+  ["region", "address-level1"],
+  ["postalCode", "postal-code"],
+  ["country", "country"],
+] as const;
 
 async function requestCourseOrder(
+  language: CoursePurchaseLanguage,
+  fallback: string,
   body?: object,
   id?: string,
 ): Promise<Purchase> {
@@ -44,14 +137,18 @@ async function requestCourseOrder(
           body: JSON.stringify(body),
         }
       : {}),
+  }).catch(() => {
+    throw new Error(fallback);
   });
-  const result = (await response.json()) as {
+  const result = (await response.json().catch(() => null)) as {
     order?: Purchase;
-    error?: { message?: string };
-  };
-  if (!response.ok || !result.order)
+    error?: { code?: string; message?: string };
+  } | null;
+  if (!response.ok || !result?.order)
     throw new Error(
-      result.error?.message ?? "Course checkout is temporarily unavailable.",
+      (language === "fr-CA"
+        ? frenchCourseCheckoutError(result?.error?.code)
+        : result?.error?.message) ?? fallback,
     );
   return result.order;
 }
@@ -73,6 +170,11 @@ export function CoursePurchaseForm({
 }) {
   const [order, setOrder] = useState(initialOrder);
   const [billing, setBilling] = useState<CourseBilling>();
+  const [billingLanguage, setBillingLanguage] = useState(coursePurchaseLanguage(initialOrder?.purchaseTerms));
+  const language = order ? coursePurchaseLanguage(order.purchaseTerms) : billingLanguage;
+  const labels = copy[language];
+  const billingLabels = copy[billingLanguage];
+  const money = coursePurchaseMoney(language);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [ready, setReady] = useState(false);
@@ -89,6 +191,7 @@ export function CoursePurchaseForm({
   const card = useRef<SquareCommerceCardFormHandle>(null);
   const pendingToken = useRef<SquareCommerceTokenResult | null>(null);
   const showError = useCallback((message: string) => setError(message), []);
+  const showCardUnavailable = useCallback(() => setError(labels.cardError), [labels.cardError]);
 
   async function quote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -102,23 +205,36 @@ export function CoursePurchaseForm({
       postalCode: field("postalCode"),
       country: field("country").toUpperCase(),
     };
+    const quoteLanguage = contact.region === "QC" ? "fr-CA" : "en-CA";
+    const quoteLabels = copy[quoteLanguage];
+    setBillingLanguage(quoteLanguage);
+    const validated = v.safeParse(courseBillingSchema, contact);
+    if (!validated.success) {
+      const issueKey = validated.issues[0].path?.[0].key;
+      const field = billingFields.find(([key]) => issueKey === key)?.[0];
+      setError(field ? quoteLabels.invalidField(quoteLabels[field]) : quoteLabels.quoteError);
+      const input = field && event.currentTarget.elements.namedItem(field);
+      if (input instanceof HTMLInputElement) input.focus();
+      return;
+    }
     setBusy(true);
     setError(undefined);
     try {
-      const next = await requestCourseOrder({
+      const next = await requestCourseOrder(quoteLanguage, quoteLabels.quoteError, {
         operation: "quote",
         courseId,
-        billing: contact,
+        billing: validated.output,
       });
       focusAfterBillingChange.current = true;
-      setBilling(contact);
+      setBilling(validated.output);
+      setBillingLanguage(coursePurchaseLanguage(next.purchaseTerms));
       setOrder(next);
       window.history.replaceState(null, "", `?order=${next.id}`);
     } catch (error) {
       setError(
         error instanceof Error
           ? error.message
-          : "The total could not be calculated.",
+          : quoteLabels.quoteError,
       );
     } finally {
       setBusy(false);
@@ -129,7 +245,7 @@ export function CoursePurchaseForm({
     if (!order) return;
     pendingToken.current = token;
     try {
-      const next = await requestCourseOrder({
+      const next = await requestCourseOrder(language, labels.chargeError, {
         operation: "charge",
         orderId: order.id,
         acceptedTermsVersion: acceptedTermsOrderId === order.id ? order.purchaseTerms?.version : undefined,
@@ -141,7 +257,7 @@ export function CoursePurchaseForm({
       setError(
         failure instanceof Error
           ? failure.message
-          : "The payment result is unavailable.",
+          : labels.chargeError,
       );
       // Status must be checked before another card can be used on this order.
       setChecking(true);
@@ -153,13 +269,13 @@ export function CoursePurchaseForm({
     setBusy(true);
     setError(undefined);
     try {
-      setOrder(await requestCourseOrder(undefined, order.id));
+      setOrder(await requestCourseOrder(language, labels.refreshError, undefined, order.id));
       setChecking(false);
     } catch (failure) {
       setError(
         failure instanceof Error
           ? failure.message
-          : "Payment status cannot be checked yet.",
+          : labels.refreshError,
       );
     } finally {
       setBusy(false);
@@ -179,37 +295,34 @@ export function CoursePurchaseForm({
   }, [quoteForm]);
 
   return (
-    <section className="mx-auto max-w-2xl space-y-6 px-6 py-14">
-      <h1 className="font-heading text-4xl">{title} checkout</h1>
+    <section lang={quoteForm ? billingLanguage : language} className="mx-auto max-w-2xl space-y-6 px-6 py-14">
+      <h1 className="font-heading text-4xl">{(quoteForm ? billingLabels : labels).title(title)}</h1>
       {error && <p role="alert">{error}</p>}
       {order?.status === "failed" && (
-        <p role="status">
-          The payment was declined. Recalculate the total to try again.
+        <p lang={language} role="status">
+          {labels.declined}
         </p>
       )}
       {quoteForm && (
-        <form method="post" onSubmit={quote} className="space-y-4">
+        <form method="post" onSubmit={quote} noValidate className="space-y-4">
           <h2 ref={billingHeading} tabIndex={-1} className="font-heading text-2xl">
-            Billing address
+            {billingLabels.billing}
           </h2>
           <fieldset
             disabled={busy || !hydrated}
             className="grid gap-4 sm:grid-cols-2"
           >
-            {[
-              ["name", "Full name", "name", prefilledName],
-              ["line1", "Street address", "address-line1", ""],
-              ["city", "City", "address-level2", ""],
-              ["region", "Province or state code", "address-level1", ""],
-              ["postalCode", "Postal code", "postal-code", ""],
-              ["country", "Country code", "country", ""],
-            ].map(([name, label, autocomplete, initial]) => (
+            {billingFields.map(([name, autocomplete]) => (
               <label key={name} className="grid gap-1">
-                <span>{label}</span>
+                <span>{billingLabels[name]}</span>
                 <input
                   required
                   name={name}
-                  defaultValue={initial}
+                  defaultValue={name === "name" ? prefilledName : name === "region" && language === "fr-CA" && Boolean(order) ? "QC" : ""}
+                  onChange={name === "region" ? (event) => {
+                    setBillingLanguage(event.target.value.trim().toUpperCase() === "QC" ? "fr-CA" : "en-CA");
+                    setError(undefined);
+                  } : undefined}
                   autoComplete={autocomplete}
                   className="rounded-md border px-3 py-2"
                 />
@@ -217,59 +330,59 @@ export function CoursePurchaseForm({
             ))}
           </fieldset>
           <Button type="submit" disabled={busy || !hydrated}>
-            Calculate total
+            {billingLabels.calculate}
           </Button>
         </form>
       )}
       {order && order.status !== "failed" && (
-        <div className="space-y-4 rounded-md border p-5">
+        <div lang={language} className="space-y-4 rounded-md border p-5">
           <h2 ref={summaryHeading} tabIndex={-1} className="font-heading text-2xl">
-            Order summary
+            {labels.summary}
           </h2>
           <dl className="space-y-2">
             <div className="flex justify-between">
-              <dt>Course</dt>
+              <dt>{labels.course}</dt>
               <dd>{money(order.priceCents)}</dd>
             </div>
             {order.taxComponents?.length ? (
               order.taxComponents.map(({ taxCode, label, amount }) => (
                 <div key={taxCode} className="flex justify-between">
-                  <dt>{label}</dt>
+                  <dt>{courseTaxLabel(language, taxCode, label)}</dt>
                   <dd>{money(amount)}</dd>
                 </div>
               ))
             ) : (
               <div className="flex justify-between">
-                <dt>{order.taxBehavior === "inclusive" ? "Tax included" : "Tax"}</dt>
+                <dt>{order.taxBehavior === "inclusive" ? labels.taxIncluded : labels.tax}</dt>
                 <dd>{money(order.taxCents)}</dd>
               </div>
             )}
             <div className="flex justify-between font-semibold">
-              <dt>Total</dt>
+              <dt>{labels.total}</dt>
               <dd>{money(order.totalCents)}</dd>
             </div>
             {order.refundedCents > 0 && (
               <div className="flex justify-between">
-                <dt>Refunded</dt>
+                <dt>{labels.refunded}</dt>
                 <dd>{money(order.refundedCents)}</dd>
               </div>
             )}
           </dl>
-          <p className="break-all text-sm">Order reference: {order.id}</p>
+          <p className="break-all text-sm">{labels.reference} {order.id}</p>
           <p lang={order.purchaseTerms?.language}>{order.disclosure}</p>
           {salesOpen && order.status === "quoted" && billing && !checking && (
             <>
               {order.purchaseTerms && (
                 <section aria-labelledby="course-purchase-terms" className="space-y-3" lang={order.purchaseTerms.language}>
                   <dl>
-                    <dt className="font-medium">{order.purchaseTerms.language === "fr-CA" ? "Coordonnées de facturation" : "Billing details"}</dt>
+                    <dt className="font-medium">{labels.billingDetails}</dt>
                     <dd>{billing.name}</dd>
                     <dd>{billing.line1}</dd>
                     <dd>{billing.city}, {billing.region} {billing.postalCode}, {billing.country}</dd>
                     <dd>{email}</dd>
                   </dl>
                   <h3 id="course-purchase-terms" className="font-heading text-xl">
-                    {order.purchaseTerms.language === "fr-CA" ? "Conditions d’achat du cours" : "Course Purchase Terms"}
+                    {labels.terms}
                   </h3>
                   {order.seller && (
                     <p>
@@ -287,12 +400,15 @@ export function CoursePurchaseForm({
                       disabled={busy}
                       onChange={(event) => setAcceptedTermsOrderId(event.target.checked ? order.id : undefined)}
                     />
-                    {order.purchaseTerms.language === "fr-CA" ? "J’accepte les conditions d’achat du cours." : "I agree to the Course Purchase Terms."}
+                    {labels.accept}
                   </label>
                 </section>
               )}
+              <p>{labels.tender}</p>
               <SquareCommerceCardForm
                 key={order.id}
+                locale={language}
+                onConfigUnavailable={showCardUnavailable}
                 configUrl={`${path}?config=square`}
                 ref={card}
                 buyer={{
@@ -317,15 +433,13 @@ export function CoursePurchaseForm({
                       await charge(pendingToken.current);
                     else await card.current?.tokenize();
                   } catch {
-                    setError(
-                      "The card could not be prepared. Check the payment details.",
-                    );
+                    setError(labels.cardError);
                   } finally {
                     setBusy(false);
                   }
                 }}
               >
-                Pay {money(order.totalCents)}
+                {labels.pay(money(order.totalCents))}
               </Button>
               <Button
                 type="button"
@@ -338,34 +452,34 @@ export function CoursePurchaseForm({
                   setReady(false);
                 }}
               >
-                Edit billing address
+                {labels.edit}
               </Button>
             </>
           )}
           {order.status === "charging" && (
-            <p role="status">Payment is awaiting confirmation.</p>
+            <p role="status">{labels.charging}</p>
           )}
           {order.status === "paid" && order.access !== "active" && (
             <p role="status">
               {order.access === "revoked"
-                ? "Course access has been removed."
+                ? labels.revoked
                 : order.access === "revocation_pending"
-                  ? "Course access removal is pending."
-                  : "Payment received. Course access is being prepared."}
+                  ? labels.revocationPending
+                  : labels.paid}
             </p>
           )}
           {order.status === "paid" && order.access === "active" && (
             <Button asChild>
               <Link href={academyCourseHref(order.courseId)}>
-                Open course in Academy
+                {labels.open}
               </Link>
             </Button>
           )}
           {order.status === "refunded" && (
             <p role="status">
               {order.access === "revocation_pending"
-                ? "Refund confirmed. Access removal is pending."
-                : "This purchase was refunded."}
+                ? labels.refundedPending
+                : labels.refundedStatus}
             </p>
           )}
           {(checking ||
@@ -378,7 +492,7 @@ export function CoursePurchaseForm({
               disabled={busy || !hydrated}
               onClick={refresh}
             >
-              Check order status
+              {labels.check}
             </Button>
           )}
         </div>

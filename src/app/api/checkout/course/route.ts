@@ -22,7 +22,7 @@ import { PurchaseDependencyError } from "@/lib/course-purchases/course-api";
 import { attemptCourseRecovery } from "@/lib/course-purchases/recovery";
 import { resolveP407CheckoutScope } from "@/lib/course-purchases/p407-checkout-scope";
 import { readCourseOrder } from "@/lib/course-purchases/store";
-import { courseBillingSchema } from "@/lib/course-purchases/tax";
+import { courseBillingSchema } from "@/lib/course-purchases/billing";
 
 export const runtime = "nodejs";
 const privateHeaders = {
@@ -55,7 +55,7 @@ function failed(error: unknown) {
     [403, 404, 409, 422].includes(error.status)
   )
     return Response.json(
-      { error: { message: error.message } },
+      { error: { message: error.message, code: error.checkoutCode } },
       { status: error.status, headers: privateHeaders },
     );
   return integrationErrorResponse(

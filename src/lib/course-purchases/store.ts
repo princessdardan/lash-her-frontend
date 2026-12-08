@@ -116,7 +116,7 @@ export async function saveCourseQuote(input: typeof orders.$inferInsert, singleO
   }
   const [order] = await insert.onConflictDoNothing({ target: orders.id }).returning();
   if (!order)
-    throw new PurchaseDependencyError(409, "This checkout already has an order.");
+    throw new PurchaseDependencyError(409, "This checkout already has an order.", "existing_order");
   return order;
 }
 
@@ -152,7 +152,7 @@ export async function reserveCourseCharge(
         order.quoteExpiresAt.getTime() > Date.now()
       ) {
         if (order.purchaseTerms && order.purchaseTerms.version !== acceptedTermsVersion)
-          throw new PurchaseDependencyError(422, "Accept the Course Purchase Terms before paying.");
+          throw new PurchaseDependencyError(422, "Accept the Course Purchase Terms before paying.", "terms_required");
         const [reserved] = await tx
           .update(orders)
           .set({
@@ -185,7 +185,7 @@ export async function reserveCourseCharge(
     )
       throw new PurchaseDependencyError(
         409,
-        "A purchase is already in progress for this course.",
+        "A purchase is already in progress for this course.", "existing_order",
       );
     throw error;
   }

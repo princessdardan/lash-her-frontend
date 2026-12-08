@@ -11,6 +11,7 @@ import {
 import type { paths as CoursePaths } from "@/lib/api-integration/generated/course";
 import type { coursePurchaseOrders, coursePurchaseJobs } from "./schema";
 import { resolveP407CheckoutScope } from "./p407-checkout-scope";
+import type { CourseCheckoutErrorCode } from "./presentation";
 import { purchaseJobKey } from "./job-key";
 
 const checkoutOffer = "/v1/internal/checkout-offer";
@@ -25,6 +26,7 @@ export class PurchaseDependencyError extends Error {
   constructor(
     readonly status: number,
     message = "A checkout dependency is unavailable.",
+    readonly checkoutCode?: CourseCheckoutErrorCode,
   ) {
     super(message);
   }

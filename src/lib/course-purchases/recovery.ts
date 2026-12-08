@@ -154,7 +154,7 @@ async function dispatch(order: CourseOrder, job: CourseJob) {
         const confirmation = await readCourseRefundConfirmation(order.id, job.refundId);
         if (!confirmation?.taxReceipt) throw new PurchaseDependencyError(502);
         return {
-          subject: courseRefundReceiptSubject(order.id),
+          subject: courseRefundReceiptSubject(order.id, order.purchaseTerms),
           html: renderCourseRefundReceipt(order, confirmation.refund, confirmation.taxReceipt, job.createdAt),
         };
       }) };

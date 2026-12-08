@@ -4,8 +4,7 @@ import { getSquareCommerceEnv } from "@/lib/env/private-checkout";
 import { getSquareCoursePayment } from "@/lib/payments/square/payments-client";
 import { PurchaseDependencyError } from "./course-api";
 import {
-  COURSE_AGREEMENT_SUBJECT,
-  COURSE_RECEIPT_AND_TERMS_SUBJECT,
+  courseSaleSubject,
   renderCourseAgreement,
   renderCourseReceipt,
 } from "./receipt";
@@ -25,7 +24,7 @@ function squareReceiptUrl(value?: string) {
 export async function courseSaleDocument(order: CourseOrder) {
   if (!order.squareOrderId) {
     return {
-      subject: order.purchaseTerms ? COURSE_RECEIPT_AND_TERMS_SUBJECT : "Your Lash Her course payment receipt",
+      subject: courseSaleSubject(order),
       html: renderCourseReceipt(order),
     };
   }
@@ -37,7 +36,7 @@ export async function courseSaleDocument(order: CourseOrder) {
   // Square doesn't host Sandbox payment receipts. Its protected synthetic
   // buyer can still receive the written agreement.
   if (square.environment === "sandbox") {
-    return { subject: COURSE_AGREEMENT_SUBJECT, html: renderCourseAgreement(order, null) };
+    return { subject: courseSaleSubject(order), html: renderCourseAgreement(order, null) };
   }
 
   const { payment } = await getSquareCoursePayment(square, order.squarePaymentId);
@@ -49,7 +48,7 @@ export async function courseSaleDocument(order: CourseOrder) {
   ) throw new PurchaseDependencyError(502);
 
   return {
-    subject: COURSE_AGREEMENT_SUBJECT,
+    subject: courseSaleSubject(order),
     html: renderCourseAgreement(order, squareReceiptUrl(payment.receipt_url)),
   };
 }

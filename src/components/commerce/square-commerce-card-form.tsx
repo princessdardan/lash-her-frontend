@@ -67,6 +67,7 @@ export interface SquareCommerceTokenResult {
 
 interface SquareCommerceCardFormProps {
   configUrl?: string;
+  locale?: string;
   buyer: SquareCommerceBuyerDetails | null;
   disabled: boolean;
   onError: (message: string) => void;
@@ -129,9 +130,10 @@ export const SquareCommerceCardForm = forwardRef<
   SquareCommerceCardFormHandle,
   SquareCommerceCardFormProps
 >(function SquareCommerceCardForm(
-  { buyer, disabled, onError, onReadyChange, onConfigUnavailable, onTokenized, configUrl },
+  { buyer, disabled, onError, onReadyChange, onConfigUnavailable, onTokenized, configUrl, locale },
   ref,
 ) {
+  const french = locale === "fr-CA";
   const reactId = useId();
   const cardContainerId = `square-commerce-card-container-${reactId.replace(/:/g, "")}`;
   const [isConfigLoading, setIsConfigLoading] = useState(true);
@@ -173,9 +175,11 @@ export const SquareCommerceCardForm = forwardRef<
 
         setIsConfigLoading(false);
         onError(
-          error instanceof Error
-            ? error.message
-            : "Failed to load Square checkout configuration",
+          french
+            ? "Le formulaire de paiement par carte est indisponible. Réessayez."
+            : error instanceof Error
+              ? error.message
+              : "Failed to load Square checkout configuration",
         );
       }
     }
@@ -185,7 +189,7 @@ export const SquareCommerceCardForm = forwardRef<
     return () => {
       isMountedRef.current = false;
     };
-  }, [onError, onConfigUnavailable, configUrl]);
+  }, [onError, onConfigUnavailable, configUrl, french]);
 
   useEffect(() => {
     const currentConfig = config;
@@ -194,7 +198,7 @@ export const SquareCommerceCardForm = forwardRef<
       return;
     }
 
-    const { applicationId, locationId, locale, scriptUrl } = currentConfig;
+    const { applicationId, locationId, scriptUrl, locale: configuredLocale } = currentConfig;
     let isCancelled = false;
 
     async function initializeSquare() {
@@ -212,7 +216,7 @@ export const SquareCommerceCardForm = forwardRef<
         }
 
         const payments = await squareGlobal.payments(applicationId, locationId);
-        await payments.setLocale?.(locale);
+        await payments.setLocale?.(locale ?? configuredLocale);
         const card = await payments.card();
 
         if (isCancelled) {
@@ -243,9 +247,11 @@ export const SquareCommerceCardForm = forwardRef<
         setIsCardReady(false);
         setIsInitializing(false);
         onError(
-          error instanceof Error
-            ? error.message
-            : "Failed to initialize secure card form",
+          french
+            ? "Le formulaire de paiement par carte est indisponible. Réessayez."
+            : error instanceof Error
+              ? error.message
+              : "Failed to initialize secure card form",
         );
       }
     }
@@ -257,7 +263,7 @@ export const SquareCommerceCardForm = forwardRef<
       cardRef.current?.destroy();
       cardRef.current = null;
     };
-  }, [config, cardContainerId, onError]);
+  }, [config, cardContainerId, onError, french, locale]);
 
   useImperativeHandle(
     ref,
@@ -333,13 +339,14 @@ export const SquareCommerceCardForm = forwardRef<
     <div className="space-y-3">
       {(isConfigLoading || isInitializing) && (
         <p className="text-center font-body text-sm font-bold leading-6 text-lh-muted">
-          Loading secure card form...
+          {french ? "Chargement du formulaire de paiement sécurisé…" : "Loading secure card form..."}
         </p>
       )}
 
       <p className="text-sm leading-snug text-lh-muted">
-        Secure card entry, including postal code when required by your card
-        issuer
+        {french
+          ? "Saisie sécurisée des renseignements de carte, y compris le code postal si l’émetteur l’exige."
+          : "Secure card entry, including postal code when required by your card issuer"}
       </p>
 
       {/* Square card.attach() only accepts div or span containers. */}
@@ -353,7 +360,9 @@ export const SquareCommerceCardForm = forwardRef<
           role="alert"
           className="text-center text-sm font-medium text-red-600"
         >
-          Secure card form failed to load. Please refresh the page.
+          {french
+            ? "Le formulaire de paiement sécurisé n’a pas pu être chargé. Actualisez la page."
+            : "Secure card form failed to load. Please refresh the page."}
         </div>
       )}
     </div>

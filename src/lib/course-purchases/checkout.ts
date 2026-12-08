@@ -62,12 +62,12 @@ export async function quoteCourse(
 ) {
   const square = requireCourseSquare();
   if (scopedOrderId && await readCourseOrder(scopedOrderId))
-    throw new PurchaseDependencyError(409, "This checkout already has an order.");
+    throw new PurchaseDependencyError(409, "This checkout already has an order.", "existing_order");
   const offer = await readCourseOffer(actor.id, courseId);
   if (offer.hasAccess || (await hasLiveCourseOrder(actor.id, courseId)))
     throw new PurchaseDependencyError(
       409,
-      "Access or a purchase already exists for this course.",
+      "Access or a purchase already exists for this course.", "existing_access",
     );
   const policy = getCourseSalesPolicy(billing, offer.taxClassification);
   const id = scopedOrderId ?? randomUUID();
@@ -134,7 +134,7 @@ export async function payForCourse(
     if (current.status === "charging") return current;
     throw new PurchaseDependencyError(
       409,
-      "This quote expired. Calculate the total again.",
+      "This quote expired. Calculate the total again.", "quote_expired",
     );
   }
   const [offer, hasOrder] = await Promise.all([
@@ -151,17 +151,17 @@ export async function payForCourse(
   )
     throw new PurchaseDependencyError(
       409,
-      "The course or tax policy changed. Calculate the total again.",
+      "The course or tax policy changed. Calculate the total again.", "quote_changed",
     );
   if (offer.hasAccess || hasOrder)
     throw new PurchaseDependencyError(
       409,
-      "Access or a purchase already exists for this course.",
+      "Access or a purchase already exists for this course.", "existing_access",
     );
   let squareOrderId: string | undefined;
   if (current.status === "quoted" && current.purchaseTerms) {
     if (current.purchaseTerms.version !== input.acceptedTermsVersion)
-      throw new PurchaseDependencyError(422, "Accept the Course Purchase Terms before paying.");
+      throw new PurchaseDependencyError(422, "Accept the Course Purchase Terms before paying.", "terms_required");
     const components = readCourseTaxComponents(current.taxBreakdown);
     if (!components.length || components.reduce((sum, { amount }) => sum + amount, 0) !== current.taxCents)
       throw new PurchaseDependencyError(502);
@@ -194,7 +194,7 @@ export async function payForCourse(
     if (order.status === "quoted")
       throw new PurchaseDependencyError(
         409,
-        "This quote expired. Calculate the total again.",
+        "This quote expired. Calculate the total again.", "quote_expired",
       );
     return order;
   }

@@ -76,7 +76,8 @@ test("signed-in course quotes use the configured production province and saved t
   });
   const { quoteCourse, payForCourse, publicCourseOrder } = await import("./checkout");
   const { formatRateTableRefundReceipt, orderReference } = await import("./store");
-  const { renderCourseAgreement } = await import("./receipt");
+  const { courseRefundReceiptSubject, renderCourseRefundReceipt } = await import("./receipt");
+  const { courseSaleDocument } = await import("./sale-document");
   const { readCourseTaxComponents } = await import("./tax");
   const { createSquareCourseOrder } = await import("../payments/square/payments-client");
 
@@ -129,14 +130,6 @@ test("signed-in course quotes use the configured production province and saved t
   const order = await quoteCourse(actor, courseId, billing);
   const components = readCourseTaxComponents(order.taxBreakdown);
   assert.deepEqual(components.map(({ ratePartsPerMillion }) => ratePartsPerMillion), [50_000, 99_750]);
-  const agreement = renderCourseAgreement({
-    ...order, chargedAt: new Date("2026-12-07T15:00:01Z"), termsAcceptedAt: new Date("2026-12-07T15:00:00Z"),
-  }, null);
-  assert.match(agreement, /<div lang="fr-CA"><h2>Conditions d’achat du cours/);
-  assert.match(agreement, /course-terms-ca-qc-fr-v2/);
-  assert.match(agreement, /utiliser Afterpay si cette option est offerte au moment du paiement/);
-  assert.match(agreement, /« Fixture Course »/);
-
   // Model the provider's documented half-even rounding from the actual
   // request. At C$100.10, GST ties downward and QST is just below a tie.
   const roundHalfEven = (value: number) => {
@@ -209,6 +202,63 @@ test("signed-in course quotes use the configured production province and saved t
   assert.deepEqual(first.components, [{ taxCode: "gst", taxCents: 218 }, { taxCode: "qst", taxCents: 433 }]);
   assert.deepEqual(last.components, [{ taxCode: "gst", taxCents: 283 }, { taxCode: "qst", taxCents: 565 }]);
   assert.equal(last.fullyRefunded, true);
+
+  await t.test("Québec purchase confirmation and credit note use the saved French snapshot", async () => {
+    const captured = {
+      ...order,
+      squareOrderId: "fixture-square-order",
+      squarePaymentId: "fixture-square-payment",
+      chargedAt: new Date("2026-12-07T02:00:01Z"),
+      termsAcceptedAt: new Date("2026-12-07T02:00:00Z"),
+      status: "paid",
+      access: "active",
+    } satisfies CourseOrder;
+    const squareReceiptUrl = "https://squareup.com/receipt/preview/fixture";
+    squareRequests.mock.mockImplementation(async (url: RequestInfo | URL) => {
+      assert.equal(url, "https://connect.squareup.com/v2/payments/fixture-square-payment");
+      return Response.json({ payment: {
+        id: captured.squarePaymentId, order_id: captured.squareOrderId,
+        location_id: fixture.square.locationId, reference_id: orderReference(order.id),
+        status: "COMPLETED", source_type: "CARD",
+        amount_money: { amount: order.totalCents, currency: "CAD" },
+        receipt_url: squareReceiptUrl,
+      } });
+    });
+    const confirmation = await courseSaleDocument(captured);
+    assert.equal(confirmation.subject, "Confirmation de votre achat de cours Lash Her");
+    assert.match(confirmation.html, /^<div lang="fr-CA"><p>Bonjour Fixture/);
+    assert.match(confirmation.html, /Connectez-vous à Lash Her Academy/);
+    assert.match(confirmation.html, /Conditions d’achat du cours/);
+    assert.match(confirmation.html, /course-terms-ca-qc-fr-v2/);
+    assert.match(confirmation.html, /Date du paiement : 6 décembre 2026/);
+    assert.match(confirmation.html, /TPS : 5,01\sCAD/);
+    assert.match(confirmation.html, /TVQ : 9,98\sCAD/);
+    assert.match(confirmation.html, /Total payé : 115,09\sCAD/);
+    assert.ok(confirmation.html.includes(`href="${squareReceiptUrl}">Consulter votre reçu Square`));
+    assert.match(confirmation.html, /utiliser Afterpay si cette option est offerte au moment du paiement/);
+    assert.match(confirmation.html, /« Fixture Course »/);
+    assert.doesNotMatch(confirmation.html, /We received|View your Square receipt/);
+
+    const refund = { id: "refund-full", amountCents: order.totalCents, confirmedAt: new Date("2026-12-08T02:00:00Z") };
+    const refunded = { ...captured, status: "refunded", access: "revoked", refundedCents: refund.amountCents } satisfies CourseOrder;
+    assert.equal(publicCourseOrder(refunded).purchaseTerms?.language, "fr-CA");
+    const allocation = formatRateTableRefundReceipt(refunded, refund.id, 0, refund.amountCents);
+    const creditNote = renderCourseRefundReceipt(refunded, refund, allocation, new Date("2026-12-08T15:00:00Z"));
+    assert.match(courseRefundReceiptSubject(refunded.id, refunded.purchaseTerms), /^Remboursement Lash Her Academy/);
+    assert.match(creditNote, /^<div lang="fr-CA"><h1>Confirmation du remboursement du cours/);
+    assert.match(creditNote, /<h2>Note de crédit<\/h2>/);
+    assert.match(creditNote, /Date du remboursement : 7 décembre 2026/);
+    assert.match(creditNote, /Date d’émission : 8 décembre 2026/);
+    assert.match(creditNote, /TPS remboursée : 5,01\sCAD \(fixture-federal-registration\)/);
+    assert.match(creditNote, /TVQ remboursée : 9,98\sCAD \(fixture-qc\)/);
+    assert.match(creditNote, /Total remboursé pour cette transaction : 115,09\sCAD/);
+    assert.match(creditNote, /Un remboursement intégral/);
+
+    // A historical order can have a Québec billing address without a saved locale.
+    const historical = { ...refunded, purchaseTerms: null };
+    assert.match(courseRefundReceiptSubject(historical.id, historical.purchaseTerms), /^Your Lash Her Academy refund/);
+    assert.match(renderCourseRefundReceipt(historical, refund, allocation, refund.confirmedAt), /<h2>Credit note<\/h2>/);
+  });
 
   process.env.COURSE_SALES_POLICY = JSON.stringify({
     ...fixture,
