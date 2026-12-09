@@ -52,6 +52,8 @@ if (process.env.TRACKING_CONSENT_E2E === "1") {
             },
           ],
         };
+      else if (query.includes('"landingPage"') && query.includes("defined(slug.current)"))
+        result = [];
       else if (query.includes('"homePage"') || query.includes('"galleryPage"'))
         result = { title: "Lash Her", blocks: [] };
       else if (query.includes('"contactPage"'))
