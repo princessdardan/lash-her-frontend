@@ -142,6 +142,37 @@ def project_state(client, project_id, *, require_protection=False):
             "cronsEnabled": disabled is None}
 
 
+def production_cutover_state(client):
+    """Read both schedulers before changing local runtime or opening migration roles."""
+    project_id = PROJECTS["production"]
+    state = project_state(client, project_id)
+    path = f"/v1/schedules?projectId={project_id}&env=production&namespace=default&limit=100"
+    schedules, seen_cursors = {}, set()
+    cursor = None
+    while True:
+        page = client.request("GET", path if cursor is None else f"{path}&cursor={cursor}")
+        demand(isinstance(page.get("data"), list) and "cursor" in page, "VERCEL_SCHEDULE_INVENTORY_REFUSED")
+        for item in page["data"]:
+            name = item.get("name") if isinstance(item, dict) else None
+            demand(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", name)
+                   and name not in schedules and item.get("ownerId") == TEAM and item.get("projectId") == project_id
+                   and item.get("namespace") == "default" and item.get("source") in ("static", "dynamic")
+                   and item.get("state") in ("active", "inactive"), "VERCEL_SCHEDULE_IDENTITY_REFUSED")
+            schedules[name] = {"source": item["source"], "state": item["state"]}
+        cursor = page["cursor"]
+        if cursor is None:
+            return {**state, "nativeSchedules": schedules}
+        demand(isinstance(cursor, str) and re.fullmatch(r"[A-Za-z0-9_=-]{1,2048}", cursor)
+               and cursor not in seen_cursors and len(seen_cursors) < 20, "VERCEL_SCHEDULE_CURSOR_REFUSED")
+        seen_cursors.add(cursor)
+
+
+def schedules_paused(state):
+    schedules = state.get("nativeSchedules")
+    return (state.get("cronsEnabled") is False and isinstance(schedules, dict)
+            and all(item["state"] == "inactive" for item in schedules.values()))
+
+
 def disable_schedules(client, release, *, expected_profile=None):
     environment, project_id, _commit = release_identity(release, expected_profile=expected_profile)
     before = project_state(client, project_id)

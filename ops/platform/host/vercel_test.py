@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -6,10 +7,12 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import vercel
 import p4_05_candidate
+import production_cutover
 
 
 class VercelControlTests(unittest.TestCase):
@@ -126,6 +129,71 @@ class VercelControlTests(unittest.TestCase):
 
     def enqueue(self, *bodies):
         self.responses.extend((200, body, {}) for body in bodies)
+
+    def run_production_cutover_fixture(self, refusal):
+        cutover = production_cutover
+        candidate, jobs = {"releaseId": "p600-fixture"}, {}
+        now = datetime.now(timezone.utc)
+        utc = lambda value: value.isoformat().replace("+00:00", "Z")
+        config = {**candidate, "windowStartUtc": utc(now - timedelta(minutes=5)),
+                  "windowEndUtc": utc(now + timedelta(minutes=5)), "postgresCaSha256": cutover.digest(b"fixture-ca")}
+        drain = {**candidate, "environment": "production", "productionDeploymentId": "dpl_previous",
+                 "observedAtUtc": utc(now), "activeOperations": 0, "uncertainOperations": 0,
+                 "intakeDurable": True, "settlementHeld": True,
+                 "evidence": dict.fromkeys(cutover.AUTHORITY_EVIDENCE, cutover.digest(b"receipt"))}
+        ca = self.attempt / "fixture-ca.pem"
+        ca.write_bytes(b"fixture-ca")
+        args = SimpleNamespace(bundle=self.attempt, control=self.attempt, results=self.attempt,
+                               apply=True, confirm="production/p600-fixture")
+
+        def execute(_bundle, _results, apply=False, _confirm=None, *, before_frontend_migration=None, **_):
+            if apply:
+                before_frontend_migration(candidate, self.attempt)
+
+        with (patch.object(cutover, "plan", return_value=(candidate, jobs, config, {})),
+              patch.object(cutover.release, "assert_host"),
+              patch.object(cutover, "CA", ca),
+              patch.object(cutover, "pg", side_effect=[cutover.SYSTEM_ID, "1"]) as pg,
+              patch.object(cutover.migrate, "make_plan", return_value=(candidate, jobs)),
+              patch.object(cutover.migrate, "execute", side_effect=execute),
+              patch.object(cutover.migrate, "read_json", return_value=drain),
+              patch.object(cutover.migrate, "read_input", return_value=b"receipt"),
+              patch.object(cutover.migrate, "suspend_runtime", side_effect=ValueError("FIXTURE_REACHED_SUSPENSION")) as suspend,
+              patch.object(vercel, "Client", return_value=self.client)):
+            with self.assertRaisesRegex(ValueError, f"^{refusal}$"):
+                cutover.run(args)
+        self.assertEqual(pg.call_count, 2)
+        if refusal == "FIXTURE_REACHED_SUSPENSION":
+            suspend.assert_called_once()
+        else:
+            suspend.assert_not_called()
+        self.assertTrue(all(call["method"] == "GET" for call in self.calls))
+
+    def test_production_cutover_reads_all_native_pages_and_blocks_active_schedule(self):
+        project_id = vercel.PROJECTS["production"]
+        schedule = {"name": "payment-reconciliation", "ownerId": vercel.TEAM, "projectId": project_id,
+                    "namespace": "default", "source": "static", "state": "active"}
+        self.enqueue({**self.project(), "id": project_id}, {"data": [], "cursor": "next="},
+                     {"data": [schedule], "cursor": None})
+        self.run_production_cutover_fixture("P600_DRAIN_NOT_VERIFIED")
+        self.assertIn("&cursor=next=&teamId=", self.calls[-1]["path"])
+
+    def test_production_cutover_blocks_unreadable_native_inventory(self):
+        self.enqueue({**self.project(), "id": vercel.PROJECTS["production"]})
+        self.responses.append((403, {"error": "forbidden-fixture"}, {}))
+        self.run_production_cutover_fixture("VERCEL_REQUEST_FAILED_REQUIRES_REVIEW")
+        self.assertFalse(vercel.schedules_paused({"cronsEnabled": False}))
+
+    def test_production_cutover_blocks_incomplete_native_inventory(self):
+        self.enqueue({**self.project(), "id": vercel.PROJECTS["production"]}, {"data": []})
+        self.run_production_cutover_fixture("VERCEL_SCHEDULE_INVENTORY_REFUSED")
+
+    def test_production_cutover_accepts_inactive_native_inventory_with_legacy_paused(self):
+        project_id = vercel.PROJECTS["production"]
+        schedule = {"name": "payment-reconciliation", "ownerId": vercel.TEAM, "projectId": project_id,
+                    "namespace": "default", "source": "static", "state": "inactive"}
+        self.enqueue({**self.project(), "id": project_id}, {"data": [schedule], "cursor": None})
+        self.run_production_cutover_fixture("FIXTURE_REACHED_SUSPENSION")
 
     def p4_05_inputs(self):
         plan = {

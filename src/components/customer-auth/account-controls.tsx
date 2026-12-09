@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -38,7 +39,7 @@ export function AccountControls({ learningUpdates }: { learningUpdates: boolean 
     </section>
     <section aria-labelledby="account-export"><h2 id="account-export" className="mb-4 font-serif text-2xl">Your account data</h2>
       <p className="mb-4">Request a private copy of your account and learning records. Downloads require sign-in and expire within 24 hours of being ready. Guest booking and purchase records use their separate access process.</p>
-      <p className="mb-4 text-sm">Exports and deletion require a sign-in completed within the last 15 minutes. Use <a href="/account/sign-in-methods" className="underline">sign-in methods</a> to sign out, then sign in again.</p>
+      <p className="mb-4 text-sm">Exports and deletion require a sign-in completed within the last 15 minutes. Use <Link href="/account/sign-in-methods" className="underline">sign-in methods</Link> to sign out, then sign in again.</p>
       <button className={button} disabled={busy} onClick={() => void submit("export")}>Request account export</button>
     </section>
     <section aria-labelledby="account-delete"><h2 id="account-delete" className="mb-4 font-serif text-2xl">Delete account</h2>

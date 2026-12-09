@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   lazy,
   Suspense,
@@ -324,12 +325,12 @@ export function AuthorizedVideo({
               Retry video
             </button>
           ) : (
-            <a
+            <Link
               href="/academy"
               className="mt-4 inline-block underline underline-offset-4"
             >
               Return to my academy
-            </a>
+            </Link>
           )}
         </div>
       ) : (

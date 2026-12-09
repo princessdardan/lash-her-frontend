@@ -22,16 +22,25 @@ test.beforeAll(async () => {
     define: { "process.env.NODE_ENV": '"development"' },
     plugins: [
       {
-        name: "test-router",
+        name: "test-next-navigation",
         setup(builder) {
           builder.onResolve({ filter: /^next\/navigation$/ }, () => ({
             path: "router",
             namespace: "fixture",
           }));
-          builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+          builder.onLoad({ filter: /^router$/, namespace: "fixture" }, () => ({
             contents:
               "export const useRouter = () => ({ push: (url) => { document.body.dataset.destination = url; } });",
             loader: "js",
+          }));
+          builder.onResolve({ filter: /^next\/link$/ }, () => ({
+            path: "link",
+            namespace: "fixture",
+          }));
+          builder.onLoad({ filter: /^link$/, namespace: "fixture" }, () => ({
+            contents: "export default function Link(props) { return <a {...props} />; }",
+            resolveDir: process.cwd(),
+            loader: "jsx",
           }));
         },
       },

@@ -150,8 +150,7 @@ def run(args):
         require_window(config)
         demand(selected == candidate and migrate.make_plan(args.bundle) == (candidate, jobs), "P600_RELEASE_BUNDLE_CHANGED")
         provider = vercel.Client(os.environ.get("VERCEL_TOKEN"))
-        project_id = vercel.PROJECTS["production"]
-        scheduler = vercel.project_state(provider, project_id)
+        scheduler = vercel.production_cutover_state(provider)
         drain = verify_drain(args.control, config, scheduler)
         migrate.write_json(attempt, "p600-drain.json", {
             "observedAtUtc": drain["observedAtUtc"], "evidence": drain["evidence"],
@@ -187,12 +186,12 @@ def run(args):
                 demand(verify_restored_prefix(result["lineage"], witness), "P600_SOURCE_JOURNAL_CHANGED_SINCE_RESTORE")
             migrate.write_json(attempt, f"p600-final-copy-{service}.json", result)
         require_window(config)
-        demand(vercel.project_state(provider, project_id) == scheduler, "P600_VERCEL_SCHEDULE_CHANGED")
+        demand(vercel.production_cutover_state(provider) == scheduler, "P600_VERCEL_SCHEDULE_CHANGED")
         # Mark before the single server-side transaction in case the client
         # loses its response after commit. Cleanup runs under the release lock.
         armed = True
         pg("BEGIN; " + " ".join(f"ALTER ROLE {role} LOGIN CONNECTION LIMIT 1;" for role in role_names.values()) + " COMMIT")
-        return {"status": "FRONTEND_PRODUCERS_SUSPENDED", "environment": "production", "projectId": project_id}
+        return {"status": "FRONTEND_PRODUCERS_SUSPENDED", "environment": "production", "projectId": scheduler["projectId"]}
 
     def disarm():
         nonlocal armed

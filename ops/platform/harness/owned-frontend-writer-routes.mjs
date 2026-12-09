@@ -1,7 +1,7 @@
 // Loads the actual server-only route adapter under native Node24 type stripping.
 // Resolution hooks and fixture drivers exist only inside this disposable test.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,15 +9,21 @@ import { changeFrontendAdmission, observeFrontendDrain, reconcileFrontendOperati
 
 export async function exerciseFrontendWriterRoutes(connect, makeClient, password, major) {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
-  const runtimeUrl = pathToFileURL(join(root, "src/lib/writer-admission/runtime.ts")).href;
+  const sourceUrl = new URL("src/", pathToFileURL(root)).href;
+  const runtimeUrl = new URL("lib/writer-admission/runtime.ts", sourceUrl).href;
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     if (specifier === "server-only") return nextResolve(pathToFileURL(join(root, "node_modules/server-only/empty.js")).href, context);
-    if (specifier === "./interactive-proof" && context.parentURL === runtimeUrl) {
-      return nextResolve(new URL("./interactive-proof.ts", runtimeUrl).href, context);
-    }
-    if (specifier.startsWith("@/")) {
-      const path = join(root, "src", specifier.slice(2));
-      for (const candidate of [path, `${path}.ts`, `${path}.mjs`]) if (existsSync(candidate)) return nextResolve(pathToFileURL(candidate).href, context);
+    const sourceImport = specifier.startsWith("@/")
+      ? new URL(specifier.slice(2), sourceUrl)
+      : specifier.startsWith(".") && context.parentURL?.startsWith(sourceUrl)
+        ? new URL(specifier, context.parentURL) : null;
+    if (sourceImport?.href.startsWith(sourceUrl)) {
+      for (const suffix of ["", ".ts", ".mjs"]) {
+        const candidate = new URL(sourceImport.href + suffix);
+        if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+          return nextResolve(candidate.href, context);
+        }
+      }
     }
     return nextResolve(specifier, context);
   } });
