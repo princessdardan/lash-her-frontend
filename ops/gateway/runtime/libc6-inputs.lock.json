@@ -1,0 +1,29 @@
+{
+  "version": "2.41-12+deb13u6",
+  "architectures": {
+    "amd64": {
+      "url": "https://snapshot.debian.org/file/3bcd5b6e7a6002bfd91c797b3e0403dbe9e13696",
+      "sha256": "e9bb3497fa0def62266ef6300d07ce830ef52d52922352723417d3719ef87f0e"
+    },
+    "arm64": {
+      "url": "https://snapshot.debian.org/file/23653997e825f1e3c8b3174aa0f0c7f30d17dc96",
+      "sha256": "ebcfd639bfc151e63d4826ea573aebc2a1cda2e0558b544fe712ea0fbd58ac30"
+    },
+    "armhf": {
+      "url": "https://snapshot.debian.org/file/e9b259d61d714662637380b89d08abeafb6733bc",
+      "sha256": "9ee31e08c0f49c731883c22ea9ae94019bae6a751114afd66a2facbf50e6f6b6"
+    },
+    "s390x": {
+      "url": "https://snapshot.debian.org/file/b398d50732447dd571ca54a042149f5b591194b7",
+      "sha256": "fd062d80bf7f49db0781e56bdd0d5004210e5f8f63ac83e33305898578fbbd58"
+    },
+    "ppc64el": {
+      "url": "https://snapshot.debian.org/file/459217277f67f1f8ff7836ce234586b30f7a9019",
+      "sha256": "1e2a1b9fdfb84a3023f4af212e577eae4d5b22a2c15fad8b0291414bca793c9d"
+    },
+    "riscv64": {
+      "url": "https://snapshot.debian.org/file/f23280dc13ac703443cd753d70ece6bb9fabd211",
+      "sha256": "d82056bfd3e668550347d868a215da1a781ccedc3a284aae26931a44c8f611c3"
+    }
+  }
+}

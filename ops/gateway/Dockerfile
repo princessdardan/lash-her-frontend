@@ -15,10 +15,15 @@ RUN --mount=from=distroless-node,target=/distroless,ro sh /node-runtime/build-no
 FROM scratch AS node-reference
 COPY --from=node-runtime /node-rootfs/usr/share/lash-runtime/node.json /node.json
 
+FROM buildpack-deps:trixie@sha256:059b2051d977584f515d03f39881bbf3c53cad9a0d1938c69d1b108ccddda48b AS libc6-runtime
+COPY runtime/install-libc6.py runtime/libc6-inputs.lock.json /libc6/
+RUN python3 /libc6/install-libc6.py
+
 FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:89815d620ac01d8de13cdaf04d19ed874447ca2296d4985b14b818f6e5e47854
 WORKDIR /app
 COPY --from=node-runtime /node-rootfs/ /
 COPY --from=zlib-build /out/rootfs/ /
+COPY --from=libc6-runtime /rootfs/ /
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY package.json package-lock.json ./
 COPY server.mjs production-postgres-relay.mjs p600-postgres-relay.mjs oidc.mjs policy.mjs admission.mjs assessment-attempt.mjs lesson-resume-position.mjs p2-certification-fault.mjs private-tls.mjs operations.mjs routes.json release-probe.mjs ./
