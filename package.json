@@ -169,6 +169,9 @@
       "adm-zip": "0.6.1"
     },
     "@sanity/uuid": "3.0.3",
+    "css-select@5.2.2": {
+      "css-what": "8.1.0"
+    },
     "cross-spawn@7": "7.1.2",
     "dompurify": "3.5.1",
     "form-data": "4.0.6",
