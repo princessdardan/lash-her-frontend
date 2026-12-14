@@ -1,5 +1,7 @@
 import "server-only";
 
+import { requireLightsailFallbackBindings } from "./lightsail-fallback";
+
 type Environment = Readonly<Record<string, string | undefined>>;
 
 export function hasProductionPostgresRuntimeBinding(env: Environment): boolean {
@@ -9,6 +11,7 @@ export function hasProductionPostgresRuntimeBinding(env: Environment): boolean {
 }
 
 export function readFrontendDatabaseUrl(env: Environment = process.env): string | undefined {
+  requireLightsailFallbackBindings(env);
   if (!hasProductionPostgresRuntimeBinding(env)) return env.DATABASE_URL;
 
   // Production-target builds also inherit the serving project's Neon URL.

@@ -6,6 +6,7 @@ import { OWNER_AUTHORING_HEADER } from "../../../ops/gateway/staging-owner-autho
 import { REVIEW_NOTIFICATIONS_HEADER } from "../../../ops/gateway/staging-review-notifications.mjs";
 import routes from "../../../ops/gateway/routes.json";
 import { getApplicationEnvironment } from "@/lib/env/application-environment.server";
+import { isHostedLightsailFallback } from "@/lib/env/lightsail-fallback";
 import { INTERACTIVE_GATEWAY_PROOF_HEADER, interactiveCourseGatewayProof } from "@/lib/writer-admission/interactive-proof";
 import { p406LearnerReadProof } from "@/lib/writer-admission/p406-learner-read";
 
@@ -47,6 +48,8 @@ export function createGatewayTransport(config: {
   const fetch = config.fetch ?? globalThis.fetch;
 
   return async (input: GatewayRequest): Promise<Response> => {
+    // The frontend-only fallback must make no calls to the held private APIs.
+    if (isHostedLightsailFallback(process.env)) throw new GatewayTransportError("authorization");
     const service = input.service ?? "course";
     if (service !== "course" && service !== "community") throw new GatewayTransportError("route");
     if (!/^\/v1\/[A-Za-z0-9/_-]+(?:\?[^#\s\\]*)?$/u.test(input.path) ||

@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import pg from "pg";
 import { VERCEL_PROJECT_BINDINGS } from "@/lib/env/application-environment.mjs";
+import { RELEASE_FEATURE_CONTROL_NAMES } from "@/lib/api-integration/release-feature-controls";
 import { closePrivateDbPool } from "@/lib/private-db/client";
 import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
 import { validateBackupValidationConfig } from "@/lib/backup-validation/config";
@@ -21,6 +22,7 @@ const user = database + "_runtime";
 const url = `postgresql://${user}:synthetic-private-password@${hostname}/${database}?sslmode=verify-full&channel_binding=require`;
 const inherited = "postgresql://neon_reader:synthetic-inherited@ep-legacy.example.invalid/neondb?sslmode=require";
 const env = {
+  ...Object.fromEntries(RELEASE_FEATURE_CONTROL_NAMES.map(name => [name, "false"])),
   NODE_ENV: "test" as const, APP_ENV: "production", VERCEL: "1", VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production",
   APP_VERCEL_TEAM_ID: VERCEL_PROJECT_BINDINGS.teamId, VERCEL_PROJECT_ID: VERCEL_PROJECT_BINDINGS.productionProjectId,
   VERCEL_GIT_COMMIT_SHA: "d".repeat(40), LASH_RELEASE_PROBE_SECRET: secret,
@@ -89,15 +91,15 @@ test("the actual probe keeps ordinary responses and reports only its last authen
     assert.deepEqual(await (await GET(request({ "x-lash-release-challenge": "" }))).json(),
       { error: "Invalid challenge" });
     const cases: Array<[Partial<NodeJS.ProcessEnv>, string]> = [
-      [{ VERCEL_TARGET_ENV: "" }, "CONNECTOR_ENV"],
+      [{ VERCEL_TARGET_ENV: "" }, "CONNECTOR_DATABASE_URL"],
       [{ API_GATEWAY_PRODUCTION_ORIGIN: "https://other.invalid/path" }, "GATEWAY_ORIGIN"],
       [{ FRONTEND_WRITER_ADMISSION_DATABASE_URL: "https://wrong.invalid" }, "WRITER_BINDING"],
       [{ PRODUCTION_POSTGRES_CA_PEM: "-----BEGIN CERTIFICATE-----\\nsynthetic" }, "CONNECTOR_CA"],
       [{ PRODUCTION_POSTGRES_DATABASE_URL: url + "&sslmode=verify-full" }, "CONNECTOR_DATABASE_URL"],
       [{ PRODUCTION_POSTGRES_DATABASE_URL: inherited }, "CONNECTOR_DATABASE_URL"],
       [{ PRODUCTION_POSTGRES_DATABASE_URL: "" }, "CONNECTOR_DATABASE_URL"],
-      [{ PRODUCTION_POSTGRES_RELAY_PROOF: "" }, "CONNECTOR_PROOF"],
-      [{ VERCEL: "" }, "CONNECTOR_ENV"],
+      [{ PRODUCTION_POSTGRES_RELAY_PROOF: "" }, "CONNECTOR_DATABASE_URL"],
+      [{ VERCEL: "" }, "CONNECTOR_DATABASE_URL"],
     ];
     const report = async (response: Response, stage: string, ok = false) => {
       assert.equal(response.status, ok ? 200 : 503);
@@ -187,7 +189,7 @@ test("relay mode rejects an absent dedicated URL and backup validation excludes 
   assert.equal(readFrontendDatabaseUrl({ DATABASE_URL: inherited }), inherited);
   assert.equal(readFrontendDatabaseUrl(env), url);
   assert.throws(() => readFrontendDatabaseUrl({ ...env, PRODUCTION_POSTGRES_DATABASE_URL: undefined }),
-    /Production PostgreSQL database binding required/);
+    /Writable Lightsail fallback bindings refused/);
   const verificationEnv = { DATABASE_URL: readFrontendDatabaseUrl(env), INHERITED_DATABASE_URL: inherited };
   for (const target of [url, inherited, `postgresql://different:synthetic@${hostname}.:5432/${database}?sslmode=require`]) {
     const result = validateBackupValidationConfig({ enabled: true, gcsBucketUri: "gs://fixture-bucket",
