@@ -47,6 +47,7 @@ export function createPostgresRelayStream(
   let wire: Duplex | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let started = false;
+  let deliveringPostgresData = false;
   const socket = new Duplex({
     allowHalfOpen: false,
     read() {
@@ -56,6 +57,9 @@ export function createPostgresRelayStream(
       const connection = wire;
       if (!connection) return callback(relayFailure(qualification));
       const send = (offset: number) => {
+        if (qualification === "production" && (socket.destroyed || connection.destroyed)) {
+          return callback(relayFailure(qualification));
+        }
         const end = offset + MAX_RELAY_FRAME_BYTES;
         connection.write(chunk.subarray(offset, end), (error) => {
           if (error) callback(relayFailure(qualification, error));
@@ -63,7 +67,10 @@ export function createPostgresRelayStream(
           else send(end);
         });
       };
-      send(0);
+      // pg can start TLS synchronously while receiving the SSL acceptance.
+      // Let the WebSocket finish its receive callback before writing back.
+      if (deliveringPostgresData) setImmediate(send, 0);
+      else send(0);
     },
     final(callback) {
       if (wire) wire.end(callback);
@@ -99,7 +106,17 @@ export function createPostgresRelayStream(
       const connected = createWebSocketStream(attempt);
       wire = connected;
       connected.on("data", (data: Buffer) => {
-        if (!socket.destroyed && !socket.push(data)) connected.pause();
+        if (socket.destroyed) return;
+        if (qualification !== "production") {
+          if (!socket.push(data)) connected.pause();
+          return;
+        }
+        deliveringPostgresData = true;
+        try {
+          if (!socket.push(data)) connected.pause();
+        } finally {
+          deliveringPostgresData = false;
+        }
       });
       connected.on("end", () => socket.push(null));
       connected.on("error", (error) =>
