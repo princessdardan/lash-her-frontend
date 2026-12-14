@@ -7,6 +7,7 @@ import type { FrontendGoogleBindingProbe } from "@/lib/writer-admission/google-b
 import { readReleaseFeatureControls, type ReleaseFeatureControls } from "@/lib/api-integration/release-feature-controls";
 import { resolveWriterAdmissionConfiguration } from "@/lib/writer-admission/config";
 import { resolveCustomerAuthConfiguration } from "@/lib/customer-auth/policy";
+import type { P600ProbeStage } from "@/lib/private-db/p600-probe-diagnostics";
 
 const MAX_LIFETIME_MS = 60 * 60 * 1000;
 const STAGING_AUTHENTICATION_ORIGIN = "https://staging.lashher.com";
@@ -50,15 +51,22 @@ type DayTwoConfiguration = WorkloadConfiguration & {
 };
 type GatewaySmoke = (gatewayOrigin: string) => Promise<{ ok: true; service: "course"; durationMs: number }>;
 
-function readWorkloadConfiguration(env: Record<string, string | undefined>): WorkloadConfiguration | null {
+function readWorkloadConfiguration(
+  env: Record<string, string | undefined>,
+  advance?: (next: P600ProbeStage) => void,
+): WorkloadConfiguration | null {
+  advance?.("WORKLOAD_ENVIRONMENT");
   if (env.VERCEL_ENV !== "production" ||
       !/^[a-f0-9]{40}$/u.test(env.VERCEL_GIT_COMMIT_SHA ?? "") || /^0+$/u.test(env.VERCEL_GIT_COMMIT_SHA ?? "")) return null;
   try {
     const environment = resolveApplicationEnvironment(env);
     if (environment === "local" || !env.VERCEL_PROJECT_ID || !env.VERCEL_GIT_COMMIT_SHA) return null;
+    advance?.("GATEWAY_ORIGIN");
     const origin = new URL(env[environment === "production" ? "API_GATEWAY_PRODUCTION_ORIGIN" : "API_GATEWAY_STAGING_ORIGIN"] ?? "");
     if (origin.protocol !== "https:" || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) return null;
+    advance?.("WRITER_BINDING");
     const admission = resolveWriterAdmissionConfiguration(env);
+    advance?.("FEATURE_CONTROLS");
     return { environment, projectId: env.VERCEL_PROJECT_ID, sourceCommit: env.VERCEL_GIT_COMMIT_SHA, gatewayOrigin: origin.origin,
       featureControls: readReleaseFeatureControls(env), writerAdmissionBinding: admission ? { mode: "enforce",
         targetSha256: admission.target.targetSha256, producerSha256: admission.producerSha256,
@@ -68,12 +76,13 @@ function readWorkloadConfiguration(env: Record<string, string | undefined>): Wor
 
 export function readReleaseProbeConfiguration(
   env: Record<string, string | undefined>, now = Date.now(),
+  advance?: (next: P600ProbeStage) => void,
 ): Configuration | null {
   const secret = env.LASH_RELEASE_PROBE_SECRET;
   const expiresAt = Number(env.LASH_RELEASE_PROBE_EXPIRES_AT);
   if (!secret || !/^[a-f0-9]{64}$/u.test(secret) || !Number.isSafeInteger(expiresAt) ||
       expiresAt <= now || expiresAt > now + MAX_LIFETIME_MS) return null;
-  const config = readWorkloadConfiguration(env);
+  const config = readWorkloadConfiguration(env, advance);
   return config ? { ...config, secret, authenticationOrigins: config.environment === "staging" ? readAuthenticationOrigins(env) : null } : null;
 }
 

@@ -10,6 +10,8 @@ import { runFrontendResendBindingProbe } from "@/lib/writer-admission/resend-bin
 import { runFrontendGoogleBindingProbe } from "@/lib/writer-admission/google-binding-probe";
 
 import { getPrivateDb } from "@/lib/private-db/client";
+import { readProductionPostgresPool } from "@/lib/private-db/production-postgres-pool";
+import { authenticateP600Diagnostics, runP600Diagnostics, type P600ProbeStage } from "@/lib/private-db/p600-probe-diagnostics";
 import { sql } from "drizzle-orm";
 
 export const runtime = "nodejs";
@@ -18,6 +20,26 @@ export const maxDuration = 15;
 
 const phase2 = (origin: string) => runPhase2GatewaySmoke(createGatewayTransport({ origin }));
 const dayTwoWorkload = createPhase2DayTwoWorkloadHandler({ configuration: mode => readPhase2DayTwoWorkloadConfiguration(process.env, mode), phase2 });
+const routeHasProductionProbe = Boolean(process.env.PRODUCTION_POSTGRES_RELAY_PROOF);
+
+async function verifyProductionDatabase(advance?: (next: P600ProbeStage) => void) {
+  advance?.("CONNECT_OR_BEGIN");
+  await getPrivateDb().transaction(async (tx) => {
+    advance?.("READONLY_TARGET");
+    const { rows: [connection] } = await tx.execute(sql`
+      SELECT current_database() = 'lash_her_frontend_production'
+        AND current_user = 'lash_her_frontend_production_runtime'
+        AND current_setting('server_version_num')::int / 10000 = 18
+        AND current_setting('transaction_read_only') = 'on'
+        AND inet_client_addr() = '172.29.60.10'::inet
+        AND (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()) AS verified
+    `);
+    if (connection?.verified !== true) throw new Error("Production PostgreSQL binding refused");
+    advance?.("LEDGER_READ");
+    await tx.execute(sql`SELECT id FROM public.checkout_orders LIMIT 1`);
+  }, { accessMode: "read only" });
+}
+
 const releaseProbe = createReleaseProbeHandler({
   configuration: () => readReleaseProbeConfiguration(process.env),
   run: (origin) => runGatewaySmoke(createGatewayTransport({ origin })),
@@ -27,26 +49,23 @@ const releaseProbe = createReleaseProbeHandler({
   resend: runFrontendResendBindingProbe,
   square: runFrontendSquareBindingProbe,
   google: runFrontendGoogleBindingProbe,
-  ...(process.env.PRODUCTION_POSTGRES_RELAY_PROOF ? {
-    async verifyProductionDatabase() {
-      await getPrivateDb().transaction(async (tx) => {
-        const { rows: [connection] } = await tx.execute(sql`
-          SELECT current_database() = 'lash_her_frontend_production'
-            AND current_user = 'lash_her_frontend_production_runtime'
-            AND current_setting('server_version_num')::int / 10000 = 18
-            AND current_setting('transaction_read_only') = 'on'
-            AND inet_client_addr() = '172.29.60.10'::inet
-            AND (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()) AS verified
-        `);
-        if (connection?.verified !== true) throw new Error("Production PostgreSQL binding refused");
-        await tx.execute(sql`SELECT id FROM public.checkout_orders LIMIT 1`);
-      }, { accessMode: "read only" });
-    },
-  } : {}),
+  ...(routeHasProductionProbe ? { verifyProductionDatabase } : {}),
 });
 
 export function GET(request: Request) {
   const mode = request.headers.get("x-lash-release-mode");
+  if (mode === "p600-production-postgres") {
+    const challenge = authenticateP600Diagnostics(request, process.env);
+    if (challenge) return runP600Diagnostics(challenge, async advance => {
+      const config = readReleaseProbeConfiguration(process.env, Date.now(), advance);
+      if (!config) throw new Error();
+      advance("ROUTE_BINDING");
+      if (config.environment !== "production" || !routeHasProductionProbe) throw new Error();
+      advance("CONNECTOR_CONFIG");
+      if (!readProductionPostgresPool(process.env.DATABASE_URL ?? "")) throw new Error();
+      await verifyProductionDatabase(advance);
+    });
+  }
   return mode === PHASE2_DAY_TWO_WORKLOAD_MODE || mode === PHASE2_DAY_TWO_CANONICAL_WORKLOAD_MODE ? dayTwoWorkload(request) : releaseProbe(request);
 }
 

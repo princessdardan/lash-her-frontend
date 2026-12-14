@@ -3,6 +3,7 @@ import "server-only";
 import { Duplex } from "node:stream";
 import { getVercelOidcToken } from "@vercel/oidc";
 import WebSocket, { createWebSocketStream } from "ws";
+import { observeP600RelayStage } from "./p600-probe-diagnostics";
 
 const MAX_RELAY_FRAME_BYTES = 256 * 1024;
 const UPGRADE_RETRY_DELAYS_MS = [50, 150, 300];
@@ -78,6 +79,7 @@ export function createPostgresRelayStream(
 
   function openWebSocket(token: string, retryCount = 0) {
     if (socket.destroyed) return;
+    if (qualification === "production") observeP600RelayStage("RELAY_UPGRADE");
     const attempt = new WebSocket(config.endpoint, {
       followRedirects: false,
       handshakeTimeout: 5_000,
@@ -104,6 +106,7 @@ export function createPostgresRelayStream(
         socket.destroy(relayFailure(qualification, error)),
       );
       connected.on("close", () => socket.destroy());
+      if (qualification === "production") observeP600RelayStage("PG_NEGOTIATION_OR_BEGIN");
       socket.emit("connect");
     });
     attempt.once("error", (error: NodeJS.ErrnoException) => {
@@ -136,6 +139,7 @@ export function createPostgresRelayStream(
   }
 
   async function connect() {
+    if (qualification === "production") observeP600RelayStage("WORKLOAD_IDENTITY");
     const token = await getWorkloadToken();
     if (socket.destroyed) return;
     if (!token || token.length > 16_384 || !/^[A-Za-z0-9._-]+$/u.test(token))
