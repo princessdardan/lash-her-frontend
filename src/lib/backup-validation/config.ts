@@ -23,7 +23,7 @@ export function readBackupValidationConfig(
 
 export function validateBackupValidationConfig(
   config: BackupValidationConfig,
-  env: { DATABASE_URL?: string; STAGING_DATABASE_URL?: string } = {},
+  env: { DATABASE_URL?: string; INHERITED_DATABASE_URL?: string; STAGING_DATABASE_URL?: string } = {},
 ): BackupValidationConfigResult {
   const errors: Array<{ code: string; message: string }> = [];
 
@@ -50,13 +50,14 @@ export function validateBackupValidationConfig(
         "Restore database URL is required when backup validation is enabled",
     });
   } else {
-    if (config.restoreDatabaseUrl === env.DATABASE_URL) {
+    if (samePostgresTarget(config.restoreDatabaseUrl, env.DATABASE_URL) ||
+      samePostgresTarget(config.restoreDatabaseUrl, env.INHERITED_DATABASE_URL)) {
       errors.push({
         code: "RESTORE_URL_MATCHES_PRODUCTION",
         message: "Restore database URL must not match DATABASE_URL",
       });
     }
-    if (config.restoreDatabaseUrl === env.STAGING_DATABASE_URL) {
+    if (samePostgresTarget(config.restoreDatabaseUrl, env.STAGING_DATABASE_URL)) {
       errors.push({
         code: "RESTORE_URL_MATCHES_STAGING",
         message: "Restore database URL must not match STAGING_DATABASE_URL",
@@ -110,5 +111,23 @@ function parseDatabaseNameFromUrl(url: string | undefined): string | null {
     return dbName || null;
   } catch {
     return null;
+  }
+}
+
+
+function samePostgresTarget(restore: string, business: string | undefined): boolean {
+  if (!business) return false;
+  if (restore === business) return true;
+  try {
+    const identity = (raw: string) => {
+      const url = new URL(raw);
+      if (!["postgres:", "postgresql:"].includes(url.protocol)) return null;
+      return JSON.stringify([url.hostname.toLowerCase().replace(/\.$/u, ""), url.port || "5432",
+        decodeURIComponent(url.pathname)]);
+    };
+    const target = identity(restore);
+    return target !== null && target === identity(business);
+  } catch {
+    return false;
   }
 }

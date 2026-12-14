@@ -7,8 +7,10 @@ import {
   type PaymentMockRuntimeEnvironment,
 } from "@/lib/payment-mocks/runtime-controls";
 
+import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
+
 export function getCheckoutDatabaseUrl(): string {
-  return assertValue(process.env.DATABASE_URL, "Missing env var: DATABASE_URL");
+  return assertValue(readFrontendDatabaseUrl(), "Missing env var: DATABASE_URL");
 }
 
 export function getEmailRetrySecret(): string {

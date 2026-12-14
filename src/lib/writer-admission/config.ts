@@ -1,4 +1,6 @@
 import "server-only";
+
+import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
 import { resolveApplicationEnvironment } from "@/lib/env/application-environment.mjs";
 import {
   hasP506PostgresRelayBinding,
@@ -114,7 +116,7 @@ export function resolveWriterAdmissionConfiguration(
       target.database === stagingDb.database &&
       target.user === stagingDb.runtimeRole &&
       target.serverMajor === 18;
-    const businessUrl = new URL(env.DATABASE_URL ?? "");
+    const businessUrl = new URL(readFrontendDatabaseUrl(env) ?? "");
     if (
       usesReviewedStagingTarget &&
       businessUrl.hostname === stagingDb.pooledHost

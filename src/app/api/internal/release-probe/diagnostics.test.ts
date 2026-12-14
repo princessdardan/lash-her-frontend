@@ -7,6 +7,8 @@ import { WebSocketServer } from "ws";
 import pg from "pg";
 import { VERCEL_PROJECT_BINDINGS } from "@/lib/env/application-environment.mjs";
 import { closePrivateDbPool } from "@/lib/private-db/client";
+import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
+import { validateBackupValidationConfig } from "@/lib/backup-validation/config";
 import { authenticateP600Diagnostics, runP600Diagnostics } from "@/lib/private-db/p600-probe-diagnostics";
 
 import { createPostgresRelayStream } from "@/lib/private-db/postgres-relay-stream";
@@ -17,13 +19,15 @@ const hostname = "postgres.production.lashher.internal";
 const database = "lash_her_frontend_production";
 const user = database + "_runtime";
 const url = `postgresql://${user}:synthetic-private-password@${hostname}/${database}?sslmode=verify-full&channel_binding=require`;
+const inherited = "postgresql://neon_reader:synthetic-inherited@ep-legacy.example.invalid/neondb?sslmode=require";
 const env = {
   NODE_ENV: "test" as const, APP_ENV: "production", VERCEL: "1", VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production",
   APP_VERCEL_TEAM_ID: VERCEL_PROJECT_BINDINGS.teamId, VERCEL_PROJECT_ID: VERCEL_PROJECT_BINDINGS.productionProjectId,
   VERCEL_GIT_COMMIT_SHA: "d".repeat(40), LASH_RELEASE_PROBE_SECRET: secret,
   LASH_RELEASE_PROBE_DIAGNOSTICS: "p600-v1", PRODUCTION_POSTGRES_RELAY_PROOF: "b".repeat(64),
   PRODUCTION_POSTGRES_CA_PEM: "-----BEGIN CERTIFICATE-----\nsynthetic",
-  API_GATEWAY_PRODUCTION_ORIGIN: "https://api.lashher.com", DATABASE_URL: url,
+  API_GATEWAY_PRODUCTION_ORIGIN: "https://api.lashher.com", DATABASE_URL: inherited,
+  PRODUCTION_POSTGRES_DATABASE_URL: url,
   FRONTEND_WRITER_ADMISSION_MODE: "enforce", FRONTEND_WRITER_ADMISSION_DATABASE_URL: url,
   FRONTEND_WRITER_PRODUCER_SHA256: "e".repeat(64),
   FRONTEND_WRITER_ADMISSION_TARGET_JSON: JSON.stringify({
@@ -59,7 +63,11 @@ test("the actual probe keeps ordinary responses and reports only its last authen
   const leaked = "fixture-do-not-emit-dsn-key-or-relay-message";
   let fail: "connect" | "target" | "ledger" | null = null;
   const queries: string[] = [];
-  const connect = t.mock.method(pg.Pool.prototype, "connect", async () => {
+  const connect = t.mock.method(pg.Pool.prototype, "connect", async function (this: pg.Pool) {
+    const poolOptions = this as unknown as { options: { host: string; database: string; user: string } };
+    assert.equal(poolOptions.options.host, hostname);
+    assert.equal(poolOptions.options.database, database);
+    assert.equal(poolOptions.options.user, user);
     if (fail === "connect") throw new Error(leaked);
     const client = {
       async query(config: { text: string } | string) {
@@ -81,13 +89,15 @@ test("the actual probe keeps ordinary responses and reports only its last authen
     assert.deepEqual(await (await GET(request({ "x-lash-release-challenge": "" }))).json(),
       { error: "Invalid challenge" });
     const cases: Array<[Partial<NodeJS.ProcessEnv>, string]> = [
-      [{ VERCEL_TARGET_ENV: "" }, "WORKLOAD_ENVIRONMENT"],
+      [{ VERCEL_TARGET_ENV: "" }, "CONNECTOR_ENV"],
       [{ API_GATEWAY_PRODUCTION_ORIGIN: "https://other.invalid/path" }, "GATEWAY_ORIGIN"],
       [{ FRONTEND_WRITER_ADMISSION_DATABASE_URL: "https://wrong.invalid" }, "WRITER_BINDING"],
-      [{ PRODUCTION_POSTGRES_CA_PEM: "-----BEGIN CERTIFICATE-----\\nsynthetic" }, "WRITER_BINDING"],
-      [{ DATABASE_URL: url + "&sslmode=verify-full" }, "WRITER_BINDING"],
-      [{ PRODUCTION_POSTGRES_RELAY_PROOF: "" }, "WRITER_BINDING"],
-      [{ VERCEL: "" }, "WRITER_BINDING"],
+      [{ PRODUCTION_POSTGRES_CA_PEM: "-----BEGIN CERTIFICATE-----\\nsynthetic" }, "CONNECTOR_CA"],
+      [{ PRODUCTION_POSTGRES_DATABASE_URL: url + "&sslmode=verify-full" }, "CONNECTOR_DATABASE_URL"],
+      [{ PRODUCTION_POSTGRES_DATABASE_URL: inherited }, "CONNECTOR_DATABASE_URL"],
+      [{ PRODUCTION_POSTGRES_DATABASE_URL: "" }, "CONNECTOR_DATABASE_URL"],
+      [{ PRODUCTION_POSTGRES_RELAY_PROOF: "" }, "CONNECTOR_PROOF"],
+      [{ VERCEL: "" }, "CONNECTOR_ENV"],
     ];
     const report = async (response: Response, stage: string, ok = false) => {
       assert.equal(response.status, ok ? 200 : 503);
@@ -170,4 +180,22 @@ test("relay diagnostics distinguish workload acquisition, WebSocket upgrade and 
     assert.equal(body.stage, stage);
     assert.ok(!JSON.stringify(body).includes("isolated"));
   }
+});
+
+
+test("relay mode rejects an absent dedicated URL and backup validation excludes both serving databases", () => {
+  assert.equal(readFrontendDatabaseUrl({ DATABASE_URL: inherited }), inherited);
+  assert.equal(readFrontendDatabaseUrl(env), url);
+  assert.throws(() => readFrontendDatabaseUrl({ ...env, PRODUCTION_POSTGRES_DATABASE_URL: undefined }),
+    /Production PostgreSQL database binding required/);
+  const verificationEnv = { DATABASE_URL: readFrontendDatabaseUrl(env), INHERITED_DATABASE_URL: inherited };
+  for (const target of [url, inherited, `postgresql://different:synthetic@${hostname}.:5432/${database}?sslmode=require`]) {
+    const result = validateBackupValidationConfig({ enabled: true, gcsBucketUri: "gs://fixture-bucket",
+      restoreDatabaseUrl: target, expectedRestoreDbName: "isolated_restore" }, verificationEnv);
+    assert.ok(result.errors.some(error => error.code === "RESTORE_URL_MATCHES_PRODUCTION"));
+  }
+  const isolated = validateBackupValidationConfig({ enabled: true, gcsBucketUri: "gs://fixture-bucket",
+    restoreDatabaseUrl: "postgresql://isolated:synthetic@restore.example.invalid/isolated_restore",
+    expectedRestoreDbName: "isolated_restore" }, verificationEnv);
+  assert.equal(isolated.valid, true);
 });

@@ -10,6 +10,7 @@ import { runFrontendResendBindingProbe } from "@/lib/writer-admission/resend-bin
 import { runFrontendGoogleBindingProbe } from "@/lib/writer-admission/google-binding-probe";
 
 import { getPrivateDb } from "@/lib/private-db/client";
+import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
 import { readProductionPostgresPool } from "@/lib/private-db/production-postgres-pool";
 import { authenticateP600Diagnostics, runP600Diagnostics, type P600ProbeStage } from "@/lib/private-db/p600-probe-diagnostics";
 import { sql } from "drizzle-orm";
@@ -57,12 +58,12 @@ export function GET(request: Request) {
   if (mode === "p600-production-postgres") {
     const challenge = authenticateP600Diagnostics(request, process.env);
     if (challenge) return runP600Diagnostics(challenge, async advance => {
+      advance("CONNECTOR_DATABASE_URL");
+      if (!readProductionPostgresPool(readFrontendDatabaseUrl() ?? "", process.env, advance)) throw new Error();
       const config = readReleaseProbeConfiguration(process.env, Date.now(), advance);
       if (!config) throw new Error();
       advance("ROUTE_BINDING");
       if (config.environment !== "production" || !routeHasProductionProbe) throw new Error();
-      advance("CONNECTOR_CONFIG");
-      if (!readProductionPostgresPool(process.env.DATABASE_URL ?? "")) throw new Error();
       await verifyProductionDatabase(advance);
     });
   }
