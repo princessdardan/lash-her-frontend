@@ -2,27 +2,21 @@
 
 ## Current launch scope · December 7, 2026
 
-Follow the [reduced launch plan and execution prompts](../lash-her-frontend/docs/api-integration/reduced-launch-plan.md) for remaining delivery work. This decision supersedes older launch gates and market deferrals below. Carry forward the completed G3, Ontario G4, G5, P6-01 and P6-02 results. Work on confirmed gaps in the selected features.
+Follow the [launch requirements](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/reduced-launch-plan.md) for remaining delivery work. This decision supersedes older launch gates and market deferrals below. Carry forward the completed G3, Ontario G4, G5, P6-01 and P6-02 results. Work on confirmed gaps in the selected features.
 
 The release includes Academy, Community, Square card and eligible Course Afterpay, all ten Canadian provinces including Québec, and real Square Sandbox dispute wins and losses. Use a versioned provincial tax table. Production database migration, encrypted off-host backups, one demonstrated restore, payment reconciliation and compatible rollback remain required. Retire staging once production is stable and independent of it. The shared staging database move, separate Phase 2 certification, full launch load and latency measurements, timed disaster exercise and operator rehearsal are outside the release gate.
 
-**November 20 delivery decision — deploy to protected Lightsail staging first.** The APIs are already running. Start from the [live checkpoint](../lash-her-frontend/docs/api-integration/current-state.md#november-20-lightsail-staging-update) and the [active execution queue](../lash-her-frontend/API-INTEGRATION-EXECUTION.md#active-staging-work). Brief staging downtime is acceptable.
-
-1. Take the next item in the protected staging queue, or a higher-priority flow Dardan requests. Fix concrete defects found in the selected flow. Reuse the running release and deploy the changed components in a small update.
-2. Verify the staging target and affected bindings, retain the previous compatible release, and use the existing migration procedure if the change requires pending SQL.
-3. Smoke-test the changed flow with the protected test account or sandbox provider. Rerun affected checks for any fix and record the result or blocker in the tracker. Use existing CI and deployment output.
-
-Routine protected staging work skips separate certification, broad regression or recovery rehearsals, and evidence packaging. Revisit a release or recovery task when it is a real dependency of the selected change, or when Dardan explicitly prioritizes it. The rest of this plan describes the retained product and launch scope. Production cutover, public customer access, legacy import and scheduled jobs remain held. Both admission gates stay off.
+**December 15 production checkpoint.** The storefront uses Lightsail. Customer sign-in, Academy, paid Course checkout and Community remain held. Use the [current checkpoint](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/current-state.md) and [active staging work](https://github.com/princessdardan/lash-her-frontend/blob/staging/API-INTEGRATION-EXECUTION.md#active-staging-work) for status. The requirements below describe the full product.
 
 Build one account-based learning platform in `lash-her-frontend`, backed by the Course API for education and access, and the Community API for course-linked discussion.
 
-Current operator decision (October 29, 2026): **Dardan is the sole operator; releases follow the single-operator policy and current checkpoint. Operational monitoring and alerting are deferred until after this integration plan is complete and do not gate the current release.** P1-08 is DEFERRED. Existing readiness, safe diagnostics/audit, capacity tests, recovery and protected release requirements remain. See the [scope decision](../lash-her-frontend/docs/api-integration/decisions/2026-10-29-sole-operator-and-monitoring-deferral.md).
+Current operator decision (October 29, 2026): **Dardan is the sole operator; releases follow the single-operator policy and current checkpoint. Operational monitoring and alerting are deferred until after this integration plan is complete and do not gate the current release.** P1-08 is DEFERRED. Existing readiness, safe diagnostics/audit, capacity tests, recovery and protected release requirements remain. See the [scope decision](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/decisions/2026-10-29-sole-operator-and-monitoring-deferral.md).
 
-Current affordability decision (November 1, 2026): **Billing access, private cost/spend reports, headroom calculations and verified spending-cap/forecast controls are not prerequisites anywhere in this plan.** Use the lowest practical operating overhead consistent with security, reliability and measured capacity. Dardan manages the US$50 monthly target; it is not a release gate or invoice guarantee. See the [scope decision](../lash-her-frontend/docs/api-integration/decisions/2026-11-01-affordability-without-billing-gates.md).
+Current affordability decision (November 1, 2026): **Billing access, private cost/spend reports, headroom calculations and verified spending-cap/forecast controls are not prerequisites anywhere in this plan.** Use the lowest practical operating overhead consistent with security, reliability and measured capacity. Dardan manages the US$50 monthly target; it is not a release gate or invoice guarantee. See the [scope decision](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/decisions/2026-11-01-affordability-without-billing-gates.md).
 
-Current release-policy decision (November 1, 2026): **Use one single-operator release procedure for staging and production.** Dardan explicitly starts each environment release. Use passing CI and the deployment tooling’s existing source, image and migration references. Verify the target, locks, lineage and usable recovery before applying changes. Production promotes the staging-tested builds. External signing keys, identity enrollment, per-run permits, mandatory approval environments/Apps, separate external executors and paid branch-protection upgrades are removed. See the [current policy](../lash-her-frontend/docs/api-integration/release-policy.md).
+Current release-policy decision (November 1, 2026): **Use one single-operator release procedure for staging and production.** Dardan explicitly starts each environment release. Use passing CI and the deployment tooling’s existing source, image and migration references. Verify the target, locks, lineage and usable recovery before applying changes. Production promotes the staging-tested builds. External signing keys, identity enrollment, per-run permits, mandatory approval environments/Apps, separate external executors and paid branch-protection upgrades are removed. See the [current policy](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/release-policy.md).
 
-Current launch-capacity decision (November 10, 2026): **Plan for 50–100 registered users and 5–10 concurrent learners at launch.** The December 7 decision defers the full workload suite. Larger stress and recovery profiles are separate, non-blocking growth tests under SCALE-01. See the [capacity decision](../lash-her-frontend/docs/api-integration/decisions/2026-11-10-launch-capacity.md).
+Current launch-capacity decision (November 10, 2026): **Plan for 50–100 registered users and 5–10 concurrent learners at launch.** The December 7 decision defers the full workload suite. Larger stress and recovery profiles are separate, non-blocking growth tests under SCALE-01. See the [capacity decision](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/decisions/2026-11-10-launch-capacity.md).
 
 The agreed launch scope is:
 
@@ -45,7 +39,7 @@ Record the running revisions and any issue that blocks someone from trying a flo
 
 Keep the operator-required private API schema baseline in private GHCR storage. Bind it to the exact source revision and CI run and attempt, and verify retrieval by digest.
 
-[Execution tracker](../lash-her-frontend/API-INTEGRATION-EXECUTION.md) · [Integration index](../lash-her-frontend/docs/api-integration/README.md)
+[Execution tracker](https://github.com/princessdardan/lash-her-frontend/blob/staging/API-INTEGRATION-EXECUTION.md) · [Integration index](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/README.md)
 
 The frontend owns the shared tracker. Keep these three copies of the product scope synchronized. Existing P1 completion, G3 acceptance and other prior results remain available as history.
 
@@ -187,7 +181,7 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 - Add an explicit international sales-policy configuration containing supported destinations, approved course tax classifications, registrations, and price-display treatment. Unknown or unapproved cases block checkout.
 - Store the approved tax treatment for each explicit zero-rate rule. Reject checkout for a destination or classification with no approved rule.
 - Include billing-address validation, supported tax-ID validation, appropriate invoice information, and country-specific checkout disclosures.
-- Before activating Course Afterpay, verify production location and course eligibility and enforce server-side limits on the final checkout amount. [Square Afterpay integration](https://developer.squareup.com/docs/web-payments/add-afterpay)
+- Bind Course Afterpay to the configured production Square application and location. Let Square determine payment availability and enforce server-side limits on the final CAD amount. [Square Afterpay integration](https://developer.squareup.com/docs/web-payments/add-afterpay)
 - Extend the existing single Square webhook to handle online-course payments, refunds, and disputes. Validate signatures and provider state before applying financial transitions.
 - Grant access only after confirmed completed payment. Never grant from browser success messages or authorization-only states.
 - On a fully refunded course item, revoke its purchase grant, including for full-value goodwill. Partial goodwill preserves access unless an explicit audited access-removal action accompanies it. Disputes revoke the affected purchase grant. Verified resolution can issue a new grant command when the purchase remains valid.
@@ -239,12 +233,12 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 | Community API | Enrollment-event receiver, ordered projection, repair, reconciliation, authoritative access-check integration                                  | Build the entire member-facing community domain and API                                                                  |
 | Frontend      | Auth.js administrator login, Square commerce, operational PostgreSQL, Sanity free courses                                                      | Add customer identity, API adapters, learner/community interfaces, course commerce, and entitlement delivery             |
 | Free courses  | Sanity content, public video assets, signed browser access cookies, local-storage progress                                                     | Migrate content and introduce account-based enrollment and server-stored progress                                        |
-| CI            | Static checks, tests, migration checks, API container builds, cross-repository contract checks                                                 | Use coordinated builds, integration tests, deployment and rollback                     |
+| CI            | Static checks, tests, migration checks, API container builds, cross-repository contract checks                                                 | Use coordinated builds, integration tests, deployment and rollback                                                       |
 | Operations    | API health/metrics, enrollment runbooks, frontend scheduled jobs                                                                               | Verify recovery and complete backup restoration tooling; monitoring deferred until after this plan                       |
 
-The [Course API contract](../lash-her-course-api/openapi/course-api.json), [Community API overview](../lash-her-community-api/README.md), and [current short-course behavior](../lash-her-frontend/docs/short-courses.md) establish these boundaries.
+The [Course API contract](https://github.com/princessdardan/lash-her-course-api/blob/main/openapi/course-api.json), [Community API overview](https://github.com/princessdardan/lash-her-community-api/blob/main/README.md), and [current short-course behavior](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/short-courses.md) establish these boundaries.
 
-The [published baseline](../lash-her-frontend/docs/api-integration/baselines/2026-10-04-g0-closure.md) records verified source and original limits. Use the tracker for remaining implementation and release work. Verify changed behavior through the current code and tests.
+The [published baseline](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/baselines/2026-10-04-g0-closure.md) records verified source and original limits. Use the tracker for remaining implementation and release work. Verify changed behavior through the current code and tests.
 
 ### Shared deployment and integration architecture
 
@@ -276,23 +270,23 @@ flowchart LR
 
 **Selected 2026-10-17:** replace the Render topology and Vercel Static IP
 requirement with one production AWS Lightsail Linux VPS running separate Docker
-Compose containers. Keep the frontend on Vercel. The [October 17 ingress decision](../lash-her-frontend/docs/api-integration/decisions/2026-10-17-lightsail-ingress.md)
+Compose containers. Keep the frontend on Vercel. The [October 17 ingress decision](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/decisions/2026-10-17-lightsail-ingress.md)
 defines the security boundary, staging lifecycle, capacity assumptions and
 acceptance tests. Current provisioned state and remaining qualification are recorded in the tracker; the topology alone does not establish readiness.
 
 The database migration adds self-managed PostgreSQL to each environment's Lightsail instance. See [migration and Neon retirement](#lightsail-postgresql-migration-and-neon-retirement) for the sequence.
 
-| Process                                | Deployment on the Lightsail VPS                    |
-| -------------------------------------- | -------------------------------------------------- |
-| Course API                             | Separate private API container                     |
-| Course enrollment publisher            | Separate private worker container                  |
-| Course snapshot worker                 | Separate private worker container                  |
-| Community API                          | Separate private API container                     |
-| Community repair/reconciliation worker | Separate private worker container                  |
-| Community media worker                 | Separate private worker container when P5-03 lands |
-| API ingress                            | HTTPS gateway container with OIDC verification     |
-| Metrics collector                      | Deferred until after the current plan              |
-| Periodic maintenance and migrations    | Bounded one-shot containers with recorded outcomes |
+| Process                                | Deployment on the Lightsail VPS                                                              |
+| -------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Course API                             | Separate private API container                                                               |
+| Course enrollment publisher            | Separate private worker container                                                            |
+| Course snapshot worker                 | Separate private worker container                                                            |
+| Community API                          | Separate private API container                                                               |
+| Community repair/reconciliation worker | Separate private worker container                                                            |
+| Community media worker                 | Separate private worker container when P5-03 lands                                           |
+| API ingress                            | HTTPS gateway container with OIDC verification                                               |
+| Metrics collector                      | Deferred until after the current plan                                                        |
+| Periodic maintenance and migrations    | Bounded one-shot containers with recorded outcomes                                           |
 | PostgreSQL                             | Course, Community, and frontend private databases on persistent storage for each environment |
 
 - Use one production VM for the API stack. Use a separate staging VM on demand,
@@ -352,7 +346,7 @@ The database migration adds self-managed PostgreSQL to each environment's Lights
   cannot distinguish the environments. P1-02 must inventory actual IDs, provider
   resources and domain assignments. Implement a validated project/business-
   environment mapping and update Sanity/shipping guards before deployment. The
-  [audit follow-up](../lash-her-frontend/docs/api-integration/decisions/2026-10-17-audit-remediation.md)
+  [audit follow-up](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/decisions/2026-10-17-audit-remediation.md)
   records the accepted arrangement and outstanding implementation. P1-07 requires
   deterministic scheduled-handler tests and a working scheduler,
   and safe suspension/recovery when staging compute is deleted/recreated.
@@ -384,14 +378,14 @@ Retain existing checks and add:
 
 ### Lightsail PostgreSQL migration and Neon retirement
 
-- **Staging.** Keep the existing shared frontend database binding while staging is in use. Defer moving its private database to Lightsail. Continue feature delivery using the recorded staging acceptance and smoke-test affected flows for new changes. The historical staging writer, provider and Neon fence investigation is optional. [Staging checkpoint](../lash-her-frontend/docs/api-integration/current-state.md#staging-handoff)
-- **Production setup and rehearsal in P6-00.** Provision persistent storage and isolated Course, Community, and frontend private databases on the production Lightsail instance. Measure capacity with the APIs, workers and PostgreSQL sharing the host. Pin the source and target bindings, check PostgreSQL version and extensions, and rehearse copying existing data, preserving migration journals, applying any pending SQL, switching bindings and recovering from an interrupted cutover. Prove encrypted off-host backup and point-in-time recovery against the existing recovery objectives. [PostgreSQL recovery reference](https://www.postgresql.org/docs/current/continuous-archiving.html)
-- **Production switch in P6-06.** After G6 and explicit production approval, fence and drain affected writers on the source databases, including historical Vercel deployments, callbacks, schedules and workers. Preserve payment intake and reconcile in-flight work through the switch. Finish the data sync, verify data and journals, and switch the Vercel, API and worker bindings to Lightsail. Verify transaction and refund recovery, enrollment and Community access state, and exact environment bindings before restoring eligible writers. Switch back to a source database only after accounting for any writes accepted on Lightsail.
+- **Staging.** Keep the existing shared frontend database binding while staging is in use. Defer moving its private database to Lightsail. Continue feature delivery using the recorded staging acceptance and smoke-test affected flows for new changes. The historical staging writer, provider and Neon fence investigation is optional. [Staging checkpoint](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/current-state.md#staging-handoff)
+- **Production database (P6-00).** The December 15 switch is complete. Preserve Lightsail as the sole data authority, verify backup and WAL recovery, and use the [reviewed production and fallback paths](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/current-state.md). Do not replay the original copy or reopen the fenced source.
+- **Feature launch (P6-06).** Verify the exact deployment pair, current backup, eligible writers, payment intake, reconciliation and service bindings before enabling approved capabilities. Preserve learner content and access through the transition. Verify transactions, refunds, enrollment and Community access after activation.
 - **Staging and Neon retirement in POST-03.** Retire the existing staging deployment once it is stable and no longer needed. Keep source databases and release records needed for recovery through the rollback period. Confirm that retained runtime, migration, recovery and CI paths have no Neon dependency before removing their Neon bindings, revoking legacy access and retiring unused resources.
 
 ### CD and promotion
 
-Follow the [routine staging sequence](../lash-her-frontend/docs/api-integration/release-policy.md#staging-review-release-verify) for protected feature updates. The release paths below apply to their own operations. P1-09 covers final admission and producer restoration. P2-00 applies when an approved change requires pending frontend SQL on a shared database. P6-00 precedes production G6/P6-06. Each path retains its own safety and recovery checks.
+Follow the [routine staging sequence](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/release-policy.md#staging-review-release-verify) for protected feature updates. The release paths below apply to their own operations. P1-09 covers final admission and producer restoration. P2-00 applies when an approved change requires pending frontend SQL on a shared database. P6-00 precedes production G6/P6-06. Each path retains its own safety and recovery checks.
 
 1. Publish verified API images to GHCR by immutable digest.
 2. Build separate migration images containing migration files and tooling; current runtime images do not contain the complete migration toolchain.
@@ -404,7 +398,7 @@ Follow the [routine staging sequence](../lash-her-frontend/docs/api-integration/
 
 Keep the previous deployable versions and configuration accessible for rollback and VM recreation. Protect host deployment credentials and verify readiness before routing traffic; a single VM does not guarantee zero-downtime updates.
 
-Follow the [single-operator migration policy](../lash-her-frontend/docs/api-integration/migration-policy.md), which supersedes P0-02’s former external signed-executor procedure. Implement/test one reviewed operator-invoked entrypoint with artifact, target, lineage, locking, staging and recovery checks. It may run on Dardan’s authenticated Mac or the deployment host; no separately hosted executor or extra signature is required. Direct/ad hoc production migration, application-startup migration, tests, seeds and destructive round trips remain prohibited. Policy simplification does not activate a live migration path.
+Follow the [single-operator migration policy](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/migration-policy.md), which supersedes P0-02’s former external signed-executor procedure. Implement/test one reviewed operator-invoked entrypoint with artifact, target, lineage, locking, staging and recovery checks. It may run on Dardan’s authenticated Mac or the deployment host; no separately hosted executor or extra signature is required. Direct/ad hoc production migration, application-startup migration, tests, seeds and destructive round trips remain prohibited. Policy simplification does not activate a live migration path.
 
 ### Monitoring and recovery
 
@@ -442,15 +436,15 @@ Scale compute first and migrate databases only through a separately rehearsed de
 
 Use the phases to group work and run shared feature checks. Start integration from the existing contracts and adapter code. Use P2-00 when an environment needs pending frontend SQL. Course authority and identity are the Community dependencies. Gather commercial policy and check initial Afterpay feasibility while feature development proceeds.
 
-| Phase                             | Deliverable                                                                                                                    | Working result                                                              |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| 0. Establish baseline             | Inventory deployed versions/data, preserve ongoing changes, reconcile stale documentation, commit and pin enrollment contracts | Reproducible three-repository baseline                                 |
-| 1. Platform and contracts         | Lightsail staging containers, databases, OIDC gateway, CI/CD, generated clients, readiness and diagnostics                     | Authenticated cross-service smoke tests and blocked unauthorized paths |
-| 2. Identity and Course completion | Customer accounts, free enrollment, authoring, quizzes, media lifecycle, learner UI                                            | Complete account-to-learning flow                                      |
-| 3. Free-course migration          | Content import, media transition, legacy progress import, URL preservation                                                     | Reconciled content and learner acceptance                              |
-| 4. Paid courses                   | Square checkout, tax rate tables, financial jobs, entitlement delivery, support tools                                         | Purchase, refund, dispute and recovery work                         |
-| 5. Community                      | Course spaces, discussions, images, moderation, notifications                                                                  | Enrollment and revocation enforced throughout                          |
-| 6. Production readiness and rollout | Staging private DB switch, production Lightsail PostgreSQL setup and rehearsal, load and recovery checks, production cutover | All three database owners use Lightsail in both environments |
+| Phase                               | Deliverable                                                                                                                    | Working result                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| 0. Establish baseline               | Inventory deployed versions/data, preserve ongoing changes, reconcile stale documentation, commit and pin enrollment contracts | Reproducible three-repository baseline                                      |
+| 1. Platform and contracts           | Lightsail staging containers, databases, OIDC gateway, CI/CD, generated clients, readiness and diagnostics                     | Authenticated cross-service smoke tests and blocked unauthorized paths      |
+| 2. Identity and Course completion   | Customer accounts, free enrollment, authoring, quizzes, media lifecycle, learner UI                                            | Complete account-to-learning flow                                           |
+| 3. Free-course migration            | Content import, media transition, legacy progress import, URL preservation                                                     | Reconciled content and learner acceptance                                   |
+| 4. Paid courses                     | Square checkout, tax rate tables, financial jobs, entitlement delivery, support tools                                          | Purchase, refund, dispute and recovery work                                 |
+| 5. Community                        | Course spaces, discussions, images, moderation, notifications                                                                  | Enrollment and revocation enforced throughout                               |
+| 6. Production readiness and rollout | Maintain Lightsail recovery and rollback, qualify approved features and preserve historical access                             | Verify live flows and reconcile accepted work before retiring dependencies. |
 
 ### Migration cutover, feature flags, and rollback
 
@@ -463,23 +457,23 @@ On rollback, stop new affected writes or sales first. Keep verified-payment reco
 
 ### Feature and release checks
 
-| Area                | Implementation owner                                 | Behavior to test                                                                                                                                                          |
-| ------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identity            | Frontend; both APIs for access enforcement           | Google/email login, expired/reused links, account linking, session revocation, customer/admin isolation, cross-account access denial                                       |
-| Course authoring    | Course API; frontend admin UI                        | Draft/published/archive behavior, ordering conflicts, revision changes, content sanitization, upload failure/replacement, accessibility                                    |
-| Learning            | Course API; frontend learner UI                      | Free enrollment, paid access, preview rules, server grading, retries, cross-device resume, legacy import, revoked/expired access                                           |
-| Commerce and tax    | Frontend                                             | International billing addresses, supported/blocked markets, tax-inclusive/exclusive displays, invalid tax IDs, stale quotes, CAD rounding, Afterpay eligibility            |
-| Financial recovery  | Frontend; Course API for grant/revocation outcomes   | Duplicate/reordered webhooks, payment timeouts, capture followed by crash, refund-before-grant delivery, disputes, tax-job failure, replay conflicts                       |
-| Community           | Community API; frontend community UI                 | Course isolation, delayed enrollment projection, authoritative denial, Course outages, moderation bans, image authorization, upload validation, notification deduplication |
-| Distributed systems | All application owners | Worker termination, lease recovery, concurrent consumers, dead letters, snapshot expiry, missed events, drift repair, key rotation                                         |
-| Deployment          | Infrastructure/CI/CD/DevOps; each database owner     | Migration from current data, Compose readiness, OIDC/route restrictions, environment isolation, compatible rollback, host recreation and database restore                  |
-| Regression          | Frontend                                             | Existing product checkout, bookings, in-person training, admin permissions, marketing consent, and unrelated Sanity content                                                |
+| Area                | Implementation owner                               | Behavior to test                                                                                                                                                           |
+| ------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity            | Frontend; both APIs for access enforcement         | Google/email login, expired/reused links, account linking, session revocation, customer/admin isolation, cross-account access denial                                       |
+| Course authoring    | Course API; frontend admin UI                      | Draft/published/archive behavior, ordering conflicts, revision changes, content sanitization, upload failure/replacement, accessibility                                    |
+| Learning            | Course API; frontend learner UI                    | Free enrollment, paid access, preview rules, server grading, retries, cross-device resume, legacy import, revoked/expired access                                           |
+| Commerce and tax    | Frontend                                           | International billing addresses, supported/blocked markets, tax-inclusive/exclusive displays, invalid tax IDs, stale quotes, CAD rounding, Afterpay eligibility            |
+| Financial recovery  | Frontend; Course API for grant/revocation outcomes | Duplicate/reordered webhooks, payment timeouts, capture followed by crash, refund-before-grant delivery, disputes, tax-job failure, replay conflicts                       |
+| Community           | Community API; frontend community UI               | Course isolation, delayed enrollment projection, authoritative denial, Course outages, moderation bans, image authorization, upload validation, notification deduplication |
+| Distributed systems | All application owners                             | Worker termination, lease recovery, concurrent consumers, dead letters, snapshot expiry, missed events, drift repair, key rotation                                         |
+| Deployment          | Infrastructure/CI/CD/DevOps; each database owner   | Migration from current data, Compose readiness, OIDC/route restrictions, environment isolation, compatible rollback, host recreation and database restore                  |
+| Regression          | Frontend                                           | Existing product checkout, bookings, in-person training, admin permissions, marketing consent, and unrelated Sanity content                                                |
 
-Use the [task briefs](../lash-her-frontend/docs/api-integration/briefs/README.md) for decisions that affect the code or how it must behave. Resolve the relevant inputs and test these cases in the affected feature:
+Use the [task briefs](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/briefs/README.md) for decisions that affect the code or how it must behave. Resolve the relevant inputs and test these cases in the affected feature:
 
 - P2 identity/lifecycle: define outstanding-token/in-flight denial and outage recovery, export expiry and record-specific retention. Preserve v1 command ordering/tombstones and the 300-second user-token/30-second skew limits; existing video tokens may last 600 seconds. Frontend session revocation alone is not immediate downstream revocation.
 - P2/P3 learning/migration: define versioned content/quiz/progress/media mappings and repeatable import and hash checks. Record archive consequences for existing paid learners/history/community and support/refunds before paid publication; retain the existing archive access rule unless explicitly amended.
-- P4 commerce: specify quote version/expiry, concurrent purchase prevention, uncertain capture recovery and completed/refund/dispute ordering. Assign distinct semantic regrant commands after verified dispute resolution. Financial state and entitlement/tax/receipt jobs stay atomic and independently idempotent. Resolve Course-specific Afterpay eligibility before activation. Tax, legal and retention inputs are business supplied.
+- P4 commerce: specify quote version/expiry, concurrent purchase prevention, uncertain capture recovery and completed/refund/dispute ordering. Assign distinct semantic regrant commands after verified dispute resolution. Financial state and entitlement/tax/receipt jobs stay atomic and independently idempotent. Tax, legal and retention inputs are business supplied.
 - P5 media: supplement five images/10 MB compressed limits with measured decoded dimensions/pixels, CPU/memory/time/concurrency, queue/storage admission, upload finalization/ownership, orphan retention and signed-URL lifetime/revocation behavior before uploads are enabled.
 - P1-09/P2-00/P4/P6 release/recovery: define bounded stop of new work even when redeployment is unavailable, including historical deployment URLs, while preserving safe financial recovery and admitted work. Environment rollout flags alone do not prove immediate writer suspension.
 - P6 restore: define authority, restore/replay order/horizons/watermarks and tombstone/stream-version recovery across all three DBs, including acknowledged downstream work lost by restore and frontend history behind actual provider payments. Independent database restores alone do not establish platform consistency.
@@ -489,14 +483,14 @@ Use the [task briefs](../lash-her-frontend/docs/api-integration/briefs/README.md
 
 The launch planning baseline is **50–100 registered users and 5–10 concurrent learners**. Registration count does not establish a paid/free enrollment split, average traffic or recurring subscribers; subscriptions remain outside launch scope. The remaining figures are conservative test allowances, not measured demand, sales forecasts, application quotas or resource-provisioning instructions.
 
-| Dimension | Launch qualification requirement |
-| --- | --- |
-| Registered population | 50–100 distinct customer accounts in isolated fixtures. |
-| Interactive learning | A 30-minute run: 15 minutes at 5 concurrent learners, then 15 minutes at 10. Include realistic navigation, playback authorization/renewal, progress and quiz activity. |
-| Community activity | 1 concurrent writer in the first stage and 3 in the second, within the learner population rather than additional users. Include reads, posts/comments/reactions, notification polling and the permitted image workload. |
-| Enrollment propagation | 1 unique effective access-change event/minute, increasing to 10/minute for a five-minute burst during the 10-learner stage, then returning to 1/minute. Count delivery attempts/retries separately. |
-| Full reconciliation | At least 1,000 customer–course streams, or the full release/import population if larger. Include active, revoked and historical states; complete a full pass within five minutes while 10 learners and 3 writers remain active. |
-| Backlog recovery | A separate drill with 100 unique queued enrollment events plus duplicate/retry attempts; drain and verify the resulting projections within five minutes after dependencies are healthy and recovery workers are admitted, with 10 learners and 3 writers active. |
+| Dimension              | Launch qualification requirement                                                                                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Registered population  | 50–100 distinct customer accounts in isolated fixtures.                                                                                                                                                                                                          |
+| Interactive learning   | A 30-minute run: 15 minutes at 5 concurrent learners, then 15 minutes at 10. Include realistic navigation, playback authorization/renewal, progress and quiz activity.                                                                                           |
+| Community activity     | 1 concurrent writer in the first stage and 3 in the second, within the learner population rather than additional users. Include reads, posts/comments/reactions, notification polling and the permitted image workload.                                          |
+| Enrollment propagation | 1 unique effective access-change event/minute, increasing to 10/minute for a five-minute burst during the 10-learner stage, then returning to 1/minute. Count delivery attempts/retries separately.                                                              |
+| Full reconciliation    | At least 1,000 customer–course streams, or the full release/import population if larger. Include active, revoked and historical states; complete a full pass within five minutes while 10 learners and 3 writers remain active.                                  |
+| Backlog recovery       | A separate drill with 100 unique queued enrollment events plus duplicate/retry attempts; drain and verify the resulting projections within five minutes after dependencies are healthy and recovery workers are admitted, with 10 learners and 3 writers active. |
 
 The Community allowance models roughly one writer per four active learners, rounded up to three at the upper stage. The stream fixture allows up to ten customer–course pairs per account at the upper registered population; it does not assume ten purchases per learner. Size real reconciliation to the complete retained population, including imported history, and reassess affected qualification if it exceeds this baseline. The enrollment rates model occasional transitions plus a short enrollment/import burst, not routine browsing or video traffic.
 
@@ -512,6 +506,6 @@ Before a SCALE-01 run, define its request/media mix, concurrency overlap, durati
 
 ### Provider testing
 
-Complete real staging exercises for Google, Resend, Mux, and Square Sandbox. Verify tax quotes and reversals with the versioned staging table and verify production Afterpay eligibility separately. Mocked browser tests provide local evidence. Provider readiness requires staging runs.
+Complete real staging exercises for Google, Resend, Mux, and Square Sandbox. Verify tax quotes and reversals with the versioned staging table. Mocked browser tests provide local evidence. Provider readiness requires staging runs.
 
 Fix and rerun failed provider and recovery flows before enabling the affected production behavior.

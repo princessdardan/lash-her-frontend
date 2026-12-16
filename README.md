@@ -1,6 +1,6 @@
 # Lash Her by Nataliea
 
-> Service-booking cutover: new reservations now use Fresha. Existing bookings and payment recovery remain in this app. Follow the [Fresha cutover runbook](docs/fresha-cutover.md); historical new-booking instructions below no longer describe public entry points.
+> Service-booking cutover: new reservations now use Fresha. Existing bookings and payment recovery remain in this app. Follow the [Fresha cutover runbook](docs/fresha-cutover.md). Preserve existing eligible payment/confirmation and reconciliation paths.
 
 Lash Her is a production Next.js app for a beauty and lash artistry business. It combines the public marketing site, product and training checkout, paid service booking, webhook handling, an operational PostgreSQL database, and an embedded Sanity Studio in one repository.
 
@@ -11,7 +11,7 @@ The important architectural split is deliberate:
 
 This README explains what the codebase does, where the major pieces live, how to run and change it, and why the boundaries exist.
 
-The [integration plan](API-INTEGRATION-PLAN.md) and [execution tracker](API-INTEGRATION-EXECUTION.md) describe the future Course/Community platform. Current short courses remain Sanity-backed; customer accounts, Academy, online-course Square checkout, Stripe Tax, and the frontend entitlement outbox are planned. See the [P0-02 decision](docs/api-integration/decisions/2026-10-01-p0-02.md) and [protected migration policy](docs/api-integration/migration-policy.md) before cross-repository work.
+The [integration index](docs/api-integration/README.md) links the [production checkpoint](docs/api-integration/current-state.md), [product scope](API-INTEGRATION-PLAN.md) and [execution tracker](API-INTEGRATION-EXECUTION.md). The storefront uses Lightsail PostgreSQL. The legacy free course remains Sanity-backed while public Academy, Community and paid Course checkout are held. See the [migration policy](docs/api-integration/migration-policy.md) before cross-repository database work.
 
 ## Table of contents
 
@@ -36,7 +36,7 @@ Main capabilities:
 - **Public website**: homepage, contact, gallery, products, services, booking entry points, and training program pages.
 - **Embedded Sanity Studio**: available at `/studio` and configured from source in `src/sanity/sanity.config.ts`.
 - **Sanity-backed page rendering**: public routes load CMS content through shared loader functions and typed projections.
-- **Service booking flow**: PostgreSQL-backed availability and holds, direct Square charge-and-store confirmation, payment reconciliation, and Google Calendar finalization.
+- **Service booking compatibility**: new reservations redirect to Fresha; existing eligible holds retain direct Square payment, reconciliation and Google Calendar finalization.
 - **Product checkout**: Square-backed checkout for catalog purchases.
 - **Training checkout**: Square-backed enrollment purchase flow.
 - **Operational database storage**: Drizzle/PostgreSQL persistence for the public booking control plane and sensitive records.
@@ -49,7 +49,7 @@ At runtime, the app has three main data planes.
 
 ### 1. Public content plane
 
-Sanity contains content editors should manage: page content, menus, product and training copy, global settings, reusable blocks, and service listing/detail copy, media, and SEO. The Services Page singleton lets editors redirect `/services` directly to Fresha. The website listing needs no providers or prices; Fresha owns the current booking menu and availability. PostgreSQL retains operational records for existing bookings and payments. The legacy Sanity `bookingSettings` document remains runtime-readable for V1 compatibility and recovery, as well as one-time imports, but is excluded from the active Studio schema and structure.
+Sanity contains content editors should manage: page content, menus, product and training copy, global settings, reusable blocks, and service-detail editorial copy, media, and SEO. Operational service titles, summaries, intake content, prices, schedules, and booking settings live in PostgreSQL. The legacy Sanity `bookingSettings` document remains runtime-readable for V1 compatibility and recovery, as well as one-time imports, but is excluded from the active Studio schema and structure.
 
 The public site reads Sanity through `src/data/loaders.ts`. Those loaders centralize GROQ queries, projections, and Next cache tags so routes do not create ad hoc CMS clients or divergent query behavior.
 
@@ -130,7 +130,7 @@ Then open:
 | `npm run test:report`       | Opens the last Playwright HTML report.                                              |
 | `npm run db:generate`       | Generates Drizzle migrations from schema changes.                                   |
 | `npm run db:check`          | Performs a read-only migration lineage, hash, sequence, and pending-state check.    |
-| `npm run db:migrate`        | Applies migrations to explicitly selected isolated loopback local databases.                      |
+| `npm run db:migrate`        | Applies migrations to explicitly selected isolated loopback local databases.        |
 | `npm run git:verify-remote` | Verifies the `origin` git remote points at the canonical repository.                |
 | `npm run git:push-staging`  | Verifies the remote, then pushes the `staging` branch to `origin`.                  |
 
@@ -140,17 +140,12 @@ Use `.env.local.example` as the source of truth for local variables.
 
 ### Sanity
 
-- Production: project `3auncj84`, dataset `production`.
-- Staging/preview and CI: project `7o23yrvk`, dataset `staging-2026-05-10`.
-- API version: `2026-03-24`.
+| Business environment | Sanity project | Dataset              | Vercel target                                   |
+| -------------------- | -------------- | -------------------- | ----------------------------------------------- |
+| Staging              | `7o23yrvk`     | `staging-2026-05-10` | Dedicated staging project's Production target   |
+| Production           | `3auncj84`     | `production`         | Separate production project's Production target |
 
-Project/dataset alignment is enforced by `scripts/validate-sanity-env.mjs`:
-
-- Hosted `APP_ENV=staging`, including the dedicated staging project's Production target and reviewed Preview deployments, requires the staging pair.
-- Hosted `APP_ENV=production` requires the production pair and its reviewed Vercel identity.
-- Non-hosted local/CI checks may use the exact staging pair. Their application environment remains `local`, and they gain no gateway authorization. Existing local datasets in project `3auncj84` remain supported.
-
-`npm run build` runs this validation before `next build`, so a mismatched dataset can fail the build before Next.js starts compiling.
+API version defaults to `2026-03-24`. The [environment map](docs/api-integration/p1-environments.md) defines exact team/project bindings, preview behavior and validation context. `scripts/validate-sanity-env.mjs` resolves business `APP_ENV`; `VERCEL_ENV=production` alone cannot distinguish the two environments. `npm run build` runs that validation before Next.js compilation.
 
 Draft preview and the Studio Presentation tool require `SANITY_API_READ_TOKEN` so `/api/draft-mode/enable` can validate preview URLs and read draft documents. `/api/draft-mode/disable` exits preview mode.
 
@@ -214,7 +209,7 @@ Product checkout and training checkout use Square card payments and eligible Aft
 
 `SQUARE_APPLICATION_ID` and `SQUARE_LOCATION_ID` are served to the browser through `/api/checkout/square/config` so the Web Payments SDK can tokenize the card in Square's own iframe; the card PAN never reaches the server. The server uses `SQUARE_ACCESS_TOKEN` for the authorize/capture and refund calls, recomputing the charged amount from trusted order state. Product checkout, training checkout, legacy training Afterpay invoices, and service booking all share the single Square webhook endpoint (`/api/webhooks/square`), verified with `SQUARE_WEBHOOK_SIGNATURE_KEY`.
 
-Paid service bookings use Square only when enabled:
+Eligible existing service-payment sessions retain Square only when enabled:
 
 - `SERVICE_BOOKING_SQUARE_ENABLED=true`
 - `SERVICE_BOOKING_SQUARE_CARD_ON_FILE_ENABLED=true`
@@ -226,9 +221,9 @@ Paid service bookings use Square only when enabled:
 - `SQUARE_SERVICE_BOOKING_RETURN_URL`
 - `SQUARE_SERVICE_BOOKING_WEBHOOK_URL`
 
-The active public service flow captures the required deposit, full amount, or configured custom partial amount and stores a reusable Square card reference through the `CHARGE_AND_STORE` confirmation flow. The public payment config and form are unavailable when direct charge-and-store is disabled or incomplete; the UI does not fall back to a hosted Payment Link. The return route and webhook retain reconciliation support for historical hosted service-payment sessions. All Square events (product, training, and service booking) are delivered to the single webhook endpoint `/api/webhooks/square`.
+For an eligible existing hold, the retained payment flow captures its stored required deposit, full amount, or configured custom partial amount and stores a reusable Square card reference through the `CHARGE_AND_STORE` confirmation flow. The public payment config and form are unavailable when direct charge-and-store is disabled or incomplete; the UI does not fall back to a hosted Payment Link. The return route and webhook retain reconciliation support for historical hosted service-payment sessions. All Square events (product, training, and service booking) are delivered to the single webhook endpoint `/api/webhooks/square`.
 
-Afterpay is offered automatically through the Square SDK for eligible Canadian totals of C$1–C$2,000, including tax and shipping. Square checks the merchant/location and transaction at initialization; buyers still need Afterpay approval. Services support Afterpay for the full booking total and collect a separate `STORE` card token for the existing no-show policy. Card deposit and custom-payment options remain available. No new payment provider or database migration is introduced. The old `TRAINING_AFTERPAY_SQUARE_INVOICE_ENABLED` flag controls only the retained invoice endpoint, not the embedded BNPL option. See [Square Afterpay setup and verification](docs/square-afterpay.md), including the future online-course integration contract.
+Afterpay is offered automatically through the Square SDK for eligible Canadian totals of C$1–C$2,000, including tax and shipping. Square checks the merchant/location and transaction at initialization; buyers still need Afterpay approval. Eligible existing service sessions support Afterpay for the stored full booking total and collect a separate `STORE` card token for the existing no-show policy. Card deposit and custom-payment options remain available. No new payment provider or database migration is introduced. The old `TRAINING_AFTERPAY_SQUARE_INVOICE_ENABLED` flag controls only the retained invoice endpoint, not the embedded BNPL option. See [Square Afterpay setup and verification](docs/square-afterpay.md), including the future online-course integration contract.
 
 Historical Helcim records remain readable through the retained `helcim` provider enum value and generic provider fields. The provider-specific `helcim_*` columns have been dropped, and no active flow creates new Helcim payments.
 
@@ -272,13 +267,13 @@ The active schema intentionally excludes the legacy `bookingSettings` document. 
 6. Deploy the schema against staging explicitly while iterating:
 
 ```bash
-NEXT_PUBLIC_SANITY_DATASET=staging-2026-05-10 npx sanity schema deploy
+NEXT_PUBLIC_SANITY_PROJECT_ID=7o23yrvk NEXT_PUBLIC_SANITY_DATASET=staging-2026-05-10 npx sanity schema deploy
 ```
 
 For production schema deploys, confirm intent explicitly after review and approval:
 
 ```bash
-SANITY_SCHEMA_DEPLOY_TARGET=production NEXT_PUBLIC_SANITY_DATASET=production npx sanity schema deploy
+NEXT_PUBLIC_SANITY_PROJECT_ID=3auncj84 SANITY_SCHEMA_DEPLOY_TARGET=production NEXT_PUBLIC_SANITY_DATASET=production npx sanity schema deploy
 ```
 
 `sanity.cli.ts` refuses to target the production dataset without `SANITY_SCHEMA_DEPLOY_TARGET=production`, so be explicit before schema or dataset operations.
@@ -297,12 +292,12 @@ The route maps changed document types to cache tags and uses `revalidateTag(tag,
 
 ### Service booking
 
-New service bookings go to Fresha. The website lists Sanity services without provider tabs or structured prices, or redirects `/services` to Fresha when enabled in Studio. Existing eligible payment sessions remain payment-reconciled through Square. See `docs/fresha-cutover.md` for editor instructions and retained booking dependencies.
+New availability, hold and direct booking requests return HTTP 410. Existing eligible holds can still complete payment. Reconcile Square card or Afterpay payments before finalizing appointments. If direct-payment configuration is unavailable, the public payment form fails closed and does not offer hosted checkout.
 
 Important areas:
 
 - Public service catalog and booking UI: `src/app/(site)/services`, `src/components/booking`
-- Retired entry points: `/booking` and `/services/[slug]/booking` temporarily redirect to Fresha without forwarding query parameters
+- Both `/booking` and `/services/[slug]/booking` redirect to Fresha. Existing payment and confirmation routes remain available.
 - Booking API routes: `src/app/api/booking`
 - Booking domain logic: `src/lib/booking`
 - Google OAuth: `src/app/api/booking/oauth`, with operational credentials encrypted in PostgreSQL
@@ -346,8 +341,6 @@ npm run build
 
 `npm run test:unit` intentionally excludes DB-backed source tests. Use an isolated `TEST_DATABASE_URL` with `npm run test:unit:db`, or `npm run test:unit:all` for both source scopes plus script tests.
 
-CI build and general browser checks read real published editorial content from the reviewed staging Sanity pair. They still require provider availability; compilation and local environment validation do not prove that availability. The commerce E2E catalog/provider fixtures cover selected commerce paths, while layout, metadata and training content still use the shared Sanity loaders. Focused course/learning/consent fixtures do not qualify the complete build or staging/provider readiness.
-
 Use focused commands while developing:
 
 ```bash
@@ -359,8 +352,9 @@ npx playwright test tests/<file>.spec.ts --project=chromium
 
 ```bash
 node scripts/validate-sanity-env.mjs
-VERCEL_ENV=preview node scripts/validate-sanity-env.mjs
-VERCEL_ENV=production node scripts/validate-sanity-env.mjs
+# Hosted validation: run this same command inside the selected hosted build
+# with its complete reviewed APP_ENV/team/project/target/provider context.
+# See docs/api-integration/p1-environments.md; do not spoof only VERCEL_ENV.
 ```
 
 ### Smoke matrix
@@ -377,12 +371,12 @@ Sanity-backed editorial content:
 - `trainingProgramsPage` -> `/training-programs`
 - `trainingProgram` -> `/training-programs/[slug]`
 - `product` -> `/products/[slug]`
-- `service` -> `/services` listing and `/services/[slug]` editorial copy, media, and SEO
-- `servicesPage` -> `/services` listing/Fresha redirect setting
+- `service` -> `/services/[slug]` for linked editorial copy, media, and SEO
 
 PostgreSQL-backed operational booking:
 
-- retained offerings/settings/schedules -> existing payment, confirmation, and reconciliation flows; no new public reservations
+- active public offerings -> `/services`
+- new bookings via `/booking` and `/services/[slug]/booking` -> Fresha
 - admin configuration -> `/admin/booking-settings`, `/admin/offerings`, `/admin/schedules`, and `/admin/calendar-connections`
 
 See `docs/launch-readiness-checklist.md` for full smoke evidence requirements.
@@ -427,7 +421,7 @@ Do not promote if:
 
 ## Further documentation
 
-- [HighLevel / LeadConnector MCP](docs/highlevel-leadconnector-mcp.md) - workspace CRM connection, OAuth authorization, and verification.
+- HighLevel / LeadConnector MCP (local operator guide in `docs/highlevel-leadconnector-mcp.md`) - workspace CRM connection, OAuth authorization, and verification.
 - [Mux course videos](docs/mux-course-videos.md) - Studio credentials, playback, and migration from Sanity files.
 - [Short-course runbook](docs/short-courses.md) - course access, consent, deployment configuration, and verification.
 - `docs/booking-system-setup-guide.md` - current booking, database, authentication, Calendar, Square, email, and rollout setup.
