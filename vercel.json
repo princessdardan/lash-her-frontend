@@ -1,4 +1,5 @@
 {
+  "buildCommand": "node scripts/build-frontend.mjs",
   "git": {
     "deploymentEnabled": false
   },
