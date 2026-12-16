@@ -12,13 +12,13 @@ The permanent shared staging database move, P2 certification, P6-03 load and lat
 
 ## Phase 6 — launch certification and production rollout
 
-| Work | Remaining action |
-| --- | --- |
-| P6-00 · recovery | Follow the [scheduled handover](docs/api-integration/lightsail-postgres-coordination/neon-job-retirement-2026-12-15/README.md). Verify the first natural Lightsail restore and alert delivery before retiring the legacy Neon report. Preserve the eight other schedules, managed Square intake and one replay owner. |
-| P6-00 · next release | Qualify the Lightsail-compatible forward and fallback pair. Confirm source-specific writer admission and TLS from both callers. Check relay continuity by January 6, 2027. Keep Neon fenced. |
-| P4-08 · commerce | Confirm the paid offer, CAD price, seller and provincial policy, Québec agreements, Square location, eligible Afterpay and recovery workers. Preserve the signed dispute outcomes and separate recovery controls. |
+| Work                        | Remaining action                                                                                                                                                                                                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P6-00 · recovery            | Follow the [scheduled handover](docs/api-integration/archive-retrieval.md#backup-and-scheduled-handover). Verify the first natural Lightsail restore and alert delivery before retiring the legacy Neon report. Preserve the eight other schedules, managed Square intake and one replay owner.     |
+| P6-00 · next release        | Qualify the Lightsail-compatible forward and fallback pair. Confirm source-specific writer admission and TLS from both callers. Check relay continuity by January 6, 2027. Keep Neon fenced.                                                                                                        |
+| P4-08 · commerce            | Confirm the paid offer, CAD price, seller and provincial policy, Québec agreements, Square location, eligible Afterpay and recovery workers. Preserve the signed dispute outcomes and separate recovery controls.                                                                                   |
 | G6 / P6-06 · feature launch | Obtain approval for the specific capabilities and production window. Check current content, learner mappings, backup point, pending migrations and rollback. Verify grants, consent, playback, Community access and payment recovery for the enabled paths. Record the actual learner cutover time. |
-| POST-01–03 · retirement | Monitor accepted payments, callbacks and scheduled work. Retain learner compatibility for at least 90 days after the actual Course launch. Review staging dependencies and obtain approval before removing resources. Neon has its own retention decision. |
+| POST-01–03 · retirement     | Monitor accepted payments, callbacks and scheduled work. Retain learner compatibility for at least 90 days after the actual Course launch. Review staging dependencies and obtain approval before removing resources. Neon has its own retention decision.                                          |
 
 ## Change discipline
 

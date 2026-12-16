@@ -6,7 +6,7 @@ The November scope below predates the [December launch decision](reduced-launch-
 
 ## Payment scope
 
-**November 23, 2026. Dardan approved card-only checkout for the first paid Course release and deferred Afterpay.** P4-07 closed for held staging, with provider-backed disputes and latency verification deferred. P4-08 verifies the protected Ontario build, migration receipt, Square permissions and integration behavior. The owner deferred GST/HST registration verification to a separate follow-up. Production checkout remains held pending P6-06. [P4-07 closeout](evidence/2026-11-23-p407-course-acceptance/certification.md)
+**November 23, 2026. Dardan approved card-only checkout for the first paid Course release and deferred Afterpay.** P4-07 closed for held staging, with provider-backed disputes and latency verification deferred. P4-08 verifies the protected Ontario build, migration receipt, Square permissions and integration behavior. The owner deferred GST/HST registration verification to a separate follow-up. Production checkout remains held pending P6-06. [P4-07 closeout](archive-retrieval.md#historical-scope-and-evidence)
 
 **November 23 production binding readback.** The public Square SDK configuration reported production application `sq0idp-GyGJYjACk5Z0l8_ocez9NQ`, location `LQQ03QFFGB0BC`, and `en-CA`. The signed-in Square Developer Console showed the Lash Her application's main location with that same ID. Square token introspection and Retrieve Location, using the existing local production credential, both returned HTTP 200. The credential's application matched the public application, and its merchant matched the owner of the same location. Square reported country `CA`, currency `CAD`, `ACTIVE` status and `CREDIT_CARD_PROCESSING`. This verifies the intended public binding and provider location. The future production Course candidate still needs a readback of its own deployment binding and approved policy digest. [Live checkout configuration](https://lashher.com/api/checkout/square/config) · [Square token introspection](https://developer.squareup.com/reference/square/oauth-api/retrieve-token-status) · [Square Retrieve Location](https://developer.squareup.com/reference/square/locations-api/retrieve-location)
 
@@ -18,15 +18,15 @@ The November 23 preflight exercised the card-only scope. The reduced launch plan
 
 Use the [TAX-01 through TAX-06 decision table](p4-08-tax-approval-package.md) for the owner-approved inputs and production enforcement checks.
 
-The [prerequisite register](external-prerequisites.md#business-policy-inputs) defines the decisions. Record the approver, policy version, effective date, supported offering and market scope. Use the rates, treatment, buyer-evidence rules and receipt fields in the owner-approved policy to verify candidate behavior.
+The [prerequisite register](external-prerequisites.md#business-decisions-required-before-paid-course-sales) defines the decisions. Record the approver, policy version, effective date, supported offering and market scope. Use the rates, treatment, buyer-evidence rules and receipt fields in the owner-approved policy to verify candidate behavior.
 
-| Input | Approval needed | Candidate mapping and verification |
-| --- | --- | --- |
-| TAX-01 | The business manages registrations, adviser determinations and filings. Registration verification is a separate follow-up. [Owner decision](p4-08-tax-approval-package.md#tax-01-owner-decision-and-engineering-scope) | Use a synthetic registration in isolated functionality checks and verify the intended Square location. |
-| TAX-02 | Confirmed November 23. All courses are self-paced and sold as taxable digital products at the applicable destination rate. | Map the shared treatment to the internal `taxClassification`. Verify that each allowed market applies the correct rate to all paid Course offers. |
-| TAX-03 | **Ontario-first launch approved.** Apply 13% HST from the first authorized paid Ontario sale. Québec is deferred. [Launch decisions](p4-08-tax-approval-package.md#approved-first-launch-decisions) | Bind and qualify Ontario. Verify denial for Québec, other unlisted destinations and an unmapped product key. |
-| TAX-04 | Confirmed. Show tax-exclusive CAD prices and round exact GST and QST components independently. | The component policy calculates each tax from the original subtotal. Verify the quote, payment, receipt and cumulative refunds against approved fixtures. |
-| TAX-05 | **E1 approved.** Use billing and postal-region checks, allow correction before payment, and block unresolved cases. | Verify Ontario postal consistency and correction behavior. |
+| Input  | Approval needed                                                                                                                                                                                                                                                                                                                                                                         | Candidate mapping and verification                                                                                                                                                                    |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TAX-01 | The business manages registrations, adviser determinations and filings. Registration verification is a separate follow-up. [Owner decision](p4-08-tax-approval-package.md#tax-01-owner-decision-and-engineering-scope)                                                                                                                                                                  | Use a synthetic registration in isolated functionality checks and verify the intended Square location.                                                                                                |
+| TAX-02 | Confirmed November 23. All courses are self-paced and sold as taxable digital products at the applicable destination rate.                                                                                                                                                                                                                                                              | Map the shared treatment to the internal `taxClassification`. Verify that each allowed market applies the correct rate to all paid Course offers.                                                     |
+| TAX-03 | **Ontario-first launch approved.** Apply 13% HST from the first authorized paid Ontario sale. Québec is deferred. [Launch decisions](p4-08-tax-approval-package.md#approved-first-launch-decisions)                                                                                                                                                                                     | Bind and qualify Ontario. Verify denial for Québec, other unlisted destinations and an unmapped product key.                                                                                          |
+| TAX-04 | Confirmed. Show tax-exclusive CAD prices and round exact GST and QST components independently.                                                                                                                                                                                                                                                                                          | The component policy calculates each tax from the original subtotal. Verify the quote, payment, receipt and cumulative refunds against approved fixtures.                                             |
+| TAX-05 | **E1 approved.** Use billing and postal-region checks, allow correction before payment, and block unresolved cases.                                                                                                                                                                                                                                                                     | Verify Ontario postal consistency and correction behavior.                                                                                                                                            |
 | TAX-06 | **G1, T1 and R1 approved.** Full paid-course refunds revoke the purchase grant. Require checkbox acceptance and send one email for any confirmed refund, with a credit note where required. Nataliea handles permanent withdrawal manually. [Terms details](p4-08-tax-06-purchase-terms-draft.md#details-still-needed) · [Refund document draft](p4-08-tax-06-refund-document-draft.md) | Qualify that a full refund revokes only the purchase grant. Verify the accepted terms and delivery of the sale receipt, refund confirmation and any required credit note against the approved policy. |
 
 [Policy parser and tax calculation](../../src/lib/course-purchases/tax.ts) · [Quote and policy snapshot](../../src/lib/course-purchases/checkout.ts) · [Checkout display](../../src/components/courses/course-purchase-form.tsx) · [Receipt delivery](../../src/lib/course-purchases/recovery.ts)
@@ -55,22 +55,37 @@ The following shape is an illustrative Sandbox fixture. `ratePartsPerMillion` is
     "email": "seller@example.test",
     "phone": "(416)-555-0100"
   },
-  "markets": [{
-    "country": "CA",
-    "region": "QC",
-    "behavior": "exclusive",
-    "disclosure": "Synthetic fixture disclosure.",
-    "terms": {"version": "synthetic-terms-v1", "text": "Synthetic fixture agreement."},
-    "classifications": {
-      "fixture-course": {
-        "taxCode": "qc-course",
-        "components": [
-          {"taxCode": "gst", "label": "GST", "ratePartsPerMillion": 50000, "registrationNumber": "fixture-gst"},
-          {"taxCode": "qst", "label": "QST", "ratePartsPerMillion": 99750, "registrationNumber": "fixture-qst"}
-        ]
+  "markets": [
+    {
+      "country": "CA",
+      "region": "QC",
+      "behavior": "exclusive",
+      "disclosure": "Synthetic fixture disclosure.",
+      "terms": {
+        "version": "synthetic-terms-v1",
+        "text": "Synthetic fixture agreement."
+      },
+      "classifications": {
+        "fixture-course": {
+          "taxCode": "qc-course",
+          "components": [
+            {
+              "taxCode": "gst",
+              "label": "GST",
+              "ratePartsPerMillion": 50000,
+              "registrationNumber": "fixture-gst"
+            },
+            {
+              "taxCode": "qst",
+              "label": "QST",
+              "ratePartsPerMillion": 99750,
+              "registrationNumber": "fixture-qst"
+            }
+          ]
+        }
       }
     }
-  }]
+  ]
 }
 ```
 
@@ -126,14 +141,13 @@ On November 23, 2026, deployment `dpl_AMctMKqh8kBuEWtdQgm1o1yskn4S`, release `p4
 - The Square Payments and Orders APIs confirmed both records were `COMPLETED` and the C$113.57 payment was linked to the itemized Course order at the expected CAD location. Square recorded exactly C$13.07 HST. The buyer initially saw payment received with access pending. Exact-order recovery completed all three jobs, and the buyer opened the private lesson and saw its contents.
 - Candidate checkout and recovery closed at epoch 4 with zero unsettled operations. The prior ingress was restored. Shared staging and production kept their existing deployments and paused schedules, and the retry deployment had zero aliases. The earlier failed attempt remains preserved for audit.
 
-
 ## Owner decisions for production
 
 ### Ontario production policy
 
 Dardan selected **1A, 2A and 3A**. Ontario can launch first, subject to P6-06. Dardan approved the Ontario checkout disclosure, purchase agreement and confirmation copy, and policy `course-ca-on-v1` effective for the first separately authorized paid sale. Dardan subsequently deferred verification of the existing GST/HST registration. [Approved Ontario copy](p4-08-tax-06-purchase-terms-draft.md)
 
-The Ontario policy template contains the approved copy and pins the reviewed Square application and CAD location. Use an isolated fixture registration and effective time for functionality checks. Record the resolved qualification policy digest separately from the first-sale policy, which uses the production offer classification and an authorized `effectiveAt`. The Lash Her credit note uses the policy registration. Square reads its own receipt registration from the location's receipt settings. [Ontario policy template](p4-08-ontario-course-sales-policy.template.json) · [Square receipt tax ID settings](https://squareup.com/help/ca/en/article/5447-tax-id-disclosure-requirements-for-digital-receipts-and-invoices)
+The Ontario policy template contains the approved copy and pins the reviewed Square application and CAD location. Use an isolated fixture registration and effective time for functionality checks. Record the resolved qualification policy digest separately from the first-sale policy, which uses the production offer classification and an authorized `effectiveAt`. The Lash Her credit note uses the policy registration. Square reads its own receipt registration from the location's receipt settings. [Ontario policy template](archive-retrieval.md#historical-scope-and-evidence) · [Square receipt tax ID settings](https://squareup.com/help/ca/en/article/5447-tax-id-disclosure-requirements-for-digital-receipts-and-invoices)
 
 ### November 23 held production qualification
 

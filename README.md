@@ -292,12 +292,12 @@ The route maps changed document types to cache tags and uses `revalidateTag(tag,
 
 ### Service booking
 
-Service booking is intentionally payment-reconciled. Direct booking creation is disabled; confirmed appointments are created only after the direct Square `CHARGE_AND_STORE` operation is securely reconciled. If direct-payment configuration is unavailable, the public payment form fails closed and does not offer hosted checkout.
+New availability, hold and direct booking requests return HTTP 410. Existing eligible holds can still complete payment. Reconcile Square card or Afterpay payments before finalizing appointments. If direct-payment configuration is unavailable, the public payment form fails closed and does not offer hosted checkout.
 
 Important areas:
 
 - Public service catalog and booking UI: `src/app/(site)/services`, `src/components/booking`
-- Legacy entry shim: `/booking` permanently redirects valid legacy links to `/services/[slug]/booking`; bare `/booking` redirects to `/services`
+- Both `/booking` and `/services/[slug]/booking` redirect to Fresha. Existing payment and confirmation routes remain available.
 - Booking API routes: `src/app/api/booking`
 - Booking domain logic: `src/lib/booking`
 - Google OAuth: `src/app/api/booking/oauth`, with operational credentials encrypted in PostgreSQL
@@ -376,8 +376,7 @@ Sanity-backed editorial content:
 PostgreSQL-backed operational booking:
 
 - active public offerings -> `/services`
-- offering catalog/intake/settings/schedule -> `/services/[slug]/booking`
-- legacy entry compatibility -> `/booking` redirects to `/services`, and valid legacy offering links redirect to the canonical service booking route
+- new bookings via `/booking` and `/services/[slug]/booking` -> Fresha
 - admin configuration -> `/admin/booking-settings`, `/admin/offerings`, `/admin/schedules`, and `/admin/calendar-connections`
 
 See `docs/launch-readiness-checklist.md` for full smoke evidence requirements.
@@ -422,7 +421,7 @@ Do not promote if:
 
 ## Further documentation
 
-- [HighLevel / LeadConnector MCP](docs/highlevel-leadconnector-mcp.md) - workspace CRM connection, OAuth authorization, and verification.
+- HighLevel / LeadConnector MCP (local operator guide in `docs/highlevel-leadconnector-mcp.md`) - workspace CRM connection, OAuth authorization, and verification.
 - [Mux course videos](docs/mux-course-videos.md) - Studio credentials, playback, and migration from Sanity files.
 - [Short-course runbook](docs/short-courses.md) - course access, consent, deployment configuration, and verification.
 - `docs/booking-system-setup-guide.md` - current booking, database, authentication, Calendar, Square, email, and rollout setup.

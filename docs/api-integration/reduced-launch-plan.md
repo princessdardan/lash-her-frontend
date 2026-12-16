@@ -14,11 +14,11 @@ Carry forward the recorded passes for the Free Mini Course migration (G3), Ontar
 
 Completed December 9, 2026.
 
-| Case | Provider result and Course access |
-| --- | --- |
-| Ontario card · WON | Square confirmed WON on a C$88.06 purchase. Opening the dispute revoked only the purchase grant. The win restored it exactly once. The completed C$88.06 cleanup refund revoked it again. |
-| Ontario card · LOST | Square confirmed LOST on a separate C$88.06 purchase. Opening the dispute revoked only the purchase grant. It stayed revoked after the loss. The operator reconciled the order without issuing a refund. |
-| Course Afterpay | Square captured one C$11.30 payment including C$1.30 HST. The signed relay readback verified the tender, and recovery confirmed exactly one active purchase grant. The dispute runs preserved this order. |
+| Case                | Provider result and Course access                                                                                                                                                                         |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ontario card · WON  | Square confirmed WON on a C$88.06 purchase. Opening the dispute revoked only the purchase grant. The win restored it exactly once. The completed C$88.06 cleanup refund revoked it again.                 |
+| Ontario card · LOST | Square confirmed LOST on a separate C$88.06 purchase. Opening the dispute revoked only the purchase grant. It stayed revoked after the loss. The operator reconciled the order without issuing a refund.  |
+| Course Afterpay     | Square captured one C$11.30 payment including C$1.30 HST. The signed relay readback verified the tender, and recovery confirmed exactly one active purchase grant. The dispute runs preserved this order. |
 
 Both Ontario buyers accepted the versioned terms before payment. Square opened the first dispute before the second purchase. Payment-linked signed events and Square Disputes API readbacks established both outcomes. In each case, both independent grants stayed active and duplicate and out-of-order signed replays left access unchanged. [Dispute operator record](codex://threads/01a2538c-f1c0-7992-a388-6925ed2379c1)
 
@@ -30,12 +30,12 @@ At dispute closeout the operator restored the original four-event subscription, 
 
 ## What still ships
 
-| Deliverable | Finish line |
-| --- | --- |
-| Canadian Course checkout | A signed-in buyer can quote and pay for one published paid course using their billing province. The tax table drives the quote, Square order, receipt and refund. Québec has the applicable French checkout and written agreement. |
-| Course Afterpay | Bind the approved production Square location and enable eligible Course Afterpay in the authorized release window. |
-| Production infrastructure | The storefront database cutover is complete. Verify ongoing restore, caller TLS, worker health and rollback before feature activation. |
-| Release and retirement | Sync final course content, preserve existing learner URLs and data, activate the approved production flows and their workers in an authorized window. Retire staging after production is stable and independent of it. |
+| Deliverable               | Finish line                                                                                                                                                                                                                        |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Canadian Course checkout  | A signed-in buyer can quote and pay for one published paid course using their billing province. The tax table drives the quote, Square order, receipt and refund. Québec has the applicable French checkout and written agreement. |
+| Course Afterpay           | Bind the approved production Square location and enable eligible Course Afterpay in the authorized release window.                                                                                                                 |
+| Production infrastructure | The storefront database cutover is complete. Verify ongoing restore, caller TLS, worker health and rollback before feature activation.                                                                                             |
+| Release and retirement    | Sync final course content, preserve existing learner URLs and data, activate the approved production flows and their workers in an authorized window. Retire staging after production is stable and independent of it.             |
 
 **Removed from the launch gate.** The permanent shared staging frontend database move, separate Phase 2 certification, full mixed-load suite, latency percentile targets, timed disaster-recovery exercise, separate operator rehearsal and repeated evidence packs. Reuse the completed Sandbox cases and untimed restore. Run normal release CI and a focused check of changed production paths. Preserve the ability to stop new sales while reconciling accepted payments. The 90-day legacy course compatibility period starts at actual production course cutover. Neon has its own database rollback and retention period.
 
@@ -43,18 +43,18 @@ At dispute closeout the operator restored the original four-event subscription, 
 
 Use the existing versioned Course sales policy and tax component snapshots. Markets are approved in scope. Store the rates separately from the seller's tax registrations and the treatment of the course being sold. Apply only the provincial components collectible on that offering. The physical-product checkout has its own tax policy.
 
-| Billing province | GST or HST on a federally taxable course | Separate general provincial rate where applicable |
-| --- | --- | --- |
-| Alberta (AB) | 5% GST | None |
-| British Columbia (BC) | 5% GST | 7% PST |
-| Manitoba (MB) | 5% GST | 7% RST |
-| New Brunswick (NB) | 15% HST | None |
-| Newfoundland and Labrador (NL) | 15% HST | None |
-| Nova Scotia (NS) | 14% HST | None |
-| Ontario (ON) | 13% HST | None |
-| Prince Edward Island (PE) | 15% HST | None |
-| Québec (QC) | 5% GST | 9.975% QST |
-| Saskatchewan (SK) | 5% GST | 6% PST |
+| Billing province               | GST or HST on a federally taxable course | Separate general provincial rate where applicable |
+| ------------------------------ | ---------------------------------------- | ------------------------------------------------- |
+| Alberta (AB)                   | 5% GST                                   | None                                              |
+| British Columbia (BC)          | 5% GST                                   | 7% PST                                            |
+| Manitoba (MB)                  | 5% GST                                   | 7% RST                                            |
+| New Brunswick (NB)             | 15% HST                                  | None                                              |
+| Newfoundland and Labrador (NL) | 15% HST                                  | None                                              |
+| Nova Scotia (NS)               | 14% HST                                  | None                                              |
+| Ontario (ON)                   | 13% HST                                  | None                                              |
+| Prince Edward Island (PE)      | 15% HST                                  | None                                              |
+| Québec (QC)                    | 5% GST                                   | 9.975% QST                                        |
+| Saskatchewan (SK)              | 5% GST                                   | 6% PST                                            |
 
 Use the [ten-province policy template](course-ca-provinces-v1.template.json) as the server-only `COURSE_SALES_POLICY`. The template applies the listed domestic rates to the recorded-course classification. Registration numbers can be supplied separately in deployment configuration for document snapshots. The policy supports an explicit `product_exempt`, `zero_rated` or `not_collectible` treatment where it applies. Manitoba’s guidance, for example, exempts certain recordings supplied exclusively to participants in instructional programs. Preserve the amounts charged for subsequent refunds. [CRA rate table](https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-which-rate.html) · [Manitoba Finance bulletin](https://www.gov.mb.ca/finance/taxation/pubs/bulletins/064.pdf)
 
@@ -72,4 +72,4 @@ Use the [current deployment and rollback record](current-state.md) and [release 
 
 Preserve callback intake, reconcile accepted payments, verify the current backup and rollback pair, and apply only reviewed pending migrations. Sync final course content and preserve learner URLs, grants, consent and financial history. Verify enabled flows and record the actual Course launch time.
 
-Retire staging only after checking shared dependencies, providers, outstanding payments, callbacks, jobs and storage. Obtain approval for the exact resources. Follow the separate [Neon retention decision](lightsail-postgres-coordination/neon-job-retirement-2026-12-15/README.md).
+Retire staging only after checking shared dependencies, providers, outstanding payments, callbacks, jobs and storage. Obtain approval for the exact resources. Follow the separate [Neon retention decision](archive-retrieval.md#backup-and-scheduled-handover).

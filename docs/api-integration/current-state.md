@@ -4,14 +4,14 @@
 
 ## Production and rollback
 
-| Path | December 15 state |
-| --- | --- |
-| Serving frontend | `05849293` on `dpl_CKsYFUZX1iMCVTqwijexztXw6Z4f`. The closeout recorded one writer at epoch 3, managed Square intake, one replay owner and nine schedules. |
-| Existing fallback | `e05a0136` on `dpl_jhQwU4RfQ7Hsd8a2JgxWtz1vyWye`. Keep this deployment available. A rollback must preserve Lightsail authority and reconcile accepted writes. |
-| Next build | Use the [verified build pair](lightsail-postgres-coordination/neon-job-retirement-2026-12-15/future-build-verification/README.md) as the starting point. Forward `21e2bbdb` and fallback `76ae59f2` support a production build without generic Neon bindings. Verify current targets and producer identities before promotion. |
-| Recovery | Follow the [backup operations](lightsail-postgres-coordination/production-backup-operations.md) and [retirement decision](lightsail-postgres-coordination/neon-job-retirement-2026-12-15/README.md). Keep Neon fenced through all of January 14, 2027, Toronto time. January 15 is a review date. Deletion requires a separate decision. |
+| Path              | December 15 state                                                                                                                                                                                                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Serving frontend  | `05849293` on `dpl_CKsYFUZX1iMCVTqwijexztXw6Z4f`. The closeout recorded one writer at epoch 3, managed Square intake, one replay owner and nine schedules.                                                                                                                                            |
+| Existing fallback | `e05a0136` on `dpl_jhQwU4RfQ7Hsd8a2JgxWtz1vyWye`. Keep this deployment available. A rollback must preserve Lightsail authority and reconcile accepted writes.                                                                                                                                         |
+| Next build        | Use the [verified build pair](archive-retrieval.md#release-and-fallback) as the starting point. Forward `21e2bbdb` and fallback `76ae59f2` support a production build without generic Neon bindings. Verify current targets and producer identities before promotion.                                 |
+| Recovery          | Follow the [backup operations](archive-retrieval.md#backup-and-scheduled-handover) and [retirement decision](archive-retrieval.md#backup-and-scheduled-handover). Keep Neon fenced through all of January 14, 2027, Toronto time. January 15 is a review date. Deletion requires a separate decision. |
 
-The [terminal record](lightsail-postgres-coordination/p600-2026-12-08/cutover-preparation-2026-12-13/staging-05849293-release/planned-outage/square-qualified/post-effect-recovery/README.md) supersedes the held-host preparation instructions. Keep the legacy free course accessible. The storefront database switch did not start the 90-day learner compatibility period.
+The [terminal record](archive-retrieval.md#cutover-evidence) supersedes the held-host preparation instructions. Keep the legacy free course accessible. The storefront database switch did not start the 90-day learner compatibility period.
 
 ## Staging handoff
 
@@ -27,4 +27,4 @@ The [capacity decision](decisions/2026-11-10-launch-capacity.md) assumes 50–10
 
 ## Retained history
 
-[Earlier qualification records](baselines/) · [Decisions](decisions/) · [Documentation history](history/README.md) · [Production audit](production-audit-2026-12-15.md)
+[Earlier qualification records](baselines/) · [Decisions](decisions/) · [Documentation history](archive-retrieval.md#historical-scope-and-evidence) · [Production audit](production-audit-2026-12-15.md)

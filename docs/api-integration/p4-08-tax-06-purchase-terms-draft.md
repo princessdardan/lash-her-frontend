@@ -1,5 +1,7 @@
 # TAX-06 draft Course purchase terms and confirmation
 
+**Historical November record.** The [December launch plan](reduced-launch-plan.md) supersedes the Ontario-only scope. This document does not authorize publication, checkout activation or a production policy change.
+
 Dardan originally approved the Ontario checkout disclosure, agreement and sale confirmation copy under decision 1A. This draft includes the updated Course payment wording. The purchase covers a self-paced recorded course. The confirmation email contains the full written terms and a link to the Square receipt. The business telephone is **(416)-580-3068**, and the Course support email is **lashher@lashher.com**. The bracketed order details are filled in at checkout or confirmation.
 
 ## Existing policy used for this draft
@@ -33,15 +35,15 @@ We received your payment for **[course title]**. Sign in to Lash Her Academy wit
 
 **Your order**
 
-| Field | Value in the confirmation |
-| --- | --- |
-| Seller | Lash Her by Nataliea Inc. · 646 Oakwood Avenue, Toronto, ON · (416)-580-3068 · lashher@lashher.com |
-| Purchase date | [date of confirmed payment] |
-| Order number | [order ID] |
-| Course | [purchased course title] |
-| Subtotal | CAD [pre-tax price] |
+| Field            | Value in the confirmation                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------- |
+| Seller           | Lash Her by Nataliea Inc. · 646 Oakwood Avenue, Toronto, ON · (416)-580-3068 · lashher@lashher.com            |
+| Purchase date    | [date of confirmed payment]                                                                                   |
+| Order number     | [order ID]                                                                                                    |
+| Course           | [purchased course title]                                                                                      |
+| Subtotal         | CAD [pre-tax price]                                                                                           |
 | Applicable taxes | CAD [amount] on a separate line for each applicable tax, including distinct GST and QST lines when both apply |
-| Total paid | CAD [captured total] |
+| Total paid       | CAD [captured total]                                                                                          |
 
 [View your Square receipt]
 
@@ -65,13 +67,13 @@ Texte proposé pour un achat donnant accès à un cours préenregistré à suivr
 
 **Prix et paiement.** Il s’agit d’un achat unique en dollars canadiens. Vous pouvez payer par carte ou utiliser Afterpay si cette option est offerte au moment du paiement.
 
-| Détail | Montant |
-| --- | --- |
-| Prix du cours avant taxes | [montant] $ CA |
-| Autres frais applicables | [nature et montant, ou 0,00 $ CA] |
-| TPS, si applicable | [montant] $ CA |
-| TVQ, si applicable | [montant] $ CA |
-| **Total à payer** | **[montant] $ CA** |
+| Détail                    | Montant                           |
+| ------------------------- | --------------------------------- |
+| Prix du cours avant taxes | [montant] $ CA                    |
+| Autres frais applicables  | [nature et montant, ou 0,00 $ CA] |
+| TPS, si applicable        | [montant] $ CA                    |
+| TVQ, si applicable        | [montant] $ CA                    |
+| **Total à payer**         | **[montant] $ CA**                |
 
 Avant de payer, vérifiez le cours choisi, vos coordonnées et le montant total. Vous pouvez corriger une erreur ou quitter la commande avant de la confirmer. Vous pouvez conserver ou imprimer ces conditions.
 
@@ -98,4 +100,4 @@ Avant de payer, vérifiez le cours choisi, vos coordonnées et le montant total.
 
 [Ontario internet agreement guidance](https://www.ontario.ca/page/safe-online-shopping) · [CRA GST/HST invoice guidance](https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-which-rate.html) · [Revenu Québec invoice guidance](https://www.revenuquebec.ca/en/businesses/consumption-taxes/gsthst-and-qst/collecting-gst-and-qst/preparing-invoices/) · [Current transactional reply-to default](../../src/lib/transactional-email.ts)
 
-Square remains detached, both shared admission gates remain closed, and all release holds remain in place. [Held-staging closeout](evidence/2026-11-23-p407-course-acceptance/certification.md)
+Square remains detached, both shared admission gates remain closed, and all release holds remain in place. [Held-staging closeout](archive-retrieval.md#historical-scope-and-evidence)

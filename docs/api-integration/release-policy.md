@@ -6,7 +6,7 @@ Feature development uses the existing local and staging test paths. Use the norm
 
 ## Staging: review, release, verify
 
-The [active execution queue](../../API-INTEGRATION-EXECUTION.md#active-staging-work) selects routine protected staging updates. Brief staging downtime is acceptable. Both admission gates stay off. Public customer access, legacy import, business schedules and production cutover remain held.
+The [active execution queue](../../API-INTEGRATION-EXECUTION.md#active-staging-work) selects routine protected staging updates. Brief staging downtime is acceptable. Both admission gates stay off. Keep learner access, legacy import, new business schedules and feature activation on hold. Preserve the existing storefront, Lightsail writer and production schedules.
 
 1. **Review the changed components.** Pin their source or image digests, reuse passing required CI, and confirm the staging target and compatible running dependencies. Keep the previous working release available.
 2. **Deploy to protected staging.** Use the existing approved staging deployment path and staging-only bindings. Apply required forward SQL through the reviewed migration path before deploying dependent code. Pending frontend SQL on a shared database invokes P2-00. Publishing a candidate is a build action. Dardan's deployment approval defines the live scope.
@@ -48,7 +48,7 @@ This policy trusts Dardan's authenticated account and reviewed tooling. It provi
 
 ## Implementation boundary
 
-The [current checkpoint](current-state.md) records executed staging migrations, frontend promotion/native qualification and C3 runtime restoration with exact source/receipts. Successful component execution does not establish complete staging or production acceptance.
+The [current checkpoint](current-state.md) identifies the serving deployment and fallback. Verify the deployed revisions and original migration receipts before operating on staging. Successful component execution does not establish complete staging or production acceptance.
 
 The [initial staging coordinator](operator-staging-qualification.md) joins an already-current frontend database check, API migrations/startup, expiring workload probe, frontend build and domain promotion while retaining maintenance and disabled schedules. Pending frontend SQL still refuses until P2-00 implements real writer/scheduler draining and compatible deployment. P1-09 owns final staging acceptance/admission and eligible producer/maintenance restoration. P6-00 owns the production coordinator/rehearsal; G6/P6-06 remain required before production activation. See the [release brief](briefs/release-coordination.md) and [tracker](../../API-INTEGRATION-EXECUTION.md).
 
