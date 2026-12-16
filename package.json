@@ -9,7 +9,7 @@
     "dev": "next dev",
     "prebuild": "node scripts/validate-sanity-env.mjs",
     "build": "next build --webpack",
-    "audit:ci": "npm audit --audit-level=moderate",
+    "audit:ci": "npm audit --audit-level=moderate && npm audit --audit-level=moderate --prefix tools/api-contract-toolchain",
     "start": "next start",
     "lint": "eslint",
     "resend:seed-templates": "tsx --conditions=react-server scripts/seed-resend-templates.ts",
