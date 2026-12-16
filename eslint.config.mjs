@@ -21,6 +21,10 @@ const eslintConfig = defineConfig([
     ".sanity/**",
     ".worktrees/**",
     ".tmp/**",
+    // Local recovery copies and hash-verified cutover fixtures run in isolation.
+    ".backups/**",
+    ".phase3-recovery/**",
+    "docs/api-integration/lightsail-postgres-coordination/**",
     // Sibling Claude Code worktrees carry their own .next build output; never lint them.
     ".claude/worktrees/**",
     "out/**",

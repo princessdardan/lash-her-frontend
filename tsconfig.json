@@ -30,5 +30,12 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "scripts", "vendor/security"]
+  "exclude": [
+    "node_modules",
+    "scripts",
+    "vendor/security",
+    ".backups",
+    ".phase3-recovery",
+    "docs/api-integration/lightsail-postgres-coordination"
+  ]
 }
