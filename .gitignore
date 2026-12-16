@@ -50,6 +50,13 @@ next-env.d.ts
 .backups/
 
 # generated/local project notes and artifacts
+__pycache__/
+# Local Sanity request exports and cutover review archives
+/3auncj84-????-??-??-????-??-??.ndjson
+/3auncj84-????-??-??-????-??-??.ndjson.gz
+/docs/api-integration/lightsail-postgres-coordination/p600-2026-12-08/**/*.bundle
+/docs/api-integration/lightsail-postgres-coordination/p600-2026-12-08/**/*.tar.gz
+/.phase3-recovery/
 tests/QUICK_START.md
 tests/README.md
 src/components/custom/layouts/BLOCK_RENDERER.md

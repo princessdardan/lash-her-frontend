@@ -2,17 +2,11 @@
 
 ## Current launch scope · December 7, 2026
 
-Follow the [reduced launch plan and execution prompts](../lash-her-frontend/docs/api-integration/reduced-launch-plan.md) for remaining delivery work. This decision supersedes older launch gates and market deferrals below. Carry forward the completed G3, Ontario G4, G5, P6-01 and P6-02 results. Work on confirmed gaps in the selected features.
+Follow the [launch requirements](../lash-her-frontend/docs/api-integration/reduced-launch-plan.md) for remaining delivery work. This decision supersedes older launch gates and market deferrals below. Carry forward the completed G3, Ontario G4, G5, P6-01 and P6-02 results. Work on confirmed gaps in the selected features.
 
 The release includes Academy, Community, Square card and eligible Course Afterpay, all ten Canadian provinces including Québec, and real Square Sandbox dispute wins and losses. Use a versioned provincial tax table. Production database migration, encrypted off-host backups, one demonstrated restore, payment reconciliation and compatible rollback remain required. Retire staging once production is stable and independent of it. The shared staging database move, separate Phase 2 certification, full launch load and latency measurements, timed disaster exercise and operator rehearsal are outside the release gate.
 
-**November 20 delivery decision — deploy to protected Lightsail staging first.** The APIs are already running. Start from the [live checkpoint](../lash-her-frontend/docs/api-integration/current-state.md#november-20-lightsail-staging-update) and the [active execution queue](../lash-her-frontend/API-INTEGRATION-EXECUTION.md#active-staging-work). Brief staging downtime is acceptable.
-
-1. Take the next item in the protected staging queue, or a higher-priority flow Dardan requests. Fix concrete defects found in the selected flow. Reuse the running release and deploy the changed components in a small update.
-2. Verify the staging target and affected bindings, retain the previous compatible release, and use the existing migration procedure if the change requires pending SQL.
-3. Smoke-test the changed flow with the protected test account or sandbox provider. Rerun affected checks for any fix and record the result or blocker in the tracker. Use existing CI and deployment output.
-
-Routine protected staging work skips separate certification, broad regression or recovery rehearsals, and evidence packaging. Revisit a release or recovery task when it is a real dependency of the selected change, or when Dardan explicitly prioritizes it. The rest of this plan describes the retained product and launch scope. Production cutover, public customer access, legacy import and scheduled jobs remain held. Both admission gates stay off.
+**December 15 production checkpoint.** The storefront uses Lightsail. Customer sign-in, Academy, paid Course checkout and Community remain held. Use the [current checkpoint](../lash-her-frontend/docs/api-integration/current-state.md) and [active staging work](../lash-her-frontend/API-INTEGRATION-EXECUTION.md#active-staging-work) for status. The requirements below describe the full product.
 
 Build one account-based learning platform in `lash-her-frontend`, backed by the Course API for education and access, and the Community API for course-linked discussion.
 
@@ -187,7 +181,7 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 - Add an explicit international sales-policy configuration containing supported destinations, approved course tax classifications, registrations, and price-display treatment. Unknown or unapproved cases block checkout.
 - Store the approved tax treatment for each explicit zero-rate rule. Reject checkout for a destination or classification with no approved rule.
 - Include billing-address validation, supported tax-ID validation, appropriate invoice information, and country-specific checkout disclosures.
-- Before activating Course Afterpay, verify production location and course eligibility and enforce server-side limits on the final checkout amount. [Square Afterpay integration](https://developer.squareup.com/docs/web-payments/add-afterpay)
+- Bind Course Afterpay to the configured production Square application and location. Let Square determine payment availability and enforce server-side limits on the final CAD amount. [Square Afterpay integration](https://developer.squareup.com/docs/web-payments/add-afterpay)
 - Extend the existing single Square webhook to handle online-course payments, refunds, and disputes. Validate signatures and provider state before applying financial transitions.
 - Grant access only after confirmed completed payment. Never grant from browser success messages or authorization-only states.
 - On a fully refunded course item, revoke its purchase grant, including for full-value goodwill. Partial goodwill preserves access unless an explicit audited access-removal action accompanies it. Disputes revoke the affected purchase grant. Verified resolution can issue a new grant command when the purchase remains valid.
@@ -385,8 +379,8 @@ Retain existing checks and add:
 ### Lightsail PostgreSQL migration and Neon retirement
 
 - **Staging.** Keep the existing shared frontend database binding while staging is in use. Defer moving its private database to Lightsail. Continue feature delivery using the recorded staging acceptance and smoke-test affected flows for new changes. The historical staging writer, provider and Neon fence investigation is optional. [Staging checkpoint](../lash-her-frontend/docs/api-integration/current-state.md#staging-handoff)
-- **Production setup and rehearsal in P6-00.** Provision persistent storage and isolated Course, Community, and frontend private databases on the production Lightsail instance. Measure capacity with the APIs, workers and PostgreSQL sharing the host. Pin the source and target bindings, check PostgreSQL version and extensions, and rehearse copying existing data, preserving migration journals, applying any pending SQL, switching bindings and recovering from an interrupted cutover. Prove encrypted off-host backup and point-in-time recovery against the existing recovery objectives. [PostgreSQL recovery reference](https://www.postgresql.org/docs/current/continuous-archiving.html)
-- **Production switch in P6-06.** After G6 and explicit production approval, fence and drain affected writers on the source databases, including historical Vercel deployments, callbacks, schedules and workers. Preserve payment intake and reconcile in-flight work through the switch. Finish the data sync, verify data and journals, and switch the Vercel, API and worker bindings to Lightsail. Verify transaction and refund recovery, enrollment and Community access state, and exact environment bindings before restoring eligible writers. Switch back to a source database only after accounting for any writes accepted on Lightsail.
+- **Production database (P6-00).** The December 15 switch is complete. Preserve Lightsail as the sole data authority, verify backup and WAL recovery, and use the [reviewed production and fallback paths](../lash-her-frontend/docs/api-integration/current-state.md). Do not replay the original copy or reopen the fenced source.
+- **Feature launch (P6-06).** Verify the exact deployment pair, current backup, eligible writers, payment intake, reconciliation and service bindings before enabling approved capabilities. Preserve learner content and access through the transition. Verify transactions, refunds, enrollment and Community access after activation.
 - **Staging and Neon retirement in POST-03.** Retire the existing staging deployment once it is stable and no longer needed. Keep source databases and release records needed for recovery through the rollback period. Confirm that retained runtime, migration, recovery and CI paths have no Neon dependency before removing their Neon bindings, revoking legacy access and retiring unused resources.
 
 ### CD and promotion
@@ -450,7 +444,7 @@ Use the phases to group work and run shared feature checks. Start integration fr
 | 3. Free-course migration          | Content import, media transition, legacy progress import, URL preservation                                                     | Reconciled content and learner acceptance                              |
 | 4. Paid courses                   | Square checkout, tax rate tables, financial jobs, entitlement delivery, support tools                                         | Purchase, refund, dispute and recovery work                         |
 | 5. Community                      | Course spaces, discussions, images, moderation, notifications                                                                  | Enrollment and revocation enforced throughout                          |
-| 6. Production readiness and rollout | Staging private DB switch, production Lightsail PostgreSQL setup and rehearsal, load and recovery checks, production cutover | All three database owners use Lightsail in both environments |
+| 6. Production readiness and rollout | Maintain Lightsail recovery and rollback, qualify approved features and preserve historical access | Verify live flows and reconcile accepted work before retiring dependencies. |
 
 ### Migration cutover, feature flags, and rollback
 
@@ -479,7 +473,7 @@ Use the [task briefs](../lash-her-frontend/docs/api-integration/briefs/README.md
 
 - P2 identity/lifecycle: define outstanding-token/in-flight denial and outage recovery, export expiry and record-specific retention. Preserve v1 command ordering/tombstones and the 300-second user-token/30-second skew limits; existing video tokens may last 600 seconds. Frontend session revocation alone is not immediate downstream revocation.
 - P2/P3 learning/migration: define versioned content/quiz/progress/media mappings and repeatable import and hash checks. Record archive consequences for existing paid learners/history/community and support/refunds before paid publication; retain the existing archive access rule unless explicitly amended.
-- P4 commerce: specify quote version/expiry, concurrent purchase prevention, uncertain capture recovery and completed/refund/dispute ordering. Assign distinct semantic regrant commands after verified dispute resolution. Financial state and entitlement/tax/receipt jobs stay atomic and independently idempotent. Resolve Course-specific Afterpay eligibility before activation. Tax, legal and retention inputs are business supplied.
+- P4 commerce: specify quote version/expiry, concurrent purchase prevention, uncertain capture recovery and completed/refund/dispute ordering. Assign distinct semantic regrant commands after verified dispute resolution. Financial state and entitlement/tax/receipt jobs stay atomic and independently idempotent. Tax, legal and retention inputs are business supplied.
 - P5 media: supplement five images/10 MB compressed limits with measured decoded dimensions/pixels, CPU/memory/time/concurrency, queue/storage admission, upload finalization/ownership, orphan retention and signed-URL lifetime/revocation behavior before uploads are enabled.
 - P1-09/P2-00/P4/P6 release/recovery: define bounded stop of new work even when redeployment is unavailable, including historical deployment URLs, while preserving safe financial recovery and admitted work. Environment rollout flags alone do not prove immediate writer suspension.
 - P6 restore: define authority, restore/replay order/horizons/watermarks and tombstone/stream-version recovery across all three DBs, including acknowledged downstream work lost by restore and frontend history behind actual provider payments. Independent database restores alone do not establish platform consistency.
@@ -512,6 +506,6 @@ Before a SCALE-01 run, define its request/media mix, concurrency overlap, durati
 
 ### Provider testing
 
-Complete real staging exercises for Google, Resend, Mux, and Square Sandbox. Verify tax quotes and reversals with the versioned staging table and verify production Afterpay eligibility separately. Mocked browser tests provide local evidence. Provider readiness requires staging runs.
+Complete real staging exercises for Google, Resend, Mux, and Square Sandbox. Verify tax quotes and reversals with the versioned staging table. Mocked browser tests provide local evidence. Provider readiness requires staging runs.
 
 Fix and rerun failed provider and recovery flows before enabling the affected production behavior.
