@@ -8,11 +8,11 @@ A fresh clone contains the [checkpoint](current-state.md), [production audit](pr
 
 ### Release and fallback
 
-Keep the serving and fallback deployments available. The deployment IDs and current writer are in the [checkpoint](current-state.md#production-and-rollback). Before switching, hold and drain producers, verify the intended deployment's TLS and writer admission, preserve managed Square intake and one replay owner, and reconcile accepted writes. Application rollback keeps Lightsail authoritative. Database restoration requires a separate incident decision.
+Use the [current pair](current-state.md#production-and-rollback) and the [single-writer transfer procedure](frontend-writer-transfer.md). Preserve managed Square intake, one replay owner, all nine schedules and accepted writes. Keep checkout open. Application rollback keeps Lightsail authoritative. Database restoration requires a separate incident decision.
 
-For a fresh build, use the reviewed pair below as the starting point. Each revision adds the Lightsail build path to its respective parent. Qualify both builds with independent locked installs, the reviewed production target and the correct runtime identities before promotion. Keep generic Neon bindings out of production.
+The table below records historical build inputs. The December 17 pair supersedes these candidates. Retain the previous deployments with writer admission disabled.
 
-| Role     | Existing deployment source | Build candidate                            |
+| Role     | Previous deployment source | Build candidate                            |
 | -------- | -------------------------- | ------------------------------------------ |
 | Forward  | `05849293`                 | `21e2bbdb00221358d79d721a7535fa8a4f83267d` |
 | Fallback | `e05a0136`                 | `76ae59f27b02c88d84d4f45cc123ffc3847eb5ad` |
