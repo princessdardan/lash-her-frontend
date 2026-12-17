@@ -8,6 +8,8 @@ import pg from "pg";
 import { VERCEL_PROJECT_BINDINGS } from "@/lib/env/application-environment.mjs";
 import { closePrivateDbPool } from "@/lib/private-db/client";
 import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
+import { readProductionPostgresPool } from "@/lib/private-db/production-postgres-pool";
+import { RELEASE_FEATURE_CONTROL_NAMES as controlNames } from "@/lib/api-integration/release-feature-controls";
 import { validateBackupValidationConfig } from "@/lib/backup-validation/config";
 import { authenticateP600Diagnostics, runP600Diagnostics } from "@/lib/private-db/p600-probe-diagnostics";
 
@@ -138,6 +140,57 @@ test("the actual probe keeps ordinary responses and reports only its last authen
   } finally {
     await closePrivateDbPool();
   }
+});
+
+test("isolated qualification requires a bounded fixture CA, closed producer and matching source", async t => {
+  const targetSha256 = createHash("sha256").update("isolated-p600-v1\n" + env.PRODUCTION_POSTGRES_CA_PEM).digest("hex");
+  const runtime: NodeJS.ProcessEnv = {
+    ...env, ...Object.fromEntries(controlNames.map(name => [name, "false"])),
+    INTEGRATION_COMMUNITY_MEDIA_ENABLED: "false", P600_POSTGRES_ISOLATED_QUALIFICATION: "true",
+    API_GATEWAY_PRODUCTION_ORIGIN: "https://api-p600.lashher.com",
+    FRONTEND_WRITER_ADMISSION_TARGET_JSON: JSON.stringify({ ...JSON.parse(env.FRONTEND_WRITER_ADMISSION_TARGET_JSON), targetSha256 }),
+    LASH_RELEASE_PROBE_EXPIRES_AT: String(Date.now() + 50_000),
+  };
+  assert.ok(readProductionPostgresPool(url, runtime));
+  for (const override of [
+    { API_GATEWAY_PRODUCTION_ORIGIN: env.API_GATEWAY_PRODUCTION_ORIGIN },
+    { P600_POSTGRES_ISOLATED_QUALIFICATION: undefined }, { P600_POSTGRES_ISOLATED_QUALIFICATION: "false" },
+    { PRODUCTION_POSTGRES_CA_PEM: env.PRODUCTION_POSTGRES_CA_PEM + "wrong" },
+    { FRONTEND_WRITER_ADMISSION_TARGET_JSON: env.FRONTEND_WRITER_ADMISSION_TARGET_JSON },
+    { FRONTEND_WRITER_ADMISSION_MODE: "off" }, { FRONTEND_WRITER_ADMISSION_DATABASE_URL: inherited },
+    { INTEGRATION_COMMUNITY_MEDIA_ENABLED: "true" }, { INTEGRATION_CHECKOUT_ENABLED: "true" },
+    { LASH_RELEASE_PROBE_EXPIRES_AT: "0" }, { LASH_RELEASE_PROBE_EXPIRES_AT: String(Date.now() + 4_000_000) },
+  ]) assert.throws(() => readProductionPostgresPool(url, { ...runtime, ...override }));
+
+  t.mock.property(process, "env", runtime);
+  let matched = false;
+  const statements: string[] = [];
+  t.mock.method(pg.Pool.prototype, "connect", async () => ({
+    async query(config: { text: string } | string, values?: unknown[]) {
+      const text = typeof config === "string" ? config : config.text;
+      statements.push(text);
+      if (text.includes("AS verified")) return { rows: [{ verified: true }] };
+      if (text.includes("isolated_admission_inventory")) {
+        assert.deepEqual(values, [env.FRONTEND_WRITER_PRODUCER_SHA256, env.VERCEL_GIT_COMMIT_SHA, targetSha256]);
+        return { rows: [{ matched }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  }));
+  const { GET } = await import("./route");
+  try {
+    const probe = () => GET(request({ "x-lash-release-diagnostics": "" }));
+    assert.equal((await probe()).status, 503);
+    assert.ok(!statements.some(s => s.includes("checkout_orders")));
+    matched = true;
+    const response = await probe();
+    assert.equal(response.status, 200);
+    assert.ok(!(await response.text()).includes(env.FRONTEND_WRITER_PRODUCER_SHA256));
+    assert.ok(statements.some(s => /NOT enabled AND NOT new_work AND NOT recovery/.test(s)));
+    assert.ok(statements.some(s => /^begin read only/i.test(s)));
+    assert.ok(!statements.some(s => /begin_operation|finish_operation/i.test(s)));
+  } finally { await closePrivateDbPool(); }
 });
 
 test("relay diagnostics distinguish workload acquisition, WebSocket upgrade and PostgreSQL negotiation", async t => {
