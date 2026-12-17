@@ -32,19 +32,46 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   assert.ok(rehearsal && !rehearsal.if && !ci.jobs["quality-and-unit"].if);
   const gate = ci.jobs.browser.steps.find(step => step.name === "Require expected CI dependency results");
   assert.equal(gate.env.EXPECTED_PLATFORM_RESULT, "${{ github.event_name == 'pull_request' && 'skipped' || 'success' }}");
-  const check = (expected, migration, platform, dependencies = "true") =>
+  for (const job of [ci.jobs.build, ci.jobs["browser-tests"]]) {
+    assert.equal(job.needs, "application-scope");
+    assert.equal(job.if, "${{ github.event_name != 'pull_request' || needs.application-scope.outputs.required != 'false' }}");
+  }
+  assert.ok(ci.jobs.browser.needs.includes("application-scope"));
+  assert.match(gate.env.DEPENDENCIES_PASSED, /needs\.application-scope\.result == 'success'/u);
+  assert.equal(ci.jobs.browser.env.EXPECTED_APP_RESULT, "${{ github.event_name == 'pull_request' && needs.application-scope.outputs.required == 'false' && 'skipped' || 'success' }}");
+  const check = (expected, migration, platform, dependencies = "true", app = "success", build = app, browsers = app) =>
     spawnSync("bash", ["-e", "-c", gate.run], { env: {
       ...process.env,
       DEPENDENCIES_PASSED: dependencies,
+      EXPECTED_APP_RESULT: app,
+      BUILD_RESULT: build,
+      BROWSER_RESULT: browsers,
       EXPECTED_PLATFORM_RESULT: expected,
       MIGRATION_RESULT: migration,
       PLATFORM_RESULT: platform,
     } }).status;
   assert.equal(check("skipped", "skipped", "skipped"), 0);
+  assert.equal(check("skipped", "skipped", "skipped", "true", "skipped"), 0);
+  assert.equal(check("skipped", "skipped", "skipped", "true", "skipped", "failure"), 1);
+  assert.equal(check("skipped", "skipped", "skipped", "true", "success", "success", "skipped"), 1);
+  assert.equal(check("success", "success", "success", "true", "success", "skipped"), 1);
   assert.equal(check("skipped", "skipped", "skipped", "false"), 1);
   assert.equal(check("success", "success", "success"), 0);
   assert.equal(check("success", "skipped", "success"), 1);
   assert.equal(check("success", "success", "failure"), 1);
+});
+
+test("both source scopes contribute to coverage and script security checks still run", () => {
+  const { jobs } = parse(workflow);
+  const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
+  const commands = name => jobs[name].steps.map(step => step.run).join("\n");
+  const db = commands("database");
+  assert.match(db, /c8 --config scripts\/critical-coverage.config.json bash -e/u);
+  assert.match(db, /env -u DATABASE_URL -u TEST_DATABASE_URL[^]*npm run test:unit:src\s+npm run test:unit:db[^]*node scripts\/verify-critical-source-coverage.mjs/u);
+  assert.match(commands("quality-and-unit"), /npm run test:unit:scripts/u);
+  assert.match(scripts["test:unit:scripts"], /npm run test:security-deps/u);
+  assert.match(commands("audit"), /npm run audit:ci/u);
+  assert.doesNotMatch(workflow, /npm run (?:test:unit(?:[ \n]|$)|test:coverage:critical|test:security-deps)/u);
 });
 
 test("image qualification follows the changed inputs and full release dispatch", () => {
@@ -63,17 +90,17 @@ test("image qualification follows the changed inputs and full release dispatch",
   // before npm ci, even on a runner that has never installed yaml.
   const standalone = join(cwd, "preflight.mjs");
   writeFileSync(standalone, readFileSync(script));
-  const check = (type, event, expected, install = expected[0]) => {
+  const check = (type, event, expected, install = expected[0], app = true) => {
     const eventPath = join(cwd, "event.json"), output = join(cwd, "output");
     writeFileSync(eventPath, JSON.stringify(event));
-    const results = [[standalone, "frontend", "--preflight"], [script, "frontend"], [script, "gateway"]].map(args => {
+    const results = [[standalone, "frontend", "--preflight"], [script, "frontend"], [script, "gateway"], [standalone, "application"]].map(args => {
       writeFileSync(output, "");
       execFileSync(process.execPath, args, {
         cwd, env: { ...process.env, GITHUB_EVENT_NAME: type, GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: output },
       });
       return readFileSync(output, "utf8").trim();
     });
-    assert.deepEqual(results, [install, ...expected].map(changed => `changed=${changed}`));
+    assert.deepEqual(results, [install, ...expected, app].map(changed => `changed=${changed}`));
   };
   const push = (before, after, expected, install) => check("push", { before, after }, expected, install);
 
@@ -116,7 +143,19 @@ test("image qualification follows the changed inputs and full release dispatch",
 
     git("checkout", "--detach", ui);
     const prHead = commit("docs/guide.md", "A PR based on an earlier commit\n");
-    check("pull_request", { pull_request: { base: { sha: scanConfig }, head: { sha: prHead } } }, [false, false]);
+    const pr = (base, head, app, images = [false, false]) =>
+      check("pull_request", { pull_request: { base: { sha: base }, head: { sha: head } } }, images, images[0], app);
+    pr(scanConfig, prHead, false);
+    pr(ui, guide, false);
+    pr(initial, guide, true);
+    pr(guide, ledger, true, [true, false]);
+    pr(ui, ui, true);
+    pr("a".repeat(40), prHead, true, [true, true]);
+    const browser = commit("tests/checkout.spec.ts", "browser test\n");
+    pr(ui, browser, true);
+    git("rm", "src/app/page.tsx");
+    const deletion = commit("docs/guide.md", "Updated\n");
+    pr(browser, deletion, true);
     push("0".repeat(40), prHead, [true, true]);
     check("workflow_dispatch", {}, [true, true]);
   } finally {

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
 
 const workflowPath = ".github/workflows/ci.yml";
-const jobNames = { frontend: "frontend-operator-migrations", gateway: "gateway-and-platform" };
+const jobNames = { frontend: "frontend-operator-migrations", gateway: "gateway-and-platform", application: "build and browser tests" };
 const guard = "${{ steps.image-inputs.outputs.changed == 'true' }}";
 const retainGuard = "${{ !cancelled() && steps.image-inputs.outputs.changed == 'true' }}";
 const installGuard = "${{ steps.image-preflight.outputs.changed != 'false' }}";
@@ -77,9 +77,15 @@ function imageConfiguration(target, revision) {
 }
 
 function qualificationReason(target, eventName, event, preflight) {
+  if (target === "application" && eventName !== "pull_request") return "Full application checks outside pull requests";
   if (eventName === "workflow_dispatch") return "Explicit release qualification";
   const diff = changedPaths(eventName, event);
   if (!diff) return "Change range unavailable";
+  if (target === "application") {
+    const independent = path => frontendNonInputs.has(path) ||
+      /^(?:README|AGENTS|API-INTEGRATION-EXECUTION|docs\/.+)\.md$/u.test(path);
+    return diff.paths.length && diff.paths.every(independent) ? null : "Application inputs cannot be excluded";
+  }
   if (diff.paths.some(path => imageInput(target, path))) return "Image or qualification fixture inputs changed";
   if (diff.paths.includes(workflowPath)) {
     if (preflight) return "Workflow comparison requires installed dependencies";
@@ -95,9 +101,9 @@ function qualificationReason(target, eventName, event, preflight) {
 }
 
 const target = process.argv[2];
-if (!Object.hasOwn(jobNames, target)) throw new Error("Expected frontend or gateway image target");
+if (!Object.hasOwn(jobNames, target)) throw new Error("Expected frontend, gateway or application target");
 const eventName = process.env.GITHUB_EVENT_NAME;
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
 const reason = qualificationReason(target, eventName, event, process.argv[3] === "--preflight");
 appendFileSync(process.env.GITHUB_OUTPUT, `changed=${Boolean(reason)}\n`);
-console.log(reason ? `${jobNames[target]}: ${reason}.` : `${jobNames[target]}: image qualification skipped because its inputs did not change.`);
+console.log(reason ? `${jobNames[target]}: ${reason}.` : `${jobNames[target]}: skipped because its inputs did not change.`);

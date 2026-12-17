@@ -8,6 +8,8 @@ Feature development uses the existing local and staging test paths. Use the norm
 
 ### CI image checks
 
+See [CI triggers and required checks](ci-scope.md) for the frontend and both APIs. A successful PR run cannot replace the checks for a release revision.
+
 Pull requests and branch pushes run the isolated PostgreSQL 18 writer transfer rehearsal. On pushes to `main` or `staging`, CI compares the previous and new branch tips. The [image selector](../../scripts/ci-image-inputs.mjs) skips the migration dependency install for clearly unrelated changes. Workflow edits require the install so CI can compare build and scan configuration. The transfer library and its test alone trigger neither image build. A mixed change still runs all checks for every affected image.
 
 Migration inputs trigger the frontend image and PostgreSQL fixtures. Shared runtime changes trigger both images. An unavailable comparison or an explicit manual **CI** run selects both images. For fresh release evidence, dispatch **CI** on the exact `main` revision and check its results before publishing a candidate. The required job names stay the same even when individual image steps are skipped.
