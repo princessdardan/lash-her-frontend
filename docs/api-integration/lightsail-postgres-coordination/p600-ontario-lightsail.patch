@@ -1,0 +1,382 @@
+diff --git a/src/lib/private-db/client.ts b/src/lib/private-db/client.ts
+index 5cfe5760..c44bb02f 100644
+--- a/src/lib/private-db/client.ts
++++ b/src/lib/private-db/client.ts
+@@ -7,6 +7,7 @@ import { getCheckoutDatabaseUrl } from "@/lib/env/private-checkout";
+ 
+ import { createPrivateDbPoolConfig } from "./pool-config";
+ import { readP407PostgresRelay } from "./p407-postgres-relay";
++import { readProductionPostgresPool } from "./production-postgres-pool";
+ import * as schema from "./schema";
+ 
+ let pool: Pool | null = null;
+@@ -23,8 +24,9 @@ function getPool(): Pool {
+ 
+   const databaseUrl = getCheckoutDatabaseUrl();
+   const config = createPrivateDbPoolConfig(databaseUrl);
+-  const relay = readP407PostgresRelay(databaseUrl);
+-  pool = new Pool(relay ? {
++  const production = readProductionPostgresPool(databaseUrl);
++  const relay = production ?? readP407PostgresRelay(databaseUrl);
++  pool = new Pool(production ?? (relay ? {
+     ...config,
+     ...relay,
+     enableChannelBinding: true,
+@@ -32,10 +34,10 @@ function getPool(): Pool {
+     maxLifetimeSeconds: 120,
+     idleTimeoutMillis: 20_000,
+     statement_timeout: 10_000,
+-  } : config);
++  } : config));
+   if (relay) pool.on("error", () => {
+     // An expired relay closes idle clients. pg removes them before emitting.
+-    console.error("P4-07 PostgreSQL relay idle connection closed");
++    console.error("PostgreSQL relay idle connection closed");
+   });
+ 
+   return pool;
+diff --git a/src/lib/writer-admission/config.ts b/src/lib/writer-admission/config.ts
+index 77f9837e..3de22f06 100644
+--- a/src/lib/writer-admission/config.ts
++++ b/src/lib/writer-admission/config.ts
+@@ -1,6 +1,7 @@
+ import "server-only";
+ import { resolveApplicationEnvironment } from "@/lib/env/application-environment.mjs";
+ import { readP407PostgresRelay } from "@/lib/private-db/p407-postgres-relay";
++import { readProductionPostgresPool } from "@/lib/private-db/production-postgres-pool";
+ import stagingRelease from "../../../ops/staging/first-release.json" with { type: "json" };
+ 
+ export class WriterAdmissionError extends Error {
+@@ -53,7 +54,8 @@ export function resolveWriterAdmissionConfiguration(
+       !name(target.database) || !name(target.user) || ![16, 18].includes(target.serverMajor) ||
+       !digest(target.targetSha256, 64) || !digest(env.FRONTEND_WRITER_PRODUCER_SHA256, 64) || !digest(env.VERCEL_GIT_COMMIT_SHA, 40)) throw new Error();
+     const url = new URL(env.FRONTEND_WRITER_ADMISSION_DATABASE_URL ?? "");
+-    requireTargetUrl(url, target);
++    const production = readProductionPostgresPool(url.href, env);
++    requireTargetUrl(url, target, !!production);
+     // Business writes use DATABASE_URL through getPrivateDb(), not this ledger
+     // connection. Both must belong to the exact admitted database and login.
+     const stagingDb = stagingRelease.frontendDatabase;
+@@ -64,9 +66,10 @@ export function resolveWriterAdmissionConfiguration(
+     if (usesReviewedStagingTarget && businessUrl.hostname === stagingDb.pooledHost) {
+       requireTargetUrl(businessUrl, { ...target, host: stagingDb.pooledHost }, true);
+     } else {
+-      requireTargetUrl(businessUrl, target);
++      requireTargetUrl(businessUrl, target, !!production);
++      if (production && !readProductionPostgresPool(businessUrl.href, env)) throw new Error();
+     }
+-    const relay = readP407PostgresRelay(url.href, env);
++    const relay = production ?? readP407PostgresRelay(url.href, env);
+     return {
+       target: { environment, host: target.host, port: target.port, database: target.database, user: target.user,
+         serverMajor: target.serverMajor, targetSha256: target.targetSha256 },
+diff --git a/src/app/api/internal/release-probe/route.ts b/src/app/api/internal/release-probe/route.ts
+index a241dd2c..94dc0312 100644
+--- a/src/app/api/internal/release-probe/route.ts
++++ b/src/app/api/internal/release-probe/route.ts
+@@ -9,6 +9,9 @@ import { runFrontendSquareBindingProbe } from "@/lib/writer-admission/square-bin
+ import { runFrontendResendBindingProbe } from "@/lib/writer-admission/resend-binding-probe";
+ import { runFrontendGoogleBindingProbe } from "@/lib/writer-admission/google-binding-probe";
+ 
++import { getPrivateDb } from "@/lib/private-db/client";
++import { sql } from "drizzle-orm";
++
+ export const runtime = "nodejs";
+ export const dynamic = "force-dynamic";
+ export const maxDuration = 15;
+@@ -24,6 +27,22 @@ const releaseProbe = createReleaseProbeHandler({
+   resend: runFrontendResendBindingProbe,
+   square: runFrontendSquareBindingProbe,
+   google: runFrontendGoogleBindingProbe,
++  ...(process.env.PRODUCTION_POSTGRES_RELAY_PROOF ? {
++    async verifyProductionDatabase() {
++      await getPrivateDb().transaction(async (tx) => {
++        const { rows: [connection] } = await tx.execute(sql`
++          SELECT current_database() = 'lash_her_frontend_production'
++            AND current_user = 'lash_her_frontend_production_runtime'
++            AND current_setting('server_version_num')::int / 10000 = 18
++            AND current_setting('transaction_read_only') = 'on'
++            AND inet_client_addr() = '172.29.60.10'::inet
++            AND (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()) AS verified
++        `);
++        if (connection?.verified !== true) throw new Error("Production PostgreSQL binding refused");
++        await tx.execute(sql`SELECT id FROM public.checkout_orders LIMIT 1`);
++      }, { accessMode: "read only" });
++    },
++  } : {}),
+ });
+ 
+ export function GET(request: Request) {
+diff --git a/src/app/api/internal/release-probe/handler.ts b/src/app/api/internal/release-probe/handler.ts
+index fc91eeaf..a2ecb7e7 100644
+--- a/src/app/api/internal/release-probe/handler.ts
++++ b/src/app/api/internal/release-probe/handler.ts
+@@ -127,6 +127,7 @@ export function createReleaseProbeHandler(deps: {
+   square?(source: { environment: string; sourceCommit: string }): Promise<FrontendSquareBindingProbe>;
+   resend?(source: { environment: string; sourceCommit: string }): Promise<FrontendResendBindingProbe>;
+   p407PostgresRelay?(): Promise<void>;
++  verifyProductionDatabase?(): Promise<void>;
+   google?(source: { environment: string; sourceCommit: string }, challenge: string): Promise<FrontendGoogleBindingProbe>;
+ }) {
+   return async (request: Request): Promise<Response> => {
+@@ -137,6 +138,12 @@ export function createReleaseProbeHandler(deps: {
+       const challenge = request.headers.get("x-lash-release-challenge") ?? "";
+       if (!/^[a-f0-9]{64}$/u.test(challenge)) return reply(400, { error: "Invalid challenge" });
+       const mode = request.headers.get("x-lash-release-mode");
++      if (mode === "p600-production-postgres") {
++        if (config.environment !== "production" || !deps.verifyProductionDatabase) return reply(404, { error: "Not found" });
++        await deps.verifyProductionDatabase();
++        return reply(200, { version: 1, status: "FRONTEND_PRODUCTION_POSTGRES_PROBE_PASS", challenge,
++          environment: config.environment, projectId: config.projectId, sourceCommit: config.sourceCommit });
++      }
+       if (mode === "p407-postgres-relay") {
+         if (config.environment !== "staging" || !deps.p407PostgresRelay ||
+           Object.values(config.featureControls).some(Boolean)) return reply(404, { error: "Not found" });
+diff --git a/ops/platform/frontend-migration.mjs b/ops/platform/frontend-migration.mjs
+index dd7a2833..aa0d3e05 100644
+--- a/ops/platform/frontend-migration.mjs
++++ b/ops/platform/frontend-migration.mjs
+@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
+ import { Client } from "pg";
+ import { readMigrationFiles } from "drizzle-orm/migrator";
+ import { buildExpectedPrivateDbMigrationLineage, assertAppliedMigrationLineage } from "../../src/lib/private-db/migration-lineage.ts";
+-import { readMigrationCatalog } from "./frontend-schema.mjs";
++import { readMigrationCatalog, sameMigrationCatalog } from "./frontend-schema.mjs";
+ import { assertSourceCheckout } from "./source-checkout.mjs";
+ import { phase2ContractManifestBinding } from "./release.mjs";
+ import { decodeQualificationTargetJson, parseQualificationTargetProfileRef, QualificationTargetProfileError, requireQualificationTargetProfile, resolveQualificationTargetProfile, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
+@@ -317,7 +317,7 @@ async function runFrontendMigrationCore(prepared, dependencies, expectedProfile,
+       demand(!readOnlyExpected || same.default_read_only === "on", "FRONTEND_READ_ONLY_SESSION_CHANGED");
+       const after = await journal(client);
+       demand(assertAppliedMigrationLineage(artifact.expected, after) === artifact.migrations.at(-1).folderMillis, "FRONTEND_POST_LINEAGE_REFUSED");
+-      demand(isDeepStrictEqual(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_SCHEMA_DRIFT");
++      demand(sameMigrationCatalog(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_SCHEMA_DRIFT");
+       await verifyRuntime(client, target, true);
+       demand(frontendMigrationArtifact().sqlArtifactSha256 === artifact.sqlArtifactSha256, "FRONTEND_SOURCE_CHANGED");
+       databaseResult = { ...receiptBase, status: "DATABASE_VERIFIED", before, after, applied: pending.map(({ tag, hash }) => ({ tag, hash })),
+@@ -349,7 +349,7 @@ async function runFrontendMigrationCore(prepared, dependencies, expectedProfile,
+       await client.query("begin read only");
+       try {
+         demand(isDeepStrictEqual(await journal(client), databaseResult.after), "FRONTEND_CONTINUATION_LINEAGE_CHANGED");
+-        demand(isDeepStrictEqual(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_CONTINUATION_SCHEMA_CHANGED");
++        demand(sameMigrationCatalog(await readMigrationCatalog(client), baseline.catalog), "FRONTEND_CONTINUATION_SCHEMA_CHANGED");
+         await verifyRuntime(client, target, true);
+         demand(frontendMigrationArtifact().sqlArtifactSha256 === artifact.sqlArtifactSha256, "FRONTEND_SOURCE_CHANGED");
+       } finally { await client.query("rollback"); }
+diff --git a/ops/platform/frontend-schema.mjs b/ops/platform/frontend-schema.mjs
+index 773028aa..932adfc7 100644
+--- a/ops/platform/frontend-schema.mjs
++++ b/ops/platform/frontend-schema.mjs
+@@ -1,3 +1,5 @@
++import { isDeepStrictEqual } from "node:util";
++
+ // Compare structural definitions and validity, never relation OIDs or row values.
+ // Baselines are reviewed private release inputs bound to the exact SQL artifact.
+ const catalogQueries = {
+@@ -38,3 +40,16 @@ export async function readMigrationCatalog(connection) {
+     result[kind] = (await connection.query(sql)).rows;
+   return result;
+ }
++
++// pg_restore preserves relative column and enum order. Deleted-column gaps and
++// the numeric enum sort positions can differ after recreating the definitions.
++export function sameMigrationCatalog(actual, expected) {
++  function restoreInvariant(catalog) {
++    return {
++      ...catalog,
++      columns: catalog.columns.map(({ attnum: _position, ...column }) => column),
++      enums: catalog.enums.map(({ enumsortorder: _position, ...label }) => label),
++    };
++  }
++  return isDeepStrictEqual(restoreInvariant(actual), restoreInvariant(expected));
++}
+diff --git a/src/lib/private-db/production-postgres-pool.ts b/src/lib/private-db/production-postgres-pool.ts
+new file mode 100644
+index 00000000..d0f6a699
+--- /dev/null
++++ b/src/lib/private-db/production-postgres-pool.ts
+@@ -0,0 +1,41 @@
++import "server-only";
++
++import { resolveApplicationEnvironment } from "@/lib/env/application-environment.mjs";
++import { createPostgresRelayStream } from "./production-postgres-relay-stream";
++
++const host = "postgres.production.lashher.internal";
++const database = "lash_her_frontend_production";
++const user = "lash_her_frontend_production_runtime";
++const endpoint = "wss://api.lashher.com/internal/p6-00/postgres";
++
++export function readProductionPostgresPool(connectionString: string, env: Record<string, string | undefined> = process.env) {
++  const url = URL.canParse(connectionString) ? new URL(connectionString) : null;
++  const proof = env.PRODUCTION_POSTGRES_RELAY_PROOF;
++  const ca = env.PRODUCTION_POSTGRES_CA_PEM;
++  if (proof === undefined && ca === undefined &&
++    url?.hostname !== host && !url?.searchParams.getAll("host").includes(host) &&
++    url?.pathname !== `/${database}` && url?.username !== user) return null;
++
++  if (!url || !["postgres:", "postgresql:"].includes(url.protocol) ||
++    env.VERCEL !== "1" || env.VERCEL_ENV !== "production" || resolveApplicationEnvironment(env) !== "production" ||
++    url.hostname !== host || (url.port && url.port !== "5432") || decodeURIComponent(url.pathname) !== `/${database}` ||
++    decodeURIComponent(url.username) !== user || !url.password || url.hash ||
++    [...url.searchParams].length !== 2 || url.searchParams.get("sslmode") !== "verify-full" ||
++    url.searchParams.get("channel_binding") !== "require" ||
++    !proof || !/^[a-f0-9]{64}$/u.test(proof) || /^0+$/u.test(proof) ||
++    !ca?.startsWith("-----BEGIN CERTIFICATE-----\n")) {
++    throw new Error("Production PostgreSQL relay binding refused");
++  }
++  return {
++    host, port: 5432, database, user, password: decodeURIComponent(url.password),
++    ssl: { ca, rejectUnauthorized: true as const, servername: host },
++    enableChannelBinding: true as const,
++    stream: () => createPostgresRelayStream({ endpoint, proof, host, port: 5432 }),
++    max: 2,
++    maxLifetimeSeconds: 120,
++    idleTimeoutMillis: 10_000,
++    connectionTimeoutMillis: 5_000,
++    statement_timeout: 20_000,
++    allowExitOnIdle: true,
++  };
++}
+diff --git a/src/lib/private-db/production-postgres-relay-stream.ts b/src/lib/private-db/production-postgres-relay-stream.ts
+new file mode 100644
+index 00000000..f0b00a35
+--- /dev/null
++++ b/src/lib/private-db/production-postgres-relay-stream.ts
+@@ -0,0 +1,137 @@
++import "server-only";
++
++import { Duplex } from "node:stream";
++import { getVercelOidcToken } from "@vercel/oidc";
++import WebSocket, { createWebSocketStream } from "ws";
++
++const MAX_RELAY_FRAME_BYTES = 256 * 1024;
++export type PostgresRelaySocketConfig = {
++  endpoint: string;
++  proof: string;
++  host: string;
++  port: number;
++};
++
++function relayFailure(
++  cause?: NodeJS.ErrnoException,
++) {
++  const error = new Error(
++    "Production PostgreSQL relay unavailable",
++  ) as NodeJS.ErrnoException;
++  // pg distinguishes a reset during deliberate shutdown from a live failure.
++  if (cause?.code === "ECONNRESET" || cause?.code === "EPIPE")
++    error.code = cause.code;
++  return error;
++}
++
++// pg calls the stream factory for each physical connection and negotiates its
++// PostgreSQL TLS session over this duplex. The WebSocket carries only wire bytes.
++export function createPostgresRelayStream(
++  config: PostgresRelaySocketConfig,
++  getWorkloadToken: () => Promise<string> = getVercelOidcToken,
++) {
++  let webSocket: WebSocket | undefined;
++  let wire: Duplex | undefined;
++  let started = false;
++  const socket = new Duplex({
++    allowHalfOpen: false,
++    read() {
++      wire?.resume();
++    },
++    write(chunk: Buffer, _encoding, callback) {
++      const connection = wire;
++      if (!connection) return callback(relayFailure());
++      const send = (offset: number) => {
++        const end = offset + MAX_RELAY_FRAME_BYTES;
++        connection.write(chunk.subarray(offset, end), (error) => {
++          if (error) callback(relayFailure(error));
++          else if (end >= chunk.length) callback();
++          else send(end);
++        });
++      };
++      send(0);
++    },
++    final(callback) {
++      if (wire) wire.end(callback);
++      else callback();
++    },
++    destroy(error, callback) {
++      wire?.destroy();
++      webSocket?.terminate();
++      callback(error);
++    },
++  });
++
++  function openWebSocket(token: string) {
++    if (socket.destroyed) return;
++    const attempt = new WebSocket(config.endpoint, {
++      followRedirects: false,
++      handshakeTimeout: 5_000,
++      maxPayload: MAX_RELAY_FRAME_BYTES,
++      perMessageDeflate: false,
++      rejectUnauthorized: true,
++      headers: {
++        "x-lash-workload-token": token,
++        "x-lash-production-db-proof": config.proof,
++      },
++    });
++    webSocket = attempt;
++    attempt.on("message", (_data, binary) => {
++      if (!binary) socket.destroy(relayFailure());
++    });
++    attempt.once("open", () => {
++      const connected = createWebSocketStream(attempt);
++      wire = connected;
++      connected.on("data", (data: Buffer) => {
++        if (!socket.destroyed && !socket.push(data)) connected.pause();
++      });
++      connected.on("end", () => socket.push(null));
++      connected.on("error", (error) =>
++        socket.destroy(relayFailure(error)),
++      );
++      connected.on("close", () => socket.destroy());
++      socket.emit("connect");
++    });
++    attempt.once("error", (error: NodeJS.ErrnoException) => {
++      if (webSocket === attempt && !wire)
++        socket.destroy(relayFailure(error));
++    });
++    attempt.once("unexpected-response", (_request, response) => {
++      response.resume();
++      socket.destroy(relayFailure());
++    });
++  }
++
++  async function connect() {
++    const token = await getWorkloadToken();
++    if (socket.destroyed) return;
++    if (!token || token.length > 16_384 || !/^[A-Za-z0-9._-]+$/u.test(token))
++      throw relayFailure();
++    openWebSocket(token);
++  }
++
++  return Object.assign(socket, {
++    connect(port: number, host: string) {
++      if (started || port !== config.port || host !== config.host) {
++        queueMicrotask(() => socket.destroy(relayFailure()));
++      } else {
++        started = true;
++        void connect().catch(() => socket.destroy(relayFailure()));
++      }
++      return socket;
++    },
++    // WebSockets manage their own TCP connection and the relay bounds its lifetime.
++    setNoDelay() {
++      return socket;
++    },
++    setKeepAlive() {
++      return socket;
++    },
++    ref() {
++      return socket;
++    },
++    unref() {
++      return socket;
++    },
++  });
++}

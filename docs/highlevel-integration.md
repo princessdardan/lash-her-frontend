@@ -2,7 +2,7 @@
 
 ## Implementation and release status
 
-CRM capture and delivery are enabled in production; marketing remains paused. The production HighLevel
+The October 29 repair enabled CRM delivery and left marketing paused. Verify current flags and ownership before any new operation. The production HighLevel
 location now has the LH Website folder, all 20 contact custom fields, all 10
 source tags, four source-filtered smart lists, and six unpublished native workflow
 drafts. No draft is approved for activation. See the dated
@@ -93,7 +93,7 @@ mapped contact. This catches both conflicting-email and missing-email phone owne
 as `identity_conflict` before a provider write, rather than surfacing a generic
 HTTP 400. Original private submissions remain available for reconciliation.
 
-Recover only course signups with the intended database environment securely loaded:
+Use the approved writer-admission context for any remote changes, including configuration checks that can rotate credentials. Start with a read-only inventory before applying scoped course recovery.
 
 ```sh
 npm run crm:backfill -- --dry-run --course-signups-only

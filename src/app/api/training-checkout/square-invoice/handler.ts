@@ -1,3 +1,4 @@
+import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 import {
   isTrainingInvoiceAfterpayAmountEligible,
   TRAINING_INVOICE_AFTERPAY_LIMIT_MESSAGE,
@@ -246,6 +247,13 @@ export function createTrainingSquareInvoicePostHandler({
         draftInvoice.version,
         `${correlationId}-publish`,
       );
+      if (publishedInvoice.id !== draftInvoice.id) {
+        markWriterOperationUncertain();
+        return NextResponse.json<TrainingSquareInvoiceErrorBody>(
+          { error: "Unable to publish Square invoice" },
+          { status: 502 },
+        );
+      }
       const publicOrderId = pendingOrder.orderId ?? pendingOrder._id;
 
       await recordSquareInvoicePublication(
@@ -260,6 +268,7 @@ export function createTrainingSquareInvoicePostHandler({
         orderId: publicOrderId,
       });
     } catch (error) {
+      markWriterOperationUncertain();
       if (isSquareInvoiceBnplUnavailableError(error)) {
         return NextResponse.json<TrainingSquareInvoiceErrorBody>(
           {

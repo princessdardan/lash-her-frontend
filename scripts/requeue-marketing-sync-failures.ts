@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { runManualWriterAdmission } from "../src/lib/writer-admission/manual";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
@@ -24,6 +25,10 @@ const REQUEUE_FROM = ["dead_letter", "retryable_failed"] as const;
 
 async function main(): Promise<void> {
   const execute = process.argv.includes("--execute");
+  return runManualWriterAdmission(execute, "new-work", () => processRequeue(execute));
+}
+
+async function processRequeue(execute: boolean): Promise<void> {
   const db = getPrivateDb();
 
   const [row] = await db

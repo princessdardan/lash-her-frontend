@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { runManualWriterAdmission } from "../src/lib/writer-admission/manual";
 
 import { and, eq, isNull, notExists, sql } from "drizzle-orm";
 
@@ -33,6 +34,10 @@ const BATCH_SIZE = 500;
 
 async function main(): Promise<void> {
   const execute = process.argv.includes("--execute");
+  return runManualWriterAdmission(execute, "new-work", () => processBackfill(execute));
+}
+
+async function processBackfill(execute: boolean): Promise<void> {
   const db = getPrivateDb();
 
   const contacts = await db

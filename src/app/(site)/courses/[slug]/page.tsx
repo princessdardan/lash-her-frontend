@@ -1,83 +1,54 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
+
+import { LegacyCoursePage, generateLegacyCourseMetadata } from "@/components/courses/legacy-course-page";
+import { ApiCourseDetail, readCourseCatalogDetail } from "@/components/learning/course-detail";
 import { loaders } from "@/data/loaders";
-import { readCourseAccess } from "@/lib/courses/access";
-import { CoursePlayer } from "@/components/courses/course-player";
-import { CourseSignup } from "@/components/courses/course-signup";
-import { SanityImage } from "@/components/ui/sanity-image";
+import { IntegrationServiceError } from "@/lib/api-integration/service-errors";
+import { validCourseSlug } from "@/lib/learning/presentation";
+import { learningRoutesEnabled, legacyCourseFallbackEnabled } from "@/lib/learning/rollout";
 
-type Props = {
-  params: Promise<{ slug: string }>;
-  searchParams: Promise<{ cookies?: string }>;
-};
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ cookies?: string }> };
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const course = await loaders.getShortCourseSummary((await params).slug);
-  if (!course) return { title: "Course unavailable", robots: { index: false } };
+const resolveCourse = cache(async (slug: string) => {
+  if (!learningRoutesEnabled()) return { kind: "legacy" as const };
+  if (!validCourseSlug(slug)) return { kind: "missing" as const };
+  try {
+    const { course } = await readCourseCatalogDetail(slug);
+    return { kind: "course" as const, course };
+  } catch (error) {
+    // A reviewed unmigrated slug can use its published legacy page during the transition.
+    if (legacyCourseFallbackEnabled(slug) && error instanceof IntegrationServiceError &&
+      (error.code === "not_found" || error.code === "service_unavailable") &&
+      await loaders.getShortCourseSummary(slug).catch(() => null)) {
+      return { kind: "legacy" as const };
+    }
+    return { kind: "unavailable" as const };
+  }
+});
+
+export async function generateMetadata(props: Props): Promise<Metadata> {
+  const selected = await resolveCourse((await props.params).slug);
+  const metadataBase = new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://lashher.com");
+  if (selected.kind === "legacy") {
+    return { ...await generateLegacyCourseMetadata(props), metadataBase };
+  }
+  if (selected.kind !== "course") return { title: "Course unavailable", robots: { index: false } };
+  const { course } = selected;
   return {
+    metadataBase,
     title: course.seo?.title || course.title,
-    description: course.seo?.description || course.introduction,
+    description: course.seo?.description || course.introduction || course.description || undefined,
     alternates: { canonical: `/courses/${course.slug}` },
     robots: { index: !course.seo?.noIndex },
   };
 }
 
-export default async function CoursePage({ params, searchParams }: Props) {
-  const course = await loaders.getShortCourseSummary((await params).slug);
-  if (!course?.modules?.length) notFound();
-  // cookies() makes this response dynamic. Only the public summary crosses
-  // the unauthenticated RSC boundary; full content is fetched after access.
-  const grant = await readCourseAccess(course._id);
-  const content = grant
-    ? await loaders.getShortCourseContent(course._id)
-    : null;
-  if (grant && !content?.modules?.length) notFound();
-  return (
-    <div className="mx-auto max-w-7xl px-6 py-12 text-lh-shadow sm:px-8 md:py-16">
-      <header className="border-b border-lh-primary/20 pb-10">
-        <p className="eyebrow-label mb-4 text-lh-primary">Free short course</p>
-        <h1 className="max-w-4xl font-heading text-4xl leading-tight sm:text-5xl lg:text-6xl">
-          {course.title}
-        </h1>
-        <p className="mt-5 max-w-2xl whitespace-pre-line text-base leading-relaxed">
-          {course.introduction}
-        </p>
-      </header>
-      {grant && content ? (
-        <CoursePlayer course={content} grant={grant} />
-      ) : (
-        <div className="grid gap-10 py-10 lg:grid-cols-2 lg:gap-16">
-          <section aria-labelledby="course-outline-title">
-            {course.coverImage && (
-              <SanityImage
-                image={course.coverImage}
-                alt={course.coverImage.alt || course.title}
-                width={800}
-                height={450}
-                className="mb-8 aspect-video w-full object-cover"
-                sizes="(min-width: 1024px) 50vw, 100vw"
-              />
-            )}
-            <h2 id="course-outline-title" className="font-heading text-3xl">
-              What you’ll learn
-            </h2>
-            <ol className="mt-5 divide-y divide-lh-primary/15">
-              {course.modules.map((module, index) => (
-                <li key={module._key} className="flex gap-4 py-4">
-                  <span className="text-sm text-lh-primary">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <span>{module.title}</span>
-                </li>
-              ))}
-            </ol>
-          </section>
-          <CourseSignup
-            courseId={course._id}
-            cookiesBlocked={(await searchParams).cookies === "blocked"}
-          />
-        </div>
-      )}
-    </div>
-  );
+export default async function CoursePage(props: Props) {
+  const { slug } = await props.params;
+  const selected = await resolveCourse(slug);
+  if (selected.kind === "legacy") return LegacyCoursePage(props);
+  if (selected.kind === "missing") notFound();
+  return <ApiCourseDetail slug={slug} />;
 }

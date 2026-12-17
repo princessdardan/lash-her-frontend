@@ -561,6 +561,62 @@
       "when": 1792530952883,
       "tag": "0079_highlevel_marketing_ownership",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1793907202941,
+      "tag": "0080_customer_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1793908371084,
+      "tag": "0081_customer_auth_throttle_expiry",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1793910009844,
+      "tag": "0082_customer_account_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1795026926654,
+      "tag": "0083_course_purchases",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1795059947675,
+      "tag": "0084_course_purchase_disputes",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1795475653448,
+      "tag": "0085_p408_course_launch_terms",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1795483273854,
+      "tag": "0086_p408_square_course_order",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1796698204288,
+      "tag": "0087_course_afterpay_tender",
+      "breakpoints": true
     }
   ]
 }

@@ -2,6 +2,10 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import { getPrivateDb } from "@/lib/private-db/client";
 import {
+  runWriterAdmission,
+  type WriterAdmissionRunner,
+} from "@/lib/writer-admission/runtime";
+import {
   normalizeEmail,
   normalizePhone,
   validIdentity,
@@ -12,6 +16,16 @@ import { enqueueCrmEvent } from "./store";
 /** Inventory is read-only by default; output contains aggregate counts only. */
 export async function backfillHighLevel(
   apply = false,
+  run: WriterAdmissionRunner = runWriterAdmission,
+  source?: "course_signup",
+) {
+  return apply
+    ? run("new-work", () => processHighLevelBackfill(true, source))
+    : processHighLevelBackfill(false, source);
+}
+
+async function processHighLevelBackfill(
+  apply: boolean,
   source?: "course_signup",
 ) {
   const db = getPrivateDb();

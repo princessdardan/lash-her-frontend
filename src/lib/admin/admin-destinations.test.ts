@@ -194,3 +194,31 @@ test("curated settings and subsection results use existing deep links", () => {
     "/admin/staff?tab=square",
   );
 });
+
+test("course and lifecycle navigation require their feature flags and permitted roles", () => {
+  for (const role of ["owner", "admin", "employee"] as const) {
+    const actor = createActor(role);
+    assert.equal(getVisibleAdminDestinations(actor).some(d => d.href === "/admin/courses" || d.href === "/admin/customer-accounts"), false);
+    const enabled = getVisibleAdminDestinations(actor, { courseAuthoring: true, customerLifecycle: true });
+    assert.equal(enabled.some(d => d.href === "/admin/customer-accounts"), role === "owner");
+    assert.equal(enabled.some(d => d.href === "/admin/courses"), role === "owner");
+    assert.equal(getVisibleAdminDestinations(actor, { courseAuthoring: true }).some(d => d.href === "/admin/customer-accounts"), false);
+    assert.equal(getVisibleAdminDestinations(actor, { customerLifecycle: true }).some(d => d.href === "/admin/courses"), false);
+  }
+});
+
+test("Community moderation navigation requires a real owner and the Community read flag", () => {
+  const href = "/admin/community";
+  const enabled = { communityModeration: true };
+  const owner = createActor("owner");
+  assert.equal(getVisibleAdminDestinations(owner).some(item => item.href === href), false);
+  assert.equal(getVisibleAdminDestinations(owner, enabled).some(item => item.href === href), true);
+  for (const role of ["admin", "employee"] as const) {
+    assert.equal(getVisibleAdminDestinations(createActor(role), enabled).some(item => item.href === href), false);
+  }
+  const developer: AdminActor = {
+    ...owner,
+    developerMode: { accountRole: "employee", permissionRole: "owner" },
+  };
+  assert.equal(getVisibleAdminDestinations(developer, enabled).some(item => item.href === href), false);
+});

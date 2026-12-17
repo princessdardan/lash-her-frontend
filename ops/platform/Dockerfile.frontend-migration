@@ -1,0 +1,48 @@
+FROM node:24.18.0-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d AS build
+WORKDIR /app
+COPY ops/platform/frontend-migration-deps/package.json ops/platform/frontend-migration-deps/package-lock.json ./
+RUN npm ci --omit=dev --omit=optional --ignore-scripts && npm cache clean --force
+COPY ops/platform/frontend-migration.mjs ops/platform/frontend-schema.mjs ops/platform/frontend-image.mjs ops/platform/frontend-image-source.mjs ops/platform/source-checkout.mjs ops/platform/release-inputs.mjs ops/platform/source-policy.mjs ops/platform/release.mjs ./ops/platform/
+COPY ops/platform/qualification-target-profile.mjs ops/platform/qualification-target-profiles.json ./ops/platform/
+COPY ops/platform/p2-profiled-current-probe.mjs ops/platform/p2-recovery-current-probe.mjs ./ops/platform/
+COPY ops/platform/p2-frontend-replacement-probe.mjs ops/platform/frontend-admission-bootstrap.mjs ./ops/platform/
+COPY ops/platform/p2-frontend-replacement-abort.mjs ops/platform/p2-frontend-replacement-written.mjs ops/platform/p2-frontend-replacement-closed.mjs ./ops/platform/
+COPY ops/platform/p600-offline-rehearsal.mjs ./ops/platform/
+COPY ops/platform/frontend-managed-neon-catalog.mjs ops/platform/managed-neon-replacement-catalog.json ops/platform/p407-frontend-bootstrap.mjs ops/platform/p506-frontend-bootstrap.mjs ./ops/platform/
+COPY src/lib/private-db/migration-lineage.ts ./src/lib/private-db/
+COPY scripts/api-contract-tools.mjs scripts/api-contract-compatibility-review.mjs ./scripts/
+COPY contracts/api-integration/v1/manifest.json ./contracts/api-integration/v1/
+COPY contracts/api-integration/p2-candidate/ ./contracts/api-integration/p2-candidate/
+COPY drizzle/*.sql ./drizzle/
+COPY drizzle/meta/_journal.json ./drizzle/meta/
+ARG FRONTEND_SOURCE_COMMIT
+RUN node ops/platform/frontend-image-source.mjs --write "$FRONTEND_SOURCE_COMMIT"
+RUN node ops/platform/frontend-image.mjs --manifest-only
+
+FROM buildpack-deps:trixie@sha256:059b2051d977584f515d03f39881bbf3c53cad9a0d1938c69d1b108ccddda48b AS zlib-build
+COPY ops/gateway/runtime/ /runtime/
+RUN ulimit -c 0; sh /runtime/build.sh
+
+FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:6abfcb367ebc291572c774c1592a986be2ab26a2486f73093401327495a5962a AS distroless-node
+FROM buildpack-deps:trixie@sha256:059b2051d977584f515d03f39881bbf3c53cad9a0d1938c69d1b108ccddda48b AS node-runtime
+COPY ops/gateway/runtime/build-node.sh ops/gateway/runtime/node-inputs.lock.json ops/gateway/runtime/*-cve-*.patch /node-runtime/
+RUN --mount=from=distroless-node,target=/distroless,ro sh /node-runtime/build-node.sh
+
+FROM scratch AS node-reference
+COPY --from=node-runtime /node-rootfs/usr/share/lash-runtime/node.json /node.json
+
+FROM buildpack-deps:trixie@sha256:059b2051d977584f515d03f39881bbf3c53cad9a0d1938c69d1b108ccddda48b AS libc6-runtime
+COPY ops/gateway/runtime/install-libc6.py ops/gateway/runtime/libc6-inputs.lock.json /libc6/
+RUN python3 /libc6/install-libc6.py
+
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:89815d620ac01d8de13cdaf04d19ed874447ca2296d4985b14b818f6e5e47854
+WORKDIR /app
+COPY --from=node-runtime /node-rootfs/ /
+COPY --from=zlib-build /out/rootfs/ /
+COPY --from=libc6-runtime /rootfs/ /
+ENV NODE_ENV=production
+ENV PATH=/nodejs/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+COPY --from=build /app /app
+USER nonroot:nonroot
+ENTRYPOINT []
+CMD ["node", "ops/platform/frontend-image.mjs", "--manifest-only"]

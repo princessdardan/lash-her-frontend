@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import { createHighLevelClient } from "./client";
-import { exchange } from "./oauth";
+import { exchange, parseOAuthTokenResponse } from "./oauth";
 import { encryptCredential, decryptCredential } from "./crypto";
 import {
   normalizePhone,
@@ -138,6 +138,12 @@ test("agency installation exchanges only the configured company and location and
     userType: "Location",
   });
   assert.equal(locationRequests, 1);
+  agencyToken.access_token = "  ";
+  await assert.rejects(
+    exchange(authorization, request),
+    /oauth_invalid_company_or_token/,
+  );
+  agencyToken.access_token = "agency-access";
   agencyToken.companyId = "different-company";
   await assert.rejects(
     exchange(authorization, request),
@@ -155,6 +161,12 @@ test("agency installation exchanges only the configured company and location and
     /oauth_location_installation_required/,
   );
   assert.equal(locationRequests, 1);
+  locationToken.expires_in = 0.5;
+  await assert.rejects(
+    exchange(authorization, request),
+    /oauth_invalid_location_or_token/,
+  );
+  locationToken.expires_in = 86400;
   locationToken.locationId = "different-location";
   await assert.rejects(
     exchange(authorization, request),
@@ -305,6 +317,48 @@ test("OAuth credential encryption is authenticated and location bound", () => {
   assert.throws(() => decryptCredential(envelope, "wrong-location"));
   assert.throws(() =>
     decryptCredential(envelope.slice(0, -4) + "AAAA", "test"),
+  );
+});
+
+test("OAuth token responses reject malformed truthy fields before persistence", () => {
+  const valid = {
+    access_token: "access-token",
+    refresh_token: "refresh-token",
+    expires_in: 3600,
+    locationId: "test-location",
+    userType: "Location",
+    scope: HIGHLEVEL_SCOPES.join(" "),
+  };
+  assert.deepEqual(parseOAuthTokenResponse(valid, valid.locationId), valid);
+
+  for (const changed of [
+    { access_token: {} },
+    { access_token: "   " },
+    { refresh_token: [] },
+    { refresh_token: "   " },
+    { expires_in: "3600" },
+    { expires_in: 1.5 },
+    { expires_in: Number.MAX_SAFE_INTEGER },
+    { locationId: { value: valid.locationId } },
+    { locationId: "different-location" },
+    { userType: { value: "Location" } },
+    { scope: { value: valid.scope } },
+  ]) {
+    assert.throws(
+      () => parseOAuthTokenResponse({ ...valid, ...changed }, valid.locationId),
+      (error: unknown) =>
+        error instanceof HighLevelError &&
+        error.code === "oauth_invalid_location_or_token",
+    );
+  }
+  assert.throws(
+    () =>
+      parseOAuthTokenResponse(
+        { ...valid, scope: "contacts.readonly" },
+        valid.locationId,
+      ),
+    (error: unknown) =>
+      error instanceof HighLevelError && error.code === "oauth_missing_scopes",
   );
 });
 

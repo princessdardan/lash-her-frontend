@@ -1,4 +1,5 @@
 import "server-only";
+import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 
 import {
   claimBookingConfirmationEmailByHoldId,
@@ -154,6 +155,7 @@ export async function sendBookingConfirmationEmailForOrder(
   try {
     await sendCustomerBookingConfirmationEmailForOrder(orderId, dependencies);
   } catch (error) {
+    markWriterOperationUncertain();
     customerError = error;
   }
 
@@ -161,6 +163,7 @@ export async function sendBookingConfirmationEmailForOrder(
   try {
     await dependencies.sendProviderBookingEmailForOrder?.(orderId);
   } catch (error) {
+    markWriterOperationUncertain();
     providerError = error;
   }
 
@@ -181,6 +184,8 @@ export async function sendBookingConfirmationEmailForHold(
   try {
     await sendCustomerBookingConfirmationEmailForHold(holdId, dependencies);
   } catch (error) {
+    // Cleanup can reject without an error value; that is still uncertainty.
+    markWriterOperationUncertain();
     customerError = error;
   }
 
@@ -188,6 +193,7 @@ export async function sendBookingConfirmationEmailForHold(
   try {
     await dependencies.sendProviderBookingEmailForHold?.(holdId);
   } catch (error) {
+    markWriterOperationUncertain();
     providerError = error;
   }
 
@@ -217,6 +223,7 @@ export async function retryOperationalBookingOutcomeEmails(
       processed += 1;
     } catch (error) {
       failed += 1;
+      markWriterOperationUncertain();
       dependencies.logError(
         "[booking-email] Scheduled booking outcome retry failed",
         { error: getErrorMessage(error), holdId },
@@ -270,6 +277,7 @@ async function sendCustomerBookingConfirmationEmailForOrder(
         bookingStatus: claimed.bookingConfirmationStatus ?? "booked",
         holdId: claimed.id,
       });
+      if (sent === undefined) markWriterOperationUncertain();
       correctionRequired = sent?.correctionRequired === true;
     } catch (error) {
       const message = getErrorMessage(error);
@@ -311,6 +319,7 @@ async function sendCustomerBookingConfirmationEmailForHold(
         bookingStatus: claimed.bookingConfirmationStatus ?? "booked",
         holdId: claimed.id,
       });
+      if (sent === undefined) markWriterOperationUncertain();
       correctionRequired = sent?.correctionRequired === true;
     } catch (error) {
       const message = getErrorMessage(error);

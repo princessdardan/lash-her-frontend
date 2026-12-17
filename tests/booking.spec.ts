@@ -64,8 +64,13 @@ test.describe("Fresha service booking cutover", () => {
   }) => {
     const bookingRequests: string[] = [];
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname.startsWith("/api/booking/"))
+      const { hostname, pathname } = new URL(request.url());
+      if (
+        pathname.startsWith("/api/booking/") ||
+        /(^|\.)(squarecdn|squareup)\.com$/.test(hostname)
+      ) {
         bookingRequests.push(request.url());
+      }
     });
     await page.route(FRESHA_BOOKING_URL, (route) =>
       route.fulfill({
@@ -73,8 +78,29 @@ test.describe("Fresha service booking cutover", () => {
         body: "<h1>Fresha destination</h1>",
       }),
     );
-    await page.goto("/services/lash-fill/booking?session=must-not-leak");
+    await page.route(
+      /\/services\/lash-fill\/booking\?session=must-not-leak$/,
+      async (route) => {
+        const response = await route.fetch({ maxRedirects: 0 });
+        const location = response.headers().location;
+        expect(response.status()).toBe(307);
+        expect(location).toBe(FRESHA_BOOKING_URL);
+
+        // Playwright only routes the first URL in a redirect chain. Start a
+        // separate navigation to the verified Location so every engine can stub it.
+        await route.fulfill({
+          contentType: "text/html",
+          body: `<script>location.replace(${JSON.stringify(location)})</script>`,
+        });
+      },
+    );
+    await page.goto("/services/lash-fill/booking?session=must-not-leak", {
+      waitUntil: "commit",
+    });
     await expect(page).toHaveURL(FRESHA_BOOKING_URL);
+    await expect(
+      page.getByRole("heading", { name: "Fresha destination" }),
+    ).toBeVisible();
     expect(bookingRequests).toEqual([]);
   });
 

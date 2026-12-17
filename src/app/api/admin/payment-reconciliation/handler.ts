@@ -5,7 +5,12 @@ import runServiceReconciliationMonitor, {
   type ServiceReconciliationSummary,
 } from "@/lib/booking/payments/service-reconciliation-monitor";
 import { retryOperationalBookingOutcomeEmails } from "@/lib/booking/email";
-import { runSquareCommerceCaptureReconciliation } from "@/lib/commerce/square-commerce-capture-reconciliation";
+import {
+  runSquareCommerceCaptureReconciliation,
+  type SquareCaptureRecoveryRunner,
+} from "@/lib/commerce/square-commerce-capture-reconciliation";
+import { WriterAdmissionError } from "@/lib/writer-admission/config";
+import type { TrainingSplitRecoveryRunner } from "@/lib/commerce/square-training-split-live";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +25,7 @@ interface PaymentReconciliationDependencies {
   runCommerceCaptureReconciliation?: typeof runSquareCommerceCaptureReconciliation;
 }
 
-const defaultDependencies: PaymentReconciliationDependencies = {
+export const defaultDependencies: PaymentReconciliationDependencies = {
   getCronSecrets: getConfiguredPaymentReconciliationCronSecrets,
   getNow: () => new Date(),
   logError: console.error,
@@ -34,6 +39,15 @@ export const GET = createPaymentReconciliationGetHandler(defaultDependencies);
 
 export function createPaymentReconciliationGetHandler(
   dependencies: PaymentReconciliationDependencies,
+  runBookingOutcomeRecovery: (
+    task: () => ReturnType<typeof retryOperationalBookingOutcomeEmails>,
+  ) => ReturnType<typeof retryOperationalBookingOutcomeEmails> = (task) =>
+    task(),
+  runCommerceCaptureRecovery: SquareCaptureRecoveryRunner = (task) => task(),
+  runTrainingSplitRecovery: TrainingSplitRecoveryRunner = (task) => task(),
+  runServiceRecovery: (
+    task: () => Promise<ServiceReconciliationSummary>,
+  ) => Promise<ServiceReconciliationSummary> = (task) => task(),
 ): (req: Request) => Promise<Response> {
   return async function paymentReconciliationGetHandler(
     req: Request,
@@ -56,20 +70,50 @@ export function createPaymentReconciliationGetHandler(
 
     let summary: ServiceReconciliationSummary | null = null;
     let monitorFailed = false;
+    let serviceAdmissionFailed = false;
     const now = dependencies.getNow();
 
     try {
-      summary = await dependencies.runMonitor({ now });
+      summary = await runServiceRecovery(() =>
+        dependencies.runMonitor({ now }),
+      );
     } catch (error) {
       monitorFailed = true;
+      serviceAdmissionFailed = error instanceof WriterAdmissionError;
       dependencies.logError(
         "[payment-reconciliation] Monitor failed",
         buildReconciliationErrorContext(error),
       );
     }
 
-    await retryBookingOutcomeEmailsSafely(dependencies, now);
-    await reconcileCommerceCapturesSafely(dependencies, now);
+    const emailAdmissionFailed = await retryBookingOutcomeEmailsSafely(
+      dependencies,
+      now,
+      runBookingOutcomeRecovery,
+    );
+    const commerceAdmissionFailed = await reconcileCommerceCapturesSafely(
+      dependencies,
+      now,
+      runCommerceCaptureRecovery,
+      runTrainingSplitRecovery,
+    );
+
+    if (
+      serviceAdmissionFailed ||
+      emailAdmissionFailed ||
+      commerceAdmissionFailed
+    ) {
+      return Response.json(
+        {
+          error:
+            "This operation is temporarily unavailable. Please retry shortly.",
+        },
+        {
+          status: 503,
+          headers: { "cache-control": "no-store", "retry-after": "30" },
+        },
+      );
+    }
 
     if (monitorFailed || summary === null) {
       return Response.json(
@@ -85,15 +129,22 @@ export function createPaymentReconciliationGetHandler(
 async function reconcileCommerceCapturesSafely(
   dependencies: PaymentReconciliationDependencies,
   now: Date,
-): Promise<void> {
+  runRecovery: SquareCaptureRecoveryRunner,
+  runTrainingSplitRecovery: TrainingSplitRecoveryRunner,
+): Promise<boolean> {
   if (dependencies.runCommerceCaptureReconciliation === undefined) {
-    return;
+    return false;
   }
 
   try {
-    const summary = await dependencies.runCommerceCaptureReconciliation({
-      now,
-    });
+    const summary = await dependencies.runCommerceCaptureReconciliation(
+      {
+        now,
+      },
+      runRecovery,
+      undefined,
+      runTrainingSplitRecovery,
+    );
     if (summary !== null && summary.uncollected > 0) {
       dependencies.logWarn(
         "[payment-reconciliation] Square commerce orders have uncollected funds",
@@ -105,19 +156,25 @@ async function reconcileCommerceCapturesSafely(
       "[payment-reconciliation] Square commerce capture reconciliation failed",
       buildReconciliationErrorContext(error),
     );
+    return error instanceof WriterAdmissionError;
   }
+  return false;
 }
 
 async function retryBookingOutcomeEmailsSafely(
   dependencies: PaymentReconciliationDependencies,
   now: Date,
-): Promise<void> {
+  runRecovery: (
+    task: () => ReturnType<typeof retryOperationalBookingOutcomeEmails>,
+  ) => ReturnType<typeof retryOperationalBookingOutcomeEmails>,
+): Promise<boolean> {
   if (dependencies.retryBookingOutcomeEmails === undefined) {
-    return;
+    return false;
   }
 
   try {
-    const emailRetry = await dependencies.retryBookingOutcomeEmails({ now });
+    const retry = dependencies.retryBookingOutcomeEmails;
+    const emailRetry = await runRecovery(() => retry({ now }));
     if (emailRetry.failed > 0) {
       dependencies.logWarn(
         "[payment-reconciliation] Some booking outcome emails remain retryable",
@@ -129,7 +186,9 @@ async function retryBookingOutcomeEmailsSafely(
       "[payment-reconciliation] Booking outcome email retry failed",
       buildReconciliationErrorContext(error),
     );
+    return error instanceof WriterAdmissionError;
   }
+  return false;
 }
 
 function isAuthorizedCronRequest(req: Request, cronSecrets: string[]): boolean {
