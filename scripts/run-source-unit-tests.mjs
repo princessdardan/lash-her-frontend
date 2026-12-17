@@ -73,7 +73,7 @@ const SERVER_ONLY_TEST_FILES = new Set([
   "src/app/api/admin/shipping/label-handler.test.ts",
   "src/lib/api-integration/response-validation.test.ts",
   "src/lib/env/application-environment.test.ts",
-  "src/lib/env/frontend-postgres-url.test.ts",
+  "src/lib/env/lightsail-fallback.test.ts",
   "src/lib/env/staging-email-policy.test.ts",
   "src/lib/landing-pages/signup.test.ts",
   "src/lib/highlevel/highlevel.test.ts",

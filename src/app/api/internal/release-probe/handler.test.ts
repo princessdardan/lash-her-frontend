@@ -184,9 +184,21 @@ test("canonical day-two route challenges only the canonical alias and binds the 
 
 test("release probe requires a live bounded credential and the reviewed Production-target project/source", () => {
   assert.equal(readReleaseProbeConfiguration(environment(), now)?.environment, "staging");
-  const production = { ...environment(), APP_ENV: "production", VERCEL_PROJECT_ID: VERCEL_PROJECT_BINDINGS.productionProjectId,
-    API_GATEWAY_PRODUCTION_ORIGIN: "https://production-gateway.example.invalid" };
+  const host = "postgres.production.lashher.internal", database = "lash_her_frontend_production";
+  const user = `${database}_runtime`;
+  const binding = `postgresql://${user}:owned-fixture@${host}/${database}?sslmode=verify-full&channel_binding=require`;
+  const production = { ...environment(), ...Object.fromEntries(RELEASE_FEATURE_CONTROL_NAMES.map(name => [name, "false"])),
+    APP_ENV: "production", VERCEL: "1", VERCEL_PROJECT_ID: VERCEL_PROJECT_BINDINGS.productionProjectId,
+    API_GATEWAY_PRODUCTION_ORIGIN: "https://production-gateway.example.invalid",
+    PRODUCTION_POSTGRES_DATABASE_URL: binding, PRODUCTION_POSTGRES_RELAY_PROOF: "c".repeat(64),
+    PRODUCTION_POSTGRES_CA_PEM: "-----BEGIN CERTIFICATE-----\nowned fixture", FRONTEND_WRITER_ADMISSION_MODE: "enforce",
+    FRONTEND_WRITER_ADMISSION_DATABASE_URL: binding, FRONTEND_WRITER_PRODUCER_SHA256: "e".repeat(64),
+    FRONTEND_WRITER_ADMISSION_TARGET_JSON: JSON.stringify({
+      environment: "production", host, database, user, port: 5432, serverMajor: 18, targetSha256: "f".repeat(64),
+    }),
+  };
   assert.equal(readReleaseProbeConfiguration(production, now)?.environment, "production");
+  assert.equal(readReleaseProbeConfiguration({ ...production, PRODUCTION_POSTGRES_DATABASE_URL: undefined }, now), null);
   for (const changed of [
     { LASH_RELEASE_PROBE_SECRET: "" }, { LASH_RELEASE_PROBE_SECRET: "short" },
     { LASH_RELEASE_PROBE_EXPIRES_AT: String(now) }, { LASH_RELEASE_PROBE_EXPIRES_AT: String(now + 3_600_001) },

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
+import { requireLightsailFallbackBindings } from "@/lib/env/lightsail-fallback";
 import { resolveApplicationEnvironment } from "@/lib/env/application-environment.mjs";
 import {
   hasP506PostgresRelayBinding,
@@ -57,6 +58,11 @@ const name = (value: unknown): value is string =>
 export function resolveWriterAdmissionConfiguration(
   env: Record<string, string | undefined>,
 ): WriterAdmissionConfiguration | null {
+  try {
+    requireLightsailFallbackBindings(env);
+  } catch {
+    throw new WriterAdmissionError("configuration");
+  }
   if (
     env.FRONTEND_WRITER_ADMISSION_MODE === undefined ||
     env.FRONTEND_WRITER_ADMISSION_MODE === "off"

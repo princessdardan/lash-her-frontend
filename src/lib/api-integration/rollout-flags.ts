@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isHostedLightsailFallback } from "@/lib/env/lightsail-fallback";
+
 /** Each integration capability rolls out independently of the legacy site. */
 export const INTEGRATION_ROLLOUT_FLAGS = Object.freeze({
   customerAccess: "INTEGRATION_CUSTOMER_ACCESS_ENABLED",
@@ -25,7 +27,8 @@ export class IntegrationFeatureDisabledError extends Error {
 export function isIntegrationFeatureEnabled(feature: IntegrationFeature): boolean {
   // Dynamic server-only reads avoid NEXT_PUBLIC/build-time flag inlining. An
   // unknown name or malformed value must never enable a capability.
-  return Object.hasOwn(INTEGRATION_ROLLOUT_FLAGS, feature)
+  return !isHostedLightsailFallback(process.env)
+    && Object.hasOwn(INTEGRATION_ROLLOUT_FLAGS, feature)
     && process.env[INTEGRATION_ROLLOUT_FLAGS[feature]] === "true";
 }
 

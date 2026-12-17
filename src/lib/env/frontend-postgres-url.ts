@@ -1,6 +1,6 @@
 import "server-only";
 
-import { VERCEL_PROJECT_BINDINGS } from "./application-environment.mjs";
+import { requireLightsailFallbackBindings } from "./lightsail-fallback";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -11,12 +11,11 @@ export function hasProductionPostgresRuntimeBinding(env: Environment): boolean {
 }
 
 export function readFrontendDatabaseUrl(env: Environment = process.env): string | undefined {
-  const productionTarget = env.VERCEL_PROJECT_ID === VERCEL_PROJECT_BINDINGS.productionProjectId
-    && env.VERCEL_ENV === "production";
-  if (!productionTarget && !hasProductionPostgresRuntimeBinding(env)) return env.DATABASE_URL;
+  requireLightsailFallbackBindings(env);
+  if (!hasProductionPostgresRuntimeBinding(env)) return env.DATABASE_URL;
 
-  // The production project and target require Lightsail even if all dedicated
-  // runtime bindings are missing and a generic preview URL is inherited.
+  // Production-target builds also inherit the serving project's Neon URL.
+  // A relay deployment must use its own binding or fail before connecting.
   const scoped = env.PRODUCTION_POSTGRES_DATABASE_URL;
   if (!scoped) throw new Error("Production PostgreSQL database binding required");
   return scoped;
