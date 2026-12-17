@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } fro
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertCompatibilityReviewRecord, compatibilityReviewFile } from "../../scripts/api-contract-compatibility-review.mjs";
+import { hasCandidateSourceApproval, validContractRevisions } from "./source-policy.mjs";
 import { decodeQualificationTargetJson, parseQualificationTargetProfileRef, QualificationTargetProfileError,
   requireQualificationTargetProfile, resolveQualificationTargetProfile,
   STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
@@ -53,10 +54,12 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile) {
       value.frontendMigration?.contractPhase === "p2" && value.frontendMigration.phase2ContractManifestSha256 === value.phase2ContractManifestSha256,
     "Phase 2 contract artifact binding required");
   }
-  require(value.sourceApproval?.mode === "single-operator-dispatch" && value.sourceApproval?.operatorGithubUserId === "8996309" &&
+  require(hasCandidateSourceApproval(value) &&
     typeof value.sourceApproval?.runId === "string" && /^[1-9][0-9]{0,19}$/u.test(value.sourceApproval.runId) &&
     Number.isSafeInteger(value.sourceApproval?.runAttempt) && value.sourceApproval.runAttempt > 0 &&
     Number.isFinite(Date.parse(value.sourceApproval?.verifiedAt)), "Operator dispatch and CI evidence required");
+  if (Object.hasOwn(value, "phase2ContractRevisions")) require(value.contractPhase === "p2" &&
+    validContractRevisions(value.phase2ContractRevisions), "Reviewed contract revisions required");
   for (const name of ARTIFACTS) {
     const artifact = value.artifacts?.[name];
     require(typeof artifact?.image === "string" && /^(?:ghcr\.io\/princessdardan\/[a-z0-9-]+|prom\/(?:prometheus|node-exporter))@sha256:[0-9a-f]{64}$/u.test(artifact.image) && !/@sha256:0+$/u.test(artifact.image), `${name} immutable image required`);
@@ -145,6 +148,15 @@ function readCarrier(file) {
 
 export function contractManifestHash() {
   return `sha256:${createHash("sha256").update(readFileSync(new URL("../../contracts/api-integration/v1/manifest.json", import.meta.url))).digest("hex")}`;
+}
+
+export function matchesContractRevisionPins(candidate, approved) {
+  if (candidate.phase2ContractRevisions !== undefined) {
+    const recorded = candidate.phase2ContractRevisions;
+    return validContractRevisions(recorded) && Object.keys(recorded).every(name => recorded[name] === approved[name]);
+  }
+  return candidate.sources?.course?.commit === approved.course &&
+    candidate.sources?.community?.commit === approved.community && candidate.sources?.community?.commit === approved.enrollmentEvent;
 }
 
 // This additive identity never changes the frozen v1 contract hash semantics.

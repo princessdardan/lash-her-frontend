@@ -29,6 +29,32 @@ test("P2 source guard refuses changed API bytes even when both checkout and mani
   assert.throws(() => verifySourceCheckouts(f.directory, f.sources, { requirePhase2: true }), /API contract source/u);
 }));
 
+for (const name of ["course", "community"]) test(`P2 reviewed bytes allow a descendant ${name} revision only while its contract is identical`, () => fixture(f => {
+  const { phase2ContractRevisions: reviewedRevisions } = phase2ContractManifestBinding(f.source);
+  const repository = join(f.directory, `lash-her-${name}-api`);
+  writeFileSync(join(repository, "implementation.txt"), "API-only implementation change\n");
+  f.sources[name].commit = f.commit(repository);
+  assert.notEqual(f.sources[name].commit, reviewedRevisions[name]);
+  assert.throws(() => verifySourceCheckouts(f.directory, f.sources, { requirePhase2: true }), /source contract pins/u);
+  const verify = () => verifySourceCheckouts(f.directory, f.sources, { requirePhase2: true, reviewedRevisions });
+  assert.deepEqual(verify().phase2ContractRevisions, reviewedRevisions);
+  for (const path of Object.values(f.manifest.artifacts).filter(artifact => artifact.repository === `lash-her-${name}-api`).map(artifact => artifact.sourcePath)) {
+    const file = join(repository, path), original = readFileSync(file);
+    writeFileSync(file, "{}\n");
+    f.sources[name].commit = f.commit(repository);
+    assert.throws(verify, /Exact phase 2 API contract source/u);
+    writeFileSync(file, original);
+    f.sources[name].commit = f.commit(repository);
+  }
+}));
+
+test("missing reviewed ancestry refuses identical bytes in a clean API checkout", () => fixture(f => {
+  f.manifest.artifacts.course.revision = "b".repeat(40); f.retain();
+  const { phase2ContractRevisions: reviewedRevisions } = phase2ContractManifestBinding(f.source);
+  assert.throws(() => verifySourceCheckouts(f.directory, f.sources, { requirePhase2: true, reviewedRevisions }),
+    /Exact phase 2 API contract source/u);
+}));
+
 for (const file of ["course-api.json", "community-api.json", "enrollment-event.schema.json", "boundary-contracts.json", "README.md"]) {
   test(`P2 manifest integrity refuses changed ${file}`, () => fixture(f => {
     writeFileSync(join(f.bundle, file), "{}\n");

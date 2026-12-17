@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { SOURCE_REPOSITORIES, sourceContextFromEnvironment } from "./release-inputs.mjs";
-import { SOURCE_APPROVAL_MODE, SOURCE_OPERATOR_ID, SOURCE_REPOSITORY_IDS, assertSourceContext, isRevision, sourceBranchFor } from "./source-policy.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { SOURCE_REPOSITORIES, githubSourceApi, sourceContextFromEnvironment } from "./release-inputs.mjs";
+import { SOURCE_APPROVAL_MODE, AUTOMATIC_SOURCE_APPROVAL_MODE, SOURCE_REPOSITORY_IDS, assertSourceContext,
+  hasCandidateSourceApproval, isAutomaticSourceEvent, isGithubId, isRevision, sourceBranchFor } from "./source-policy.mjs";
 import { verifySourceCheckouts } from "./source-checkout.mjs";
 import { localImageId } from "./local-images.mjs";
 import { bindCommunityMediaRecovery, communityMediaSourceHashes } from "./community-media-recovery.mjs";
@@ -34,6 +36,70 @@ export function verifyFrontendSchemaSummary(summary, artifact, sourceCommit) {
   if (artifact.contractPhase === "p2" && (summary.contractPhase !== "p2" ||
     summary.phase2ContractManifestSha256 !== artifact.phase2ContractManifestSha256)) throw new Error("Exact phase 2 frontend CI schema summary required");
   return summary.schemaBaselineSha256;
+}
+
+const frontendSchemaArtifactName = "frontend-operator-schema-summary";
+
+export async function hasFrontendCiSchemaSummary(source, api) {
+  if (!isGithubId(source.ciRunId) || !isRevision(source.commit)) throw new Error("Exact frontend CI source required");
+  const list = await api(`/repos/${SOURCE_REPOSITORIES.frontend}/actions/runs/${source.ciRunId}/artifacts?name=${frontendSchemaArtifactName}&per_page=100`);
+  if (!Array.isArray(list.artifacts) || list.artifacts.length !== list.total_count) throw new Error("Frontend CI artifact history unavailable");
+  for (const artifact of list.artifacts) {
+    const run = artifact.workflow_run;
+    if (artifact.name !== frontendSchemaArtifactName || typeof artifact.expired !== "boolean" ||
+        String(run?.id) !== source.ciRunId || run.head_sha !== source.commit || run.head_branch !== "main" ||
+        String(run.repository_id) !== SOURCE_REPOSITORY_IDS.frontend || String(run.head_repository_id) !== SOURCE_REPOSITORY_IDS.frontend ||
+        !Number.isSafeInteger(artifact.size_in_bytes) || artifact.size_in_bytes < 1 || artifact.size_in_bytes > 8_000_000) {
+      throw new Error("Exact frontend CI artifact required");
+    }
+  }
+  const available = list.artifacts.filter(artifact => !artifact.expired);
+  if (available.length > 1) throw new Error("Ambiguous frontend CI schema artifacts");
+  return available.length === 1;
+}
+
+function boundedSchemaBytes(file) {
+  const metadata = lstatSync(file);
+  if (!metadata.isFile() || metadata.size < 1 || metadata.size > 2_000_000) throw new Error("Frontend schema summary size refused");
+  return readFileSync(file);
+}
+
+export function bindFrontendSchemaEvidence(ciBytes, rehearsal, artifact, sourceCommit, migrationDigest) {
+  const schema = verifyFrontendSchemaSummary(rehearsal, artifact, sourceCommit);
+  if (!/^sha256:[0-9a-f]{64}$/u.test(migrationDigest ?? "") || /^sha256:0+$/u.test(migrationDigest) ||
+      rehearsal.migrationImageDigest !== migrationDigest) throw new Error("Exact candidate frontend migration rehearsal required");
+  if (ciBytes !== undefined && verifyFrontendSchemaSummary(JSON.parse(ciBytes), artifact, sourceCommit) !== schema) {
+    throw new Error("Frontend CI and candidate schema baseline mismatch");
+  }
+  return { schemaBaselines: { 18: schema }, ...(ciBytes === undefined
+    ? { candidateRehearsalSha256: hash(JSON.stringify(rehearsal)) }
+    : { ciSummarySha256: hash(ciBytes) }) };
+}
+
+function frontendSchemaReceipt(directory, proof, frontend, digest) {
+  const selected = JSON.parse(boundedSchemaBytes(join(directory, "frontend-schema-selection.json")));
+  const source = proof.sources.frontend;
+  if (selected.ciRunId !== source.ciRunId || selected.ciAttempt !== source.ciAttempt || selected.sourceCommit !== source.commit ||
+      !["ci", "candidate-rehearsal"].includes(selected.origin)) throw new Error("Frontend schema evidence selection refused");
+  const ciBytes = selected.origin === "ci" ? boundedSchemaBytes(join(directory, "frontend-schema-evidence/frontend-schema-summary.json")) : undefined;
+  const rehearsal = JSON.parse(boundedSchemaBytes(join(directory, "frontend-migration-rehearsal.json")));
+  return bindFrontendSchemaEvidence(ciBytes, rehearsal, frontend, source.commit, digest);
+}
+
+async function prepareFrontendSchemaEvidence(directory, frontendRoot, proof) {
+  const source = proof.sources.frontend;
+  const available = await hasFrontendCiSchemaSummary(source, githubSourceApi(process.env.GH_TOKEN));
+  if (available) {
+    const destination = join(directory, "frontend-schema-evidence");
+    mkdirSync(destination, { mode: 0o700 });
+    command("gh", ["run", "download", source.ciRunId, "--repo", SOURCE_REPOSITORIES.frontend,
+      "--name", frontendSchemaArtifactName, "--dir", destination]);
+    const ciBytes = boundedSchemaBytes(join(destination, "frontend-schema-summary.json"));
+    verifyFrontendSchemaSummary(JSON.parse(ciBytes), frontendMigrationArtifact(frontendRoot), source.commit);
+  }
+  const selection = { ciRunId: source.ciRunId, ciAttempt: source.ciAttempt, sourceCommit: source.commit,
+    origin: available ? "ci" : "candidate-rehearsal" };
+  writeFileSync(join(directory, "frontend-schema-selection.json"), JSON.stringify(selection) + "\n", { mode: 0o600, flag: "wx" });
 }
 
 export function assertBuilderSource(provenance, repository, commit) {
@@ -89,14 +155,25 @@ export function verifyArtifactRuntime(directory, sourceRoot, component, image) {
 }
 
 export function assertCandidateSourceApproval(proof, context, { requirePhase2 = false } = {}) {
-  const phase2 = proof?.version === 4;
+  const phase2 = [4, 5].includes(proof?.version), reviewedBytes = proof?.version === 5;
+  const automatic = isAutomaticSourceEvent(context.event);
   assertSourceContext(context, { requirePhase2: requirePhase2 || phase2 });
   const approval = proof?.sourceApproval;
   if ((!phase2 && (requirePhase2 || proof?.version !== 3 || context.contractPhase !== undefined || proof.contractPhase !== undefined || proof.phase2ContractManifestSha256 !== undefined)) ||
       (phase2 && (proof.contractPhase !== "p2" || proof.phase2ContractManifestSha256 !== context.phase2ContractManifestSha256)) ||
       proof.workflowSha !== context.workflowSha || proof.workflowRef !== context.workflowRef ||
       proof.contractManifestSha256 !== context.contractManifestSha256 ||
-      approval?.mode !== SOURCE_APPROVAL_MODE || approval.operatorGithubUserId !== SOURCE_OPERATOR_ID ||
+      (reviewedBytes ? context.contractRevisionPolicy !== "reviewed-bytes" ||
+        !isDeepStrictEqual(proof.phase2ContractRevisions, context.phase2ContractRevisions) :
+        Object.hasOwn(proof, "phase2ContractRevisions") || (phase2 &&
+          (context.phase2ContractRevisions.course !== context.revisions.course ||
+           context.phase2ContractRevisions.community !== context.revisions.community))) ||
+      approval?.mode !== (automatic ? AUTOMATIC_SOURCE_APPROVAL_MODE : SOURCE_APPROVAL_MODE) ||
+      !hasCandidateSourceApproval(proof, { sourceProof: true }) ||
+      (automatic && (!reviewedBytes || approval.trigger.event !== context.event || approval.trigger.source !== context.hint.source ||
+        approval.trigger.commit !== context.hint.sha || approval.trigger.actorGithubUserId !== context.actorId ||
+        (context.event === "workflow_run" && (approval.trigger.ciRunId !== context.hint.runId ||
+          approval.trigger.ciAttempt !== context.hint.runAttempt)))) ||
       approval.runId !== context.runId || String(approval.runAttempt) !== context.runAttempt ||
       approval.verifiedAt !== proof.checkedAt || !Number.isFinite(Date.parse(proof.checkedAt))) {
     throw new Error("Operator-dispatched candidate source receipt required");
@@ -124,8 +201,8 @@ export function collectArtifactCandidate(directory, sourceRoot, environment = pr
   if (environment.GITHUB_REPOSITORY !== SOURCE_REPOSITORIES.frontend || environment.GITHUB_SHA !== proof.workflowSha ||
       environment.GITHUB_REF !== proof.workflowRef || proof.workflowRef !== "refs/heads/main" ||
       !/^\d+$/u.test(environment.GITHUB_RUN_ID ?? "") || !/^\d+$/u.test(environment.GITHUB_RUN_ATTEMPT ?? "")) throw new Error("Verified coordinator context required");
-  const phase2 = verifySourceCheckouts(sourceRoot, proof.sources, { requirePhase2: true });
   const sourceApproval = assertCandidateSourceApproval(proof, candidateSourceContext(proof, environment, sourceRoot), { requirePhase2: true });
+  const phase2 = verifySourceCheckouts(sourceRoot, proof.sources, { requirePhase2: true, reviewedRevisions: proof.phase2ContractRevisions });
   const candidate = JSON.parse(readFileSync(new URL("./release.candidate.json", import.meta.url), "utf8"));
   candidate.releaseId = `p1-${environment.GITHUB_RUN_ID}-${environment.GITHUB_RUN_ATTEMPT}`;
   candidate.approval.releaseId = candidate.releaseId;
@@ -134,18 +211,14 @@ export function collectArtifactCandidate(directory, sourceRoot, environment = pr
   candidate.contractManifestSha256 = hash(readFileSync(join(sourceRoot, "lash-her-frontend/contracts/api-integration/v1/manifest.json")));
   candidate.contractPhase = "p2";
   candidate.phase2ContractManifestSha256 = phase2.phase2ContractManifestSha256;
+  if (proof.version === 5) candidate.phase2ContractRevisions = phase2.phase2ContractRevisions;
   candidate.runtime = { composeSha256: hash(readFileSync(join(sourceRoot, "lash-her-frontend/ops/platform/compose.yaml"))),
     privateTlsPolicies: privateTlsPolicies(), ...communityMediaSourceHashes(join(sourceRoot, "lash-her-frontend")) };
   const frontend = frontendMigrationArtifact(join(sourceRoot, "lash-her-frontend"));
-  const frontendEvidence = join(directory, "frontend-schema-evidence"); mkdirSync(frontendEvidence, { mode: 0o700 });
-  command("gh", ["run", "download", proof.sources.frontend.ciRunId, "--repo", SOURCE_REPOSITORIES.frontend,
-    "--name", "frontend-operator-schema-summary", "--dir", frontendEvidence]);
-  const frontendSummary = readFileSync(join(frontendEvidence, "frontend-schema-summary.json"));
-  if (frontendSummary.length > 2_000_000) throw new Error("Frontend CI summary exceeds bound");
-  const schemaHash = verifyFrontendSchemaSummary(JSON.parse(frontendSummary), frontend, proof.sources.frontend.commit);
   candidate.frontendMigration = { sourceCommit: proof.sources.frontend.commit, sqlArtifactSha256: frontend.sqlArtifactSha256,
     contractPhase: "p2", phase2ContractManifestSha256: frontend.phase2ContractManifestSha256,
-    contractManifestSha256: frontend.contractManifestSha256, schemaBaselines: { 18: schemaHash }, ciSummarySha256: hash(frontendSummary) };
+    contractManifestSha256: frontend.contractManifestSha256,
+    ...frontendSchemaReceipt(directory, proof, frontend, environment.FRONTEND_MIGRATION_DIGEST) };
   candidate.buildWorkflow = { repository: SOURCE_REPOSITORIES.frontend, commit: proof.workflowSha, ref: proof.workflowRef,
     runId: environment.GITHUB_RUN_ID, attempt: environment.GITHUB_RUN_ATTEMPT };
   for (const component of ARTIFACT_COMPONENTS) {
@@ -196,10 +269,13 @@ export function qualifyHarness(candidate, report, reportBytes = JSON.stringify(r
         /^sha256:[0-9a-f]{64}$/u.test(candidate?.artifacts?.[component.key]?.localImageId ?? "") &&
         candidate.artifacts[component.key].localImageId === report.images?.[component.local])) throw new Error("Exact candidate harness evidence required");
   const schema = verifyFrontendSchemaSummary(frontendReport, candidate.frontendMigration, candidate.sources?.frontend?.commit);
+  const rehearsalSha256 = hash(JSON.stringify(frontendReport));
   if (frontendReport.migrationImageDigest !== candidate.artifacts?.frontendMigration?.image?.split("@")[1] ||
+      (candidate.frontendMigration?.candidateRehearsalSha256 !== undefined &&
+        candidate.frontendMigration.candidateRehearsalSha256 !== rehearsalSha256) ||
       schema !== candidate.frontendMigration?.schemaBaselines?.[18]) throw new Error("Exact candidate frontend migration rehearsal required");
   return { ...candidate, integration: { state: "passed", reportSha256: hash(reportBytes),
-    frontendMigrationRehearsalSha256: hash(JSON.stringify(frontendReport)),
+    frontendMigrationRehearsalSha256: rehearsalSha256,
     workloadProof: "signed-fixture", realVercelOidcVerified: false } };
 }
 
@@ -229,7 +305,17 @@ export function bindStagingCandidateProfile(candidate, workflowRef) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (process.argv[2] === "--harness") {
+    if (["--prepare-frontend-schema", "--verify-frontend-rehearsal"].includes(process.argv[2])) {
+      if (process.argv.length !== 5) throw new Error("Usage");
+      const directory = resolve(process.argv[3]), sourceRoot = resolve(process.argv[4]);
+      const proof = JSON.parse(readFileSync(join(directory, "source-checks.json"), "utf8"));
+      const frontendRoot = join(sourceRoot, "lash-her-frontend");
+      assertCandidateSourceApproval(proof, candidateSourceContext(proof, process.env, sourceRoot), { requirePhase2: true });
+      if (process.argv[2] === "--prepare-frontend-schema") await prepareFrontendSchemaEvidence(directory, frontendRoot, proof);
+      else frontendSchemaReceipt(directory, proof, frontendMigrationArtifact(frontendRoot), process.env.FRONTEND_MIGRATION_DIGEST);
+      console.log("Frontend schema evidence checkpoint passed");
+      process.exit(0);
+    } else if (process.argv[2] === "--harness") {
       if (process.argv.length !== 5) throw new Error("Usage");
       const directory = resolve(process.argv[3]);
       const candidate = JSON.parse(readFileSync(join(directory, "release.candidate.json"), "utf8"));
@@ -238,11 +324,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       // containing P2 can never select that path by omitting candidate fields.
       const requirePhase2 = existsSync(join(sourceRoot, "lash-her-frontend/contracts/api-integration/p2-candidate/manifest.json")) ||
         candidate.contractPhase !== undefined || candidate.phase2ContractManifestSha256 !== undefined;
-      const phase2 = verifySourceCheckouts(sourceRoot, candidate.sources, { requirePhase2 });
+      const phase2 = verifySourceCheckouts(sourceRoot, candidate.sources, {
+        requirePhase2, reviewedRevisions: candidate.phase2ContractRevisions,
+      });
       const finalProof = JSON.parse(readFileSync(join(directory, "source-checks.final.json"), "utf8"));
       const approval = assertCandidateSourceApproval(finalProof, candidateSourceContext(finalProof, process.env, sourceRoot), { requirePhase2 });
       if (candidate.sourceApproval?.runId !== approval.runId || candidate.sourceApproval?.runAttempt !== approval.runAttempt ||
-          JSON.stringify(candidate.sources) !== JSON.stringify(finalProof.sources) || requirePhase2 && (candidate.contractPhase !== "p2" ||
+          candidate.sourceApproval?.mode !== approval.mode || !isDeepStrictEqual(candidate.sourceApproval?.trigger, approval.trigger) ||
+          !isDeepStrictEqual(candidate.phase2ContractRevisions, finalProof.phase2ContractRevisions) ||
+          !isDeepStrictEqual(candidate.sources, finalProof.sources) || requirePhase2 && (candidate.contractPhase !== "p2" ||
           candidate.phase2ContractManifestSha256 !== phase2.phase2ContractManifestSha256 ||
           candidate.frontendMigration?.phase2ContractManifestSha256 !== phase2.phase2ContractManifestSha256 || candidate.frontendMigration?.contractPhase !== "p2"))
         throw new Error("Candidate source changed after harness");

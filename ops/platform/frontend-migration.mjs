@@ -1,3 +1,4 @@
+import { hasCandidateSourceApproval } from "./source-policy.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, lstatSync, fstatSync, readSync, realpathSync, openSync, closeSync, writeFileSync, fsyncSync, linkSync, unlinkSync, constants, existsSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
@@ -95,7 +96,7 @@ export function prepareFrontendMigration(candidate, job, baseline, artifact = un
   if (profile && (candidate?.version !== 3 || job?.version !== 2)) throw new QualificationTargetProfileError("QUALIFICATION_TARGET_PROFILE_REQUIRED");
   demand(!profile || candidate.environment === "staging", "QUALIFICATION_TARGET_PROFILE_POLICY_REFUSED");
   demand(candidate?.version === (profile ? 3 : 2) && candidate.integration?.state === "passed" &&
-    candidate.sourceApproval?.mode === "single-operator-dispatch" && candidate.sourceApproval.operatorGithubUserId === "8996309" &&
+    hasCandidateSourceApproval(candidate) &&
     candidate.sources?.frontend?.repository === "https://github.com/princessdardan/lash-her-frontend.git" &&
     candidate.sources.frontend.requiredChecks === "passed", "QUALIFIED_CANDIDATE_REQUIRED");
   demand(job?.version === (profile ? 2 : 1) && job.operator === "Dardan" && ["staging", "production"].includes(job.environment) && job.environment === candidate.environment &&

@@ -1,4 +1,5 @@
 // Explicit staging certification component. No ambient credentials or automatic reopening.
+import { hasCandidateSourceApproval } from "./source-policy.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, readFileSync, writeFileSync, fsyncSync, linkSync, unlinkSync, existsSync } from "node:fs";
@@ -511,7 +512,7 @@ export function prepareP2LifecycleNativePlan(candidate, input, expectedProfile) 
       profileFields = { qualificationTargetProfile };
     }
     demand(candidate?.version === (expectedProfile === undefined ? 2 : 3) && candidate.environment === "staging" && candidate.contractPhase === "p2" && candidate.integration?.state === "passed" &&
-      candidate.sourceApproval?.mode === "single-operator-dispatch" && candidate.sourceApproval.operatorGithubUserId === "8996309" &&
+      hasCandidateSourceApproval(candidate) &&
       candidate.workload?.projectId === P2_LIFECYCLE_NATIVE_PROJECT && candidate.workload.environment === "production" &&
       candidate.sources?.frontend?.repository === "https://github.com/princessdardan/lash-her-frontend.git" && candidate.sources.frontend.requiredChecks === "passed" &&
       digest(candidate.sources.frontend.commit, 40) && /^sha256:[a-f0-9]{64}$/u.test(candidate.phase2ContractManifestSha256 ?? "") &&

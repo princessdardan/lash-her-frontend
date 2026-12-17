@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit operator migration execution; no source builds or traffic activation."""
 import argparse
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -240,6 +241,52 @@ def write_exact_bytes(directory, name, raw):
         temporary.unlink(missing_ok=True)
 
 
+def has_source_ci_receipt(release):
+    approval = release.get("sourceApproval", {})
+    if not isinstance(approval, dict):
+        return False
+    if approval.get("mode") == "single-operator-dispatch":
+        return approval.get("operatorGithubUserId") == "8996309"
+    revisions = release.get("phase2ContractRevisions")
+    if (approval.get("mode") != "trusted-main-ci" or "operatorGithubUserId" in approval
+            or release.get("contractPhase") != "p2" or not isinstance(revisions, dict)
+            or set(revisions) != {"course", "community", "enrollmentEvent"}
+            or not all(source_commit(sha) for sha in revisions.values())
+            or revisions["enrollmentEvent"] != revisions["community"]):
+        return False
+    run_id, attempt, verified_at = (approval.get(field) for field in ("runId", "runAttempt", "verifiedAt"))
+    if (not isinstance(run_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", run_id)
+            or type(attempt) is not int or not 1 <= attempt <= 9007199254740991
+            or not isinstance(verified_at, str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", verified_at)):
+        return False
+    try:
+        datetime.fromisoformat(verified_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    sources, workflow = release.get("sources"), release.get("buildWorkflow")
+    if not isinstance(sources, dict) or not isinstance(workflow, dict) or not isinstance(sources.get("frontend"), dict):
+        return False
+    if (workflow.get("repository") != "princessdardan/lash-her-frontend" or workflow.get("ref") != "refs/heads/main"
+            or not source_commit(workflow.get("commit")) or workflow["commit"] != sources["frontend"].get("commit")
+            or workflow.get("runId") != run_id or workflow.get("attempt") != str(attempt)):
+        return False
+    trigger = approval.get("trigger")
+    if not isinstance(trigger, dict) or trigger.get("source") not in ("frontend", "course", "community"):
+        return False
+    name = trigger["source"]
+    source = sources.get(name)
+    return (isinstance(source, dict) and trigger.get("event") == ("workflow_run" if name == "frontend" else "repository_dispatch")
+            and isinstance(trigger.get("actorGithubUserId"), str)
+            and re.fullmatch(r"[1-9][0-9]{0,19}", trigger["actorGithubUserId"]) is not None
+            and source_commit(trigger.get("commit")) and trigger["commit"] == source.get("commit")
+            and isinstance(trigger.get("ciRunId"), str)
+            and re.fullmatch(r"[1-9][0-9]{0,19}", trigger["ciRunId"]) is not None
+            and trigger["ciRunId"] == source.get("ciRunId")
+            and type(trigger.get("ciAttempt")) is int and trigger["ciAttempt"] > 0
+            and trigger["ciAttempt"] == source.get("ciAttempt") and source.get("ciEvent") == "push")
+
+
 def make_plan(bundle, *, expected_profile=None):
     expected = profile_context(expected_profile)
     demand(bundle.is_dir() and not bundle.is_symlink(), "BUNDLE_DIRECTORY_REQUIRED")
@@ -250,8 +297,7 @@ def make_plan(bundle, *, expected_profile=None):
            and isinstance(release_id, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", release_id), "RELEASE_IDENTITY_REFUSED")
     demand(digest(release.get("contractManifestSha256")) and release.get("integration", {}).get("state") == "passed", "QUALIFIED_CANDIDATE_REQUIRED")
     contract_identity(release)
-    approval = release.get("sourceApproval", {})
-    demand(approval.get("mode") == "single-operator-dispatch" and approval.get("operatorGithubUserId") == "8996309", "SOURCE_CI_RECEIPT_REQUIRED")
+    demand(has_source_ci_receipt(release), "SOURCE_CI_RECEIPT_REQUIRED")
     for name, repository in (("frontend", "lash-her-frontend"), ("course", "lash-her-course-api"), ("community", "lash-her-community-api")):
         source = release.get("sources", {}).get(name, {})
         demand(source.get("repository") == f"https://github.com/princessdardan/{repository}.git"

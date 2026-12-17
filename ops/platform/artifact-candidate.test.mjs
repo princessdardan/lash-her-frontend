@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertBuilderSource, assertSbom, qualifyHarness, assertCandidateSourceApproval, bindStagingCandidateProfile, ARTIFACT_COMPONENTS, verifyFrontendSchemaSummary, verifyArtifactRuntime } from "./artifact-candidate.mjs";
+import { assertBuilderSource, assertSbom, qualifyHarness, assertCandidateSourceApproval, bindStagingCandidateProfile,
+  ARTIFACT_COMPONENTS, bindFrontendSchemaEvidence, hasFrontendCiSchemaSummary, verifyFrontendSchemaSummary,
+  verifyArtifactRuntime } from "./artifact-candidate.mjs";
 import { verifyReleaseInputs } from "./release-inputs.mjs";
 import { sourceFixture } from "./release-inputs.fixture.mjs";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -24,6 +26,38 @@ test("frontend CI schema evidence must match source SQL, contracts and the full 
   artifact.phase2ContractManifestSha256 = summary.phase2ContractManifestSha256 = `sha256:${"b".repeat(64)}`;
   assert.doesNotThrow(() => verifyFrontendSchemaSummary(summary, artifact, "a".repeat(40)));
   for (const value of [undefined, `sha256:${"c".repeat(64)}`]) assert.throws(() => verifyFrontendSchemaSummary({ ...summary, phase2ContractManifestSha256: value }, artifact, "a".repeat(40)));
+});
+
+test("only a proven missing or expired CI schema artifact selects a fresh candidate rehearsal", async () => {
+  const source = { ciRunId: "100", commit: "a".repeat(40) };
+  const artifact = { name: "frontend-operator-schema-summary", expired: false, size_in_bytes: 100,
+    workflow_run: { id: 100, head_sha: source.commit, head_branch: "main", repository_id: 1114139712, head_repository_id: 1114139712 } };
+  const check = (artifacts, total_count = artifacts.length) => hasFrontendCiSchemaSummary(source, async path => {
+    assert.match(path, /\/actions\/runs\/100\/artifacts\?name=frontend-operator-schema-summary/u);
+    return { artifacts, total_count };
+  });
+  assert.equal(await check([artifact]), true);
+  assert.equal(await check([]), false);
+  assert.equal(await check([{ ...artifact, expired: true }]), false);
+  await assert.rejects(check([artifact, artifact]), /Ambiguous/u);
+  await assert.rejects(check([artifact], 3), /history unavailable/u);
+  await assert.rejects(check([{ ...artifact, workflow_run: { ...artifact.workflow_run, id: 101 } }]), /Exact frontend/u);
+  await assert.rejects(hasFrontendCiSchemaSummary(source, async () => { throw new Error("unavailable"); }), /unavailable/u);
+});
+
+test("an expired summary can use the exact candidate rehearsal while wrong source, digest or schema refuses", () => {
+  const candidate = {}, report = frontendRehearsalFixture(candidate), artifact = candidate.frontendMigration;
+  const bound = (summary, rehearsal = report, digest = report.migrationImageDigest) =>
+    bindFrontendSchemaEvidence(summary, rehearsal, artifact, "a".repeat(40), digest);
+  const fallback = bound(undefined);
+  assert.equal(fallback.schemaBaselines[18], report.schemaBaselineSha256);
+  assert.match(fallback.candidateRehearsalSha256, /^sha256:/u);
+  assert.equal(fallback.ciSummarySha256, undefined);
+  assert.match(bound(JSON.stringify(report)).ciSummarySha256, /^sha256:/u);
+  assert.throws(() => bound(JSON.stringify({ ...report, schemaBaselineSha256: "f".repeat(64) })), /baseline mismatch/u);
+  assert.throws(() => bound(JSON.stringify({ ...report, sourceCommit: "f".repeat(40) })), /CI schema summary required/u);
+  assert.throws(() => bound(undefined, { ...report, packagedCliVerified: false }), /CI schema summary required/u);
+  assert.throws(() => bound(undefined, report, `sha256:${"e".repeat(64)}`), /Exact candidate frontend migration rehearsal/u);
 });
 
 test("builder evidence requires the exact repository and source revision", () => {

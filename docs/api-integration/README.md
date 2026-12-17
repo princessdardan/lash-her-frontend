@@ -14,6 +14,8 @@ Start with the [current checkpoint](current-state.md) for production and rollbac
 
 Older release packets describe their own deployment and time window. Do not replay a completed migration, switch, role handoff or approval. Confirm the current topology and writer before operating on a shared target.
 
+See the [automatic candidate setup](automatic-release-coordination-setup.md) for the GitHub settings and activation order for Phase 1.
+
 ## Change and handoff discipline
 
 Keep the execution tracker in the frontend and the product scope synchronized across the three repositories. The local LaunchAgent runs the [sync script](../../scripts/sync-api-integration-docs.py) each minute. Its state, log and pending conflicts live under `~/Library/Application Support/Lash Her API Docs/`. Preserve unresolved edits until they are reconciled. For a new workspace, initialize the script with the frontend plan and tracker in place and a dedicated state directory.

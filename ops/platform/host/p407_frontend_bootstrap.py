@@ -52,11 +52,10 @@ def private_path(path):
 
 def frontend_bundle(bundle):
     release = migrate.read_json(bundle, "release.candidate.json", expected_profile=PROFILE)
-    approval = release["sourceApproval"]
     expect(release["environment"] == "staging" and
            re.fullmatch(r"p4-07-[a-z0-9-]{1,58}", release["releaseId"]) and
            release["integration"]["state"] == "passed" and
-           approval["mode"] == "single-operator-dispatch" and approval["operatorGithubUserId"] == "8996309")
+           migrate.has_source_ci_receipt(release))
     for service, repository in (("frontend", "lash-her-frontend"), ("course", "lash-her-course-api"),
                                 ("community", "lash-her-community-api")):
         source = release["sources"][service]

@@ -28,6 +28,10 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   assert.equal(steps[preflight].run, "node scripts/ci-image-inputs.mjs frontend --preflight");
   assert.equal(steps[install].if, "${{ steps.image-preflight.outputs.changed != 'false' }}");
   assert.equal(steps[selector].run, "node scripts/ci-image-inputs.mjs frontend");
+  const summary = steps.find(step => step.with?.name === "frontend-operator-schema-summary");
+  assert.equal(summary.if, "${{ steps.image-inputs.outputs.changed == 'true' }}");
+  assert.match(summary.with.path, /frontend-schema-summary\.json/u);
+  assert.equal(summary.with["if-no-files-found"], "error");
   const rehearsal = ci.jobs["quality-and-unit"].steps.find(step => step.run === "python3 ops/platform/host/frontend_transfer_test.py --pull");
   assert.ok(rehearsal && !rehearsal.if && !ci.jobs["quality-and-unit"].if);
   const gate = ci.jobs.browser.steps.find(step => step.name === "Require expected CI dependency results");
@@ -102,13 +106,14 @@ test("image qualification follows the changed inputs and full release dispatch",
     });
     assert.deepEqual(results, [install, ...expected, app].map(changed => `changed=${changed}`));
   };
-  const push = (before, after, expected, install) => check("push", { before, after }, expected, install);
+  const push = (before, after, expected, install) => check("push", { before, after, ref: "refs/heads/staging" }, expected, install);
 
   git("init", "-q");
   try {
     const initial = commit(workflowPath, workflow);
     const documentation = commit("API-INTEGRATION-EXECUTION.md", "Documentation only\n");
     push(initial, documentation, [false, false]);
+    check("push", { before: initial, after: documentation, ref: "refs/heads/main" }, [true, false]);
     const ui = commit("src/app/page.tsx", "export default function Page() { return null; }\n");
     push(documentation, ui, [false, false]);
     const transfer = commit("ops/platform/host/frontend_transfer.py", "# transfer\n");
