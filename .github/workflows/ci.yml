@@ -395,6 +395,9 @@ jobs:
           '
       - run: npm run test:staging-release
       - run: node --test scripts/ci-image-inputs.test.mjs
+      - name: Rehearse single-writer transfer on isolated PostgreSQL 18
+        timeout-minutes: 5
+        run: python3 ops/platform/host/frontend_transfer_test.py --pull
       - run: npx tsc --noEmit
       - run: npm run lint
       - run: npm run test:unit
