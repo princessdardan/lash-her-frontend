@@ -20,6 +20,16 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
     assert(ci.jobs.browser.needs.includes(name));
   }
   assert.equal(ci.jobs.browser.if, "${{ !cancelled() }}");
+  const steps = ci.jobs["frontend-operator-migrations"].steps;
+  const preflight = steps.findIndex(step => step.id === "image-preflight");
+  const install = steps.findIndex(step => step.run === "npm ci");
+  const selector = steps.findIndex(step => step.id === "image-inputs");
+  assert.ok(preflight >= 0 && preflight < install && install < selector);
+  assert.equal(steps[preflight].run, "node scripts/ci-image-inputs.mjs frontend --preflight");
+  assert.equal(steps[install].if, "${{ steps.image-preflight.outputs.changed != 'false' }}");
+  assert.equal(steps[selector].run, "node scripts/ci-image-inputs.mjs frontend");
+  const rehearsal = ci.jobs["quality-and-unit"].steps.find(step => step.run === "python3 ops/platform/host/frontend_transfer_test.py --pull");
+  assert.ok(rehearsal && !rehearsal.if && !ci.jobs["quality-and-unit"].if);
   const gate = ci.jobs.browser.steps.find(step => step.name === "Require expected CI dependency results");
   assert.equal(gate.env.EXPECTED_PLATFORM_RESULT, "${{ github.event_name == 'pull_request' && 'skipped' || 'success' }}");
   const check = (expected, migration, platform, dependencies = "true") =>
@@ -49,19 +59,23 @@ test("image qualification follows the changed inputs and full release dispatch",
       "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Test input");
     return git("rev-parse", "HEAD");
   };
-  const check = (type, event, expected) => {
+  // Copy outside the project's dependency tree. The preflight must work
+  // before npm ci, even on a runner that has never installed yaml.
+  const standalone = join(cwd, "preflight.mjs");
+  writeFileSync(standalone, readFileSync(script));
+  const check = (type, event, expected, install = expected[0]) => {
     const eventPath = join(cwd, "event.json"), output = join(cwd, "output");
     writeFileSync(eventPath, JSON.stringify(event));
-    const results = ["frontend", "gateway"].map(target => {
+    const results = [[standalone, "frontend", "--preflight"], [script, "frontend"], [script, "gateway"]].map(args => {
       writeFileSync(output, "");
-      execFileSync(process.execPath, [script, target], {
+      execFileSync(process.execPath, args, {
         cwd, env: { ...process.env, GITHUB_EVENT_NAME: type, GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: output },
       });
       return readFileSync(output, "utf8").trim();
     });
-    assert.deepEqual(results, expected.map(changed => `changed=${changed}`));
+    assert.deepEqual(results, [install, ...expected].map(changed => `changed=${changed}`));
   };
-  const push = (before, after, expected) => check("push", { before, after }, expected);
+  const push = (before, after, expected, install) => check("push", { before, after }, expected, install);
 
   git("init", "-q");
   try {
@@ -70,16 +84,35 @@ test("image qualification follows the changed inputs and full release dispatch",
     push(initial, documentation, [false, false]);
     const ui = commit("src/app/page.tsx", "export default function Page() { return null; }\n");
     push(documentation, ui, [false, false]);
+    const transfer = commit("ops/platform/host/frontend_transfer.py", "# transfer\n");
+    const rehearsal = commit("ops/platform/host/frontend_transfer_test.py", "# rehearsal\n");
+    const guide = commit("ops/platform/source-gate.md", "Guide\n");
+    push(ui, transfer, [false, false]);
+    push(transfer, rehearsal, [false, false]);
+    push(ui, guide, [false, false]);
+    const ledger = commit("ops/platform/frontend-admission.sql", "-- ledger\n");
+    push(ui, ledger, [true, false]);
+    const fixture = commit("ops/platform/host/p2_rotation_owned_rehearsal_test.py", "# fixture\n");
+    push(ledger, fixture, [true, false]);
+    const prewarm = commit("ops/platform/prewarm-candidate-runtime.mjs", "// runtime verifier\n");
+    push(fixture, prewarm, [true, true]);
     const gateway = commit("ops/gateway/server.mjs", "// gateway\n");
-    push(ui, gateway, [false, true]);
+    push(prewarm, gateway, [false, true]);
     const migration = commit("drizzle/0001_fixture.sql", "-- migration\n");
     push(gateway, migration, [true, false]);
     const runtime = commit("ops/gateway/runtime/node-inputs.lock.json", "{}\n");
     push(migration, runtime, [true, true]);
     const workflowComment = commit(workflowPath, workflow + "\n# CI routing comment\n");
-    push(runtime, workflowComment, [false, false]);
+    push(runtime, workflowComment, [false, false], true);
     const scanConfig = commit(workflowPath, workflow.replace("tags: lash-her-gateway:ci", "tags: lash-her-gateway:ci-next"));
-    push(workflowComment, scanConfig, [false, true]);
+    push(workflowComment, scanConfig, [false, true], true);
+    const both = commit(workflowPath, workflow.replace("tags: lash-her-frontend-migration:ci", "tags: lash-her-frontend-migration:ci-next"));
+    push(scanConfig, both, [true, true]);
+    const migrationTest = commit("ops/platform/Dockerfile.frontend-migration-test", "FROM scratch\n");
+    push(both, migrationTest, [true, false]);
+    git("rm", "ops/platform/frontend-admission.sql");
+    const removal = commit("ops/platform/host/frontend_transfer.py", "# revised transfer\n");
+    push(migrationTest, removal, [true, false]);
 
     git("checkout", "--detach", ui);
     const prHead = commit("docs/guide.md", "A PR based on an earlier commit\n");

@@ -27,7 +27,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Check for migration inputs before installing dependencies
+        id: image-preflight
+        run: node scripts/ci-image-inputs.mjs frontend --preflight
       - run: npm ci
+        if: ${{ steps.image-preflight.outputs.changed != 'false' }}
       - name: Detect frontend image qualification inputs
         id: image-inputs
         run: node scripts/ci-image-inputs.mjs frontend

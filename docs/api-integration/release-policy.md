@@ -6,6 +6,12 @@ For new releases, use the [source publication workflow](../../ops/platform/sourc
 
 Feature development uses the existing local and staging test paths. Use the normal CI, deployment and migration output directly. A standalone evidence packet, manually assembled manifest or additional receipt is unnecessary. Keep the previous deployable versions and settings available for rollback.
 
+### CI image checks
+
+Pull requests and branch pushes run the isolated PostgreSQL 18 writer transfer rehearsal. On pushes to `main` or `staging`, CI compares the previous and new branch tips. The [image selector](../../scripts/ci-image-inputs.mjs) skips the migration dependency install for clearly unrelated changes. Workflow edits require the install so CI can compare build and scan configuration. The transfer library and its test alone trigger neither image build. A mixed change still runs all checks for every affected image.
+
+Migration inputs trigger the frontend image and PostgreSQL fixtures. Shared runtime changes trigger both images. An unavailable comparison or an explicit manual **CI** run selects both images. For fresh release evidence, dispatch **CI** on the exact `main` revision and check its results before publishing a candidate. The required job names stay the same even when individual image steps are skipped.
+
 ## Staging: review, release, verify
 
 The [active execution queue](../../API-INTEGRATION-EXECUTION.md#active-staging-work) selects routine protected staging updates. Brief staging downtime is acceptable. Both admission gates stay off. Keep learner access, legacy import, new business schedules and feature activation on hold. Preserve the existing storefront, Lightsail writer and production schedules.
