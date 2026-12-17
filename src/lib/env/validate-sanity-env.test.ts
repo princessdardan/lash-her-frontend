@@ -269,6 +269,27 @@ test("loads local public Sanity values from .env.local", () => {
   }
 });
 
+test("Preview accepts a staging reader without a Sanity writer", () => {
+  const env: Record<string, string> = {
+    ...launchEnv,
+    VERCEL_ENV: "preview",
+    NEXT_PUBLIC_SANITY_PROJECT_ID: SANITY_PROJECT_BINDINGS.stagingProjectId,
+    NEXT_PUBLIC_SANITY_DATASET: "staging-2026-05-10",
+  };
+  delete env.SANITY_WRITE_TOKEN;
+  assert.equal(runValidator(env).status, 0);
+});
+
+test("Preview rejects the production project with the staging dataset", () => {
+  const result = runValidator({
+    ...launchEnv,
+    VERCEL_ENV: "preview",
+    NEXT_PUBLIC_SANITY_DATASET: "staging-2026-05-10",
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.combinedOutput, /NEXT_PUBLIC_SANITY_PROJECT_ID/);
+});
+
 test("validates preview launch environment", () => {
   const result = runValidator({
     ...launchEnv,

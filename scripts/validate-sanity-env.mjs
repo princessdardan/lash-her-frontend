@@ -26,7 +26,6 @@ const publicSanityEnvVars = [
 
 const launchEnvVars = [
   "SANITY_API_READ_TOKEN",
-  "SANITY_WRITE_TOKEN",
   "SANITY_WEBHOOK_SECRET",
   "AUTH_SECRET",
   "AUTH_GOOGLE_ID",
@@ -163,6 +162,7 @@ const requiredEnvVars = requiresLaunchCredentials
   ? [
       ...publicSanityEnvVars,
       ...launchEnvVars,
+      ...(vercelEnv === "production" ? ["SANITY_WRITE_TOKEN"] : []),
       ...(!lightsailBuild || dedicatedProductionBinding ? [databaseUrlName] : []),
       ...(isSquareServiceBookingEnabled && !isPaymentMockMode
         ? squareLaunchEnvVars

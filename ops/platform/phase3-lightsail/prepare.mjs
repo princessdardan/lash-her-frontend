@@ -43,7 +43,7 @@ assert.equal(execFileSync("git", ["-C", operatorRoot, "status", "--porcelain"], 
   "Frontend operator checkout must be clean");
 execFileSync("gh", ["attestation", "verify", join(bundle, "build.candidate.json"), "--repo", "princessdardan/lash-her-frontend",
   "--signer-workflow", "princessdardan/lash-her-frontend/.github/workflows/platform-artifacts.yml",
-  "--signer-digest", frontendRevision, "--source-digest", frontendRevision, "--source-ref", "refs/heads/staging",
+  "--signer-digest", frontendRevision, "--source-digest", frontendRevision, "--source-ref", "refs/heads/main",
   "--deny-self-hosted-runners", "--bundle", attestationBundle], { stdio: ["ignore", "ignore", "inherit"], timeout: 60_000 });
 assert.equal(digest(file("build.candidate.json")), digest(candidateBytes), "Candidate changed during verification");
 assert.equal(candidate.version, 3);

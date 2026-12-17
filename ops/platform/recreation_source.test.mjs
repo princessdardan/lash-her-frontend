@@ -9,12 +9,12 @@ import {verifyOperatorCi,verifyExactHeadWorkflow,readOperatorSourceFiles,readPro
 import {REQUIRED_SOURCE_JOBS} from "./source-policy.mjs";
 
 function fixture() {
-  const sourceCommit="a".repeat(40),branch="codex/p1-owned-recreation";
+  const sourceCommit="a".repeat(40),branch="main";
   const workflowBytes=Buffer.from(JSON.stringify({name:"CI",jobs:{owned:{steps:[{
     uses:"actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",with:{ref:"${{ github.event.pull_request.head.sha || github.sha }}","persist-credentials":false}}]}}}));
   const repo={full_name:"princessdardan/lash-her-frontend",id:1114139712,owner:{id:8996309},private:false};
   const run={id:1234,run_number:22,run_attempt:1,head_sha:sourceCommit,head_branch:branch,repository:repo,head_repository:repo,
-    actor:{id:8996309},path:".github/workflows/ci.yml",event:"pull_request",status:"completed",conclusion:"success"};
+    actor:{id:8996309},path:".github/workflows/ci.yml",event:"push",status:"completed",conclusion:"success"};
   const jobs=REQUIRED_SOURCE_JOBS.frontend.map(name=>({name,status:"completed",conclusion:"success"}));
   const calls=[];
   const api=async path=> {
@@ -28,14 +28,14 @@ function fixture() {
   };
   return {sourceCommit,branch,workflowBytes,repo,run,jobs,calls,api};
 }
-test("supplemental source proof binds current canonical PR head, every required job and exact workflow bytes",async()=> {
+test("supplemental source proof binds current canonical main head, every required job and exact workflow bytes",async()=> {
   const f=fixture(),result=await verifyOperatorCi(f);
   assert.equal(result.requiredChecks,"passed");assert.equal(result.sourceCommit,f.sourceCommit);
-  assert.equal(result.applicationCandidateRebuilt,false);assert.equal(result.ciEvent,"pull_request");
+  assert.equal(result.applicationCandidateRebuilt,false);assert.equal(result.ciEvent,"push");
   assert.equal(f.calls.filter(path=>path.includes("/branches/")).length,2);
 });
 test("forked source, wrong actor, failed or skipped jobs and missing workflow refuse",async()=> {
-  for(const change of [f=>{f.run.head_repository={...f.repo,full_name:"outsider/fork"};},f=>{f.run.actor.id=1;},
+  for(const change of [f=>{f.branch="codex/rehearsal";},f=>{f.run.event="pull_request";},f=>{f.run.head_repository={...f.repo,full_name:"outsider/fork"};},f=>{f.run.actor.id=1;},
     f=>{f.jobs[0].conclusion="skipped";},f=>{f.jobs.splice(0,1);},f=>{f.run.conclusion="failure";},
     f=>{f.workflowBytes=Buffer.from("substituted workflow");}]) {
     const f=fixture();change(f);await assert.rejects(verifyOperatorCi(f));

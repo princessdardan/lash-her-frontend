@@ -27,7 +27,7 @@ export function verifyExactHeadWorkflow(raw) {
 }
 export async function verifyOperatorCi({api,sourceCommit,branch,workflowBytes}) {
   assert.match(sourceCommit,/^[a-f0-9]{40}$/u);
-  assert.match(branch,/^(?:main|staging|codex\/[a-z0-9][a-z0-9./_-]{0,110})$/u);
+  assert.equal(branch,"main");
   const prefix="/repos/"+repository;
   const metadata=await api(prefix);
   assert.equal(metadata.full_name,repository);assert.equal(String(metadata.id),SOURCE_REPOSITORY_IDS.frontend);
@@ -43,7 +43,7 @@ export async function verifyOperatorCi({api,sourceCommit,branch,workflowBytes}) 
   assert.equal(run.repository?.full_name,repository);assert.equal(String(run.repository?.id),SOURCE_REPOSITORY_IDS.frontend);
   assert.equal(run.head_repository?.full_name,repository);assert.equal(String(run.head_repository?.id),SOURCE_REPOSITORY_IDS.frontend);
   assert.equal(String(run.actor?.id),SOURCE_OPERATOR_ID);
-  assert.equal(run.path,".github/workflows/ci.yml");assert.ok(["push","pull_request","workflow_dispatch"].includes(run.event));
+  assert.equal(run.path,".github/workflows/ci.yml");assert.ok(["push","workflow_dispatch"].includes(run.event));
   assert.equal(run.status,"completed");assert.equal(run.conclusion,"success","Latest operator-source CI must pass");
   const jobs=await api(prefix+`/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
   assert.ok(Array.isArray(jobs.jobs)&&jobs.jobs.length===jobs.total_count&&jobs.total_count<=100

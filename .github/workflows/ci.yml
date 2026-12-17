@@ -982,7 +982,6 @@ jobs:
           NEXT_PUBLIC_SANITY_PROJECT_ID: 7o23yrvk
           NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
-          SANITY_API_READ_TOKEN: ${{ secrets.SANITY_API_READ_TOKEN }}
   browser-tests:
     name: browser (${{ matrix.browser }})
     # The locked Playwright 1.59.1 distribution has no Ubuntu 26.04 browsers.
@@ -1067,7 +1066,6 @@ jobs:
           NEXT_PUBLIC_SANITY_PROJECT_ID: 7o23yrvk
           NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
-          SANITY_API_READ_TOKEN: ${{ secrets.SANITY_API_READ_TOKEN }}
       - name: Upload browser report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

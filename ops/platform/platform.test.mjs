@@ -325,7 +325,10 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
   const finalCheckIndex = steps.findIndex((step) => step.run?.includes("source-checks.final.json"));
   const qualificationIndex = steps.findIndex((step) => step.run?.includes("artifact-candidate.mjs --harness"));
   assert.ok(harnessIndex > verifyIndex && finalCheckIndex > harnessIndex && qualificationIndex > finalCheckIndex);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.source_branch.options, ["main"]);
   assert.equal(workflow.on.workflow_dispatch.inputs.source_branch.default, "main");
+  assert.ok(workflow.jobs.candidate.if.includes("github.ref == 'refs/heads/main' && inputs.source_branch == 'main'"));
+  assert.ok(!workflow.jobs.candidate.if.includes("refs/heads/staging"));
   assert.ok(!JSON.stringify(workflow).includes("aws-actions/"));
 });
 

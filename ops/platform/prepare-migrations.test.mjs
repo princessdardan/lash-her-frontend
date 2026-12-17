@@ -191,8 +191,8 @@ test("real bundle CLI includes optional frontend bindings and refuses a substitu
       f.schemas.frontend = { status: "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS", postgresMajor: 18, providerTouched: false, schemaBaseline: baseline, contractPhase: "p2", phase2ContractManifestSha256: artifact.phase2ContractManifestSha256 };
       if (profiledCurrent) {
         f.candidate.approval.releaseId = f.candidate.releaseId;
-        f.candidate.buildWorkflow = { ref: "refs/heads/staging", commit: f.candidate.sources.frontend.commit };
-        f.candidate = bindStagingCandidateProfile(f.candidate, "refs/heads/staging");
+        f.candidate.buildWorkflow = { ref: "refs/heads/main", commit: f.candidate.sources.frontend.commit };
+        f.candidate = bindStagingCandidateProfile(f.candidate, "refs/heads/main");
         for (const carrier of [f.settings, f.settings.frontend, ...Object.values(f.settings.services)]) carrier.qualificationTargetProfile = current;
       }
       assert.doesNotThrow(() => (profiledCurrent ? prepareProfiledCurrentMigrationBundle : prepareMigrationBundle)(f.candidate, f.settings, f.schemas));

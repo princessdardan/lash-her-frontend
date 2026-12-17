@@ -81,6 +81,7 @@ async function processBackfill(execute: boolean): Promise<void> {
     projectId,
     token: sanityToken,
     useCdn: false,
+    requestTagPrefix: "lashher.ops.marketing-backfill",
   });
   const docs = await sanityClient.fetch<BackfillDocument[]>(SUBMISSION_QUERY);
   const records = docs

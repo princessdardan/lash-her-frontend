@@ -122,7 +122,7 @@ function candidateSourceContext(proof, environment, sourceRoot) {
 export function collectArtifactCandidate(directory, sourceRoot, environment = process.env) {
   const proof = JSON.parse(readFileSync(join(directory, "source-checks.json"), "utf8"));
   if (environment.GITHUB_REPOSITORY !== SOURCE_REPOSITORIES.frontend || environment.GITHUB_SHA !== proof.workflowSha ||
-      environment.GITHUB_REF !== proof.workflowRef || !["refs/heads/staging", "refs/heads/main"].includes(proof.workflowRef) ||
+      environment.GITHUB_REF !== proof.workflowRef || proof.workflowRef !== "refs/heads/main" ||
       !/^\d+$/u.test(environment.GITHUB_RUN_ID ?? "") || !/^\d+$/u.test(environment.GITHUB_RUN_ATTEMPT ?? "")) throw new Error("Verified coordinator context required");
   const phase2 = verifySourceCheckouts(sourceRoot, proof.sources, { requirePhase2: true });
   const sourceApproval = assertCandidateSourceApproval(proof, candidateSourceContext(proof, environment, sourceRoot), { requirePhase2: true });
@@ -204,7 +204,7 @@ export function qualifyHarness(candidate, report, reportBytes = JSON.stringify(r
 }
 
 export function bindStagingCandidateProfile(candidate, workflowRef) {
-  if (workflowRef !== "refs/heads/staging" || candidate.contractPhase !== "p2") return candidate;
+  if (workflowRef !== "refs/heads/main" || candidate.contractPhase !== "p2") return candidate;
   const profile = STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE;
   const selected = resolveQualificationTargetProfile(profile);
   const fields = ["sourceApproval", "integration", "workload", "approval", "frontendMigration"];

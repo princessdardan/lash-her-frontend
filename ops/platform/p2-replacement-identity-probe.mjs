@@ -144,7 +144,7 @@ export function requireReplacementIdentityHostReceipt(receipt, reviewed, execute
 
 async function verifyReviewedProbe(settings, source, prepared, confirmation) {
   const { plan, packet, original } = prepared;
-  demand(confirmation === plan.confirmation && source.branch === "staging");
+  demand(confirmation === plan.confirmation && source.branch === "main");
   const ci = await verifyOperatorCi({ api: githubSourceApi(process.env.PLATFORM_SOURCE_READ_TOKEN),
     sourceCommit: plan.sources.frontend, branch: source.branch, workflowBytes: source.workflowBytes });
   frontendPrivateReceiptDirectory(settings.results);

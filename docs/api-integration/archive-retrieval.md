@@ -8,7 +8,7 @@ A fresh clone contains the [checkpoint](current-state.md), [production audit](pr
 
 ### Release and fallback
 
-Use the [current pair](current-state.md#production-and-rollback) and the [single-writer transfer procedure](frontend-writer-transfer.md). Preserve managed Square intake, one replay owner, all nine schedules and accepted writes. Keep checkout open. Application rollback keeps Lightsail authoritative. Database restoration requires a separate incident decision.
+Use the [current pair](current-state.md#production-and-rollback) and the [proposed single-writer transfer procedure](frontend-writer-transfer.md). Preserve managed Square intake, one replay owner, all nine schedules and accepted writes. Keep checkout open. Application rollback keeps Lightsail authoritative. Database restoration requires a separate incident decision.
 
 The table below records historical build inputs. The December 17 pair supersedes these candidates. Retain the previous deployments with writer admission disabled.
 
