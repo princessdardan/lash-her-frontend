@@ -1,3 +1,4 @@
+import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 import "server-only";
 import { recordCheckoutConsent } from "@/lib/highlevel/checkout-consent";
 import type { CheckoutMarketing } from "@/lib/highlevel/contract";
@@ -13,6 +14,7 @@ import {
   isNotNull,
   isNull,
   lte,
+  notExists,
   notInArray,
   or,
   sql,
@@ -33,6 +35,7 @@ import { getCheckoutSecretEncryptionKey } from "@/sanity/env";
 import {
   checkoutOrders,
   checkoutPaymentEvents,
+  customerEmailOutbox,
   orderPaymentObligations,
   productShipments,
 } from "@/lib/private-db/schema";
@@ -1629,12 +1632,35 @@ export async function findUncapturedSquareCommerceOrders(input: {
 export async function markSquareCommerceOrderCaptured(
   orderReference: string,
   squarePaymentId: string,
+  db: ReturnType<typeof getPrivateDb> = getPrivateDb(),
 ): Promise<void> {
   await setSquareCommerceOrderProviderStatus(
     orderReference,
     squarePaymentId,
     SQUARE_CAPTURED_PROVIDER_STATUS,
+    db,
   );
+}
+
+/** Record verified training-card capture without clearing a concurrent terminal hold. */
+export async function markSquareTrainingCardOrderCaptured(
+  orderReference: string,
+  squarePaymentId: string,
+): Promise<boolean> {
+  const rows = await getPrivateDb()
+    .update(checkoutOrders)
+    .set({ providerStatus: SQUARE_CAPTURED_PROVIDER_STATUS, updatedAt: new Date() })
+    .where(and(
+      eq(checkoutOrders.orderId, orderReference),
+      eq(checkoutOrders.paymentProvider, "square"),
+      eq(checkoutOrders.purpose, "training"),
+      eq(checkoutOrders.providerPaymentId, squarePaymentId),
+      eq(checkoutOrders.status, "paid"),
+      sql`${checkoutOrders.providerMetadata}->>'flow' = 'training_square_card'`,
+      sql`${checkoutOrders.providerStatus} is distinct from ${SQUARE_UNCOLLECTED_PROVIDER_STATUS}`,
+    ))
+    .returning({ id: checkoutOrders.id });
+  return rows.length === 1;
 }
 
 /**
@@ -1653,8 +1679,9 @@ export async function markSquareCommerceOrderCaptured(
 export async function markSquareCommerceOrderUncollected(
   orderReference: string,
   squarePaymentId: string,
+  db: ReturnType<typeof getPrivateDb> = getPrivateDb(),
 ): Promise<void> {
-  await getPrivateDb().transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     const now = new Date();
     const [order] = await tx
       .select({
@@ -1675,7 +1702,10 @@ export async function markSquareCommerceOrderUncollected(
       .for("update")
       .limit(1);
     // No matching paid order (already reconciled or changed) — nothing to do.
-    if (!order) return;
+    if (!order) {
+      markWriterOperationUncertain();
+      return;
+    }
 
     // Gate the shipment hold + alert on the first quarantine so a re-run of the
     // sweep neither re-holds an in-transit shipment nor re-alerts.
@@ -1739,8 +1769,9 @@ async function setSquareCommerceOrderProviderStatus(
   orderReference: string,
   squarePaymentId: string,
   providerStatus: string,
+  db: ReturnType<typeof getPrivateDb>,
 ): Promise<void> {
-  await getPrivateDb()
+  const rows = await db
     .update(checkoutOrders)
     .set({ providerStatus, updatedAt: new Date() })
     .where(
@@ -1750,7 +1781,9 @@ async function setSquareCommerceOrderProviderStatus(
         eq(checkoutOrders.providerPaymentId, squarePaymentId),
         eq(checkoutOrders.status, "paid"),
       ),
-    );
+    )
+    .returning({ id: checkoutOrders.id });
+  if (rows.length !== 1) markWriterOperationUncertain();
 }
 
 export async function claimSquareInvoiceWebhookEvent(
@@ -1831,7 +1864,7 @@ export async function enqueuePaidProductOrderConfirmationEmail(input: {
       .returning();
     if (!claimedOrder) return null;
     const payload = toProductOrderConfirmationEmailRecord(claimedOrder);
-    await enqueueCustomerEmail(
+    const queued = await enqueueCustomerEmail(
       {
         kind: "product_order_confirmation",
         orderDatabaseId: claimedOrder.id,
@@ -1842,6 +1875,7 @@ export async function enqueuePaidProductOrderConfirmationEmail(input: {
       },
       tx,
     );
+    if (!queued) markWriterOperationUncertain();
     return payload;
   });
 }
@@ -1852,7 +1886,24 @@ export async function listPaidProductOrdersMissingConfirmationOutbox(
   } = {},
 ): Promise<string[]> {
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
-  const rows = await getPrivateDb()
+  const db = getPrivateDb();
+  // Active outbox jobs already belong to the worker. Terminal jobs without
+  // an order receipt still need the existing reconciliation checks.
+  const existingConfirmation = db
+    .select({ id: customerEmailOutbox.id })
+    .from(customerEmailOutbox)
+    .where(
+      and(
+        eq(customerEmailOutbox.orderId, checkoutOrders.id),
+        eq(customerEmailOutbox.kind, "product_order_confirmation"),
+        inArray(customerEmailOutbox.status, ["queued", "sending", "failed"]),
+        eq(
+          customerEmailOutbox.providerIdempotencyKey,
+          sql`'product-confirmation:' || ${checkoutOrders.orderId}`,
+        ),
+      ),
+    );
+  const rows = await db
     .select({ orderId: checkoutOrders.orderId })
     .from(checkoutOrders)
     .where(
@@ -1860,6 +1911,7 @@ export async function listPaidProductOrdersMissingConfirmationOutbox(
         eq(checkoutOrders.status, "paid"),
         eq(checkoutOrders.purpose, "product"),
         isNull(checkoutOrders.productConfirmationEmailSentAt),
+        notExists(existingConfirmation),
       ),
     )
     .orderBy(checkoutOrders.updatedAt)
@@ -2197,7 +2249,14 @@ function createDrizzleCheckoutOrderRepository(): CheckoutOrderRepository {
       publicUrl,
       version,
     ) {
-      await getPrivateDb()
+      const db = getPrivateDb();
+      const matchingInvoice = and(
+        eq(checkoutOrders.orderId, orderId),
+        eq(checkoutOrders.paymentProvider, "square"),
+        eq(checkoutOrders.purpose, "training"),
+        eq(checkoutOrders.providerCheckoutId, invoiceId),
+      );
+      const recorded = await db
         .update(checkoutOrders)
         .set({
           providerCheckoutId: invoiceId,
@@ -2208,14 +2267,23 @@ function createDrizzleCheckoutOrderRepository(): CheckoutOrderRepository {
           providerStatus: "published",
           updatedAt: new Date(),
         })
-        .where(
-          and(
-            eq(checkoutOrders.orderId, orderId),
-            eq(checkoutOrders.paymentProvider, "square"),
-            // Publication retries must not overwrite a verified paid status.
-            eq(checkoutOrders.status, "pending"),
-          ),
-        );
+        .where(and(matchingInvoice, eq(checkoutOrders.status, "pending")))
+        .returning({ id: checkoutOrders.id });
+      if (recorded.length === 1) return;
+
+      // A verified payment can win the race with publication persistence.
+      // Its matching invoice identity proves publication without downgrading it.
+      const [paid] = await db
+        .select({ id: checkoutOrders.id })
+        .from(checkoutOrders)
+        .where(and(
+          matchingInvoice,
+          eq(checkoutOrders.status, "paid"),
+          eq(checkoutOrders.providerStatus, "paid"),
+          isNotNull(checkoutOrders.providerPaymentId),
+        ))
+        .limit(1);
+      if (!paid) markWriterOperationUncertain();
     },
 
     async markSquareInvoicePaid(orderId, paymentId) {

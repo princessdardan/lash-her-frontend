@@ -1,3 +1,4 @@
+import { runAdminIdentityWriter } from "@/lib/admin/user-writer-admission";
 import "server-only";
 
 import {
@@ -179,7 +180,7 @@ export function assertStepUpReauthenticationCompleted(input: {
   }
 }
 
-export async function issueAdminStepUpProof(input: {
+async function issueAdminStepUpProofWork(input: {
   action: string;
   actorAdminUserId: string;
   authenticatedAt: Date;
@@ -193,26 +194,31 @@ export async function issueAdminStepUpProof(input: {
     now,
   });
   const token = randomBytes(32).toString("base64url");
+  const nonceHash = hashNonce(token);
   const expiresAt = new Date(
     Math.min(
       now.getTime() + ADMIN_STEP_UP_PROOF_TTL_MS,
       input.authenticatedAt.getTime() + ADMIN_STEP_UP_PROOF_TTL_MS,
     ),
   );
-  await getPrivateDb()
+  const inserted = await getPrivateDb()
     .insert(adminStepUpProofs)
     .values({
       action: normalizeScope(input.action, "action"),
       actorAdminUserId: input.actorAdminUserId,
       authenticatedAt: input.authenticatedAt,
       expiresAt,
-      nonceHash: hashNonce(token),
+      nonceHash,
       target: createAdminStepUpTarget(input.target),
-    });
+    })
+    .returning({ nonceHash: adminStepUpProofs.nonceHash });
+  if (inserted.length !== 1 || inserted[0].nonceHash !== nonceHash) {
+    throw new Error("Step-up proof was not persisted");
+  }
   return { expiresAt, token };
 }
 
-export async function consumeAdminStepUpProof(input: {
+async function consumeAdminStepUpProofWork(input: {
   action: string;
   actorAdminUserId: string;
   authenticatedAt: Date;
@@ -230,7 +236,7 @@ export async function consumeAdminStepUpProof(input: {
       .where(eq(adminStepUpProofs.nonceHash, hashNonce(input.token)))
       .for("update");
     if (!proof || proof.consumedAt) return "missing" as const;
-    await tx
+    const consumed = await tx
       .update(adminStepUpProofs)
       .set({ consumedAt: now })
       .where(
@@ -238,7 +244,20 @@ export async function consumeAdminStepUpProof(input: {
           eq(adminStepUpProofs.id, proof.id),
           isNull(adminStepUpProofs.consumedAt),
         ),
-      );
+      )
+      .returning({
+        id: adminStepUpProofs.id,
+        nonceHash: adminStepUpProofs.nonceHash,
+        consumedAt: adminStepUpProofs.consumedAt,
+      });
+    if (
+      consumed.length !== 1 ||
+      consumed[0].id !== proof.id ||
+      consumed[0].nonceHash !== proof.nonceHash ||
+      consumed[0].consumedAt?.getTime() !== now.getTime()
+    ) {
+      throw new Error("Step-up proof consumption was not persisted");
+    }
     if (proof.expiresAt <= now) return "expired" as const;
     if (
       proof.actorAdminUserId !== input.actorAdminUserId ||
@@ -256,4 +275,20 @@ export async function consumeAdminStepUpProof(input: {
   if (outcome === "mismatch")
     throw new Error("Step-up proof does not match this action");
   return outcome;
+}
+
+export async function issueAdminStepUpProof(
+  ...args: Parameters<typeof issueAdminStepUpProofWork>
+) {
+  return runAdminIdentityWriter("recovery", () =>
+    issueAdminStepUpProofWork(...args),
+  );
+}
+
+export async function consumeAdminStepUpProof(
+  ...args: Parameters<typeof consumeAdminStepUpProofWork>
+) {
+  return runAdminIdentityWriter("new-work", () =>
+    consumeAdminStepUpProofWork(...args),
+  );
 }

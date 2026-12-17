@@ -6,5 +6,6 @@ export const client = createClient({
   projectId,
   dataset,
   apiVersion,
-  useCdn: true,
+  perspective: "published",
+  useCdn: process.env.VERCEL_ENV !== "preview",
 });

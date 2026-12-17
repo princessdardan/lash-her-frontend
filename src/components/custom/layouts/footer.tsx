@@ -1,5 +1,10 @@
 import Link from "next/link";
-import type { TFooter, TFooterNavigationItem, TFooterNavigationMenu } from "@/types";
+import { isDirectFooterLink } from "@/lib/footer-links";
+import type {
+  TFooter,
+  TFooterNavigationItem,
+  TFooterNavigationMenu,
+} from "@/types";
 import { Logo } from "@/components/ui/logo";
 import { SiInstagram } from "@icons-pack/react-simple-icons";
 
@@ -15,7 +20,9 @@ type SafeFooterNavigationMenu = Omit<TFooterNavigationMenu, "items"> & {
   items: SafeFooterNavigationItem[];
 };
 
-function getSafeFooterNavigationItem(item: TFooterNavigationItem | null | undefined): SafeFooterNavigationItem | null {
+function getSafeFooterNavigationItem(
+  item: TFooterNavigationItem | null | undefined,
+): SafeFooterNavigationItem | null {
   if (!item) return null;
   const url = typeof item.url === "string" ? item.url.trim() : "";
   if (!url) return null;
@@ -30,24 +37,31 @@ function getSafeFooterNavigationItem(item: TFooterNavigationItem | null | undefi
     }
   }
 
-  if ((url.startsWith("/") && !url.startsWith("//")) || url.startsWith("#")) {
+  if (isDirectFooterLink(url)) {
     return { ...item, linkType: "direct", url };
   }
 
   return null;
 }
 
-function getSafeFooterNavigationMenu(menu: TFooterNavigationMenu | null | undefined): SafeFooterNavigationMenu | null {
+function getSafeFooterNavigationMenu(
+  menu: TFooterNavigationMenu | null | undefined,
+): SafeFooterNavigationMenu | null {
   if (!menu) return null;
 
-  const items = (menu.items ?? []).map(getSafeFooterNavigationItem).filter((item) => item !== null);
+  const items = (menu.items ?? [])
+    .map(getSafeFooterNavigationItem)
+    .filter((item) => item !== null);
   if (!items.length) return null;
 
   return { ...menu, items };
 }
 
 function selectSocialIcon(url: string) {
-  if (url.includes("instagram")) return <SiInstagram className="h-5 w-5 text-lh-neutral" aria-hidden="true" />;
+  if (url.includes("instagram"))
+    return (
+      <SiInstagram className="h-5 w-5 text-lh-neutral" aria-hidden="true" />
+    );
   return null;
 }
 
@@ -86,10 +100,15 @@ interface IFooterProps {
 export function Footer({ data }: IFooterProps) {
   if (!data) return null;
   const { logoText, navigationMenus, socialLink, text } = data;
-  const footerNavigationMenus = (navigationMenus ?? []).map(getSafeFooterNavigationMenu).filter((menu) => menu !== null);
+  const footerNavigationMenus = (navigationMenus ?? [])
+    .map(getSafeFooterNavigationMenu)
+    .filter((menu) => menu !== null);
 
   return (
-    <footer className="bg-lh-shadow text-lh-neutral pt-16 pb-8" role="contentinfo">
+    <footer
+      className="bg-lh-shadow text-lh-neutral pt-16 pb-8"
+      role="contentinfo"
+    >
       <div className="content-container md:px-6">
         <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)] lg:items-start">
           <div className="flex flex-col items-center gap-6 text-center md:items-start md:text-left">
@@ -120,7 +139,10 @@ export function Footer({ data }: IFooterProps) {
               className="grid w-full grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-3"
             >
               {footerNavigationMenus.map((menu) => (
-                <div key={menu._key || menu.heading || "footer-menu"} className="space-y-4 text-center sm:text-left">
+                <div
+                  key={menu._key || menu.heading || "footer-menu"}
+                  className="space-y-4 text-center sm:text-left"
+                >
                   {menu.heading ? (
                     <h2 className="font-heading text-sm uppercase tracking-[0.28em] text-lh-light">
                       {menu.heading}
@@ -142,11 +164,17 @@ export function Footer({ data }: IFooterProps) {
       <div className="content-container md:px-6 mt-12">
         <div className="border-t border-lh-light/20 pt-8 flex flex-col md:flex-row items-center justify-between gap-4">
           <p className="text-lh-neutral/60 font-sans text-xs">
-            &copy; {new Date().getFullYear()} Lash Her by Nataliea. All rights reserved.
+            &copy; {new Date().getFullYear()} Lash Her by Nataliea. All rights
+            reserved.
           </p>
           <p className="text-lh-neutral/60 font-sans text-xs">
             Designed by{" "}
-            <Link href="https://dardandemiri.com" className="hover:text-lh-light transition-colors" target="_blank" rel="noopener noreferrer">
+            <Link
+              href="https://dardandemiri.com"
+              className="hover:text-lh-light transition-colors"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
               Dardan Demiri
             </Link>
           </p>

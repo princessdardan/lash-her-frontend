@@ -1,17 +1,22 @@
 import { defineCliConfig } from "sanity/cli";
 import { fileURLToPath } from "node:url";
+import { SANITY_PROJECT_BINDINGS } from "./src/lib/env/application-environment.mjs";
 
 const DATASET = process.env.NEXT_PUBLIC_SANITY_DATASET ?? "production";
+const PROJECT_ID = process.env.NEXT_PUBLIC_SANITY_PROJECT_ID ?? SANITY_PROJECT_BINDINGS.productionProjectId;
 const DEPLOY_TARGET = process.env.SANITY_SCHEMA_DEPLOY_TARGET;
-const expectedProjectId =
-  DATASET === "staging-2026-05-10" ? "7o23yrvk" : "3auncj84";
-const projectId =
-  process.env.NEXT_PUBLIC_SANITY_PROJECT_ID ?? expectedProjectId;
 
-if (projectId !== expectedProjectId) {
-  throw new Error(
-    "Sanity schema commands require the reviewed project for the selected dataset.",
-  );
+if (PROJECT_ID !== SANITY_PROJECT_BINDINGS.productionProjectId &&
+    PROJECT_ID !== SANITY_PROJECT_BINDINGS.stagingProjectId) {
+  throw new Error("Refusing an unreviewed Sanity project.");
+}
+
+if (DATASET === "staging-2026-05-10" && PROJECT_ID !== SANITY_PROJECT_BINDINGS.stagingProjectId) {
+  throw new Error("Staging schema operations require the isolated staging Sanity project.");
+}
+
+if (DATASET === "production" && PROJECT_ID !== SANITY_PROJECT_BINDINGS.productionProjectId) {
+  throw new Error("Production schema operations require the production Sanity project.");
 }
 
 if (DATASET === "production" && DEPLOY_TARGET !== "production") {
@@ -28,7 +33,7 @@ export default defineCliConfig({
     },
   },
   api: {
-    projectId,
+    projectId: PROJECT_ID,
     dataset: DATASET,
   },
 });

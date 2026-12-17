@@ -2,11 +2,13 @@ import type { CampaignAttribution } from "@/lib/highlevel/attribution";
 
 // Keep aligned with top-level app routes and next.config.ts redirects.
 export const RESERVED_LANDING_PAGE_SLUGS = new Set([
+  "academy",
   "account",
   "admin",
   "api",
   "booking",
   "checkout",
+  "community",
   "contact",
   "courses",
   "gallery",
@@ -15,6 +17,7 @@ export const RESERVED_LANDING_PAGE_SLUGS = new Set([
   "products",
   "services",
   "sign-in",
+  "staging-review",
   "studio",
   "training",
   "training-programs",

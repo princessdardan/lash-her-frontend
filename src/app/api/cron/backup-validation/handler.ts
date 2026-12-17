@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { log } from "@/lib/logging/logger";
+import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
 import { runProductionBackupValidation } from "@/lib/backup-validation/production-runner";
 import {
   readBackupValidationConfig,
@@ -29,7 +30,8 @@ const defaultDependencies: BackupValidationDependencies = {
   runExternalValidation: runProductionBackupValidation,
   validateConfig: (config) =>
     validateBackupValidationConfig(config, {
-      DATABASE_URL: process.env.DATABASE_URL,
+      DATABASE_URL: readFrontendDatabaseUrl(),
+      INHERITED_DATABASE_URL: process.env.DATABASE_URL,
       STAGING_DATABASE_URL: process.env.STAGING_DATABASE_URL,
     }),
 };

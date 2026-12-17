@@ -5,6 +5,76 @@ import { pathToFileURL } from "node:url";
 import process from "node:process";
 
 const SERVER_ONLY_TEST_FILES = new Set([
+  "src/lib/private-db/p407-postgres-relay.test.ts",
+  "src/lib/private-db/postgres-relay-stream.test.ts",
+  "src/lib/security/checkout-abuse-control.test.ts",
+  "src/lib/course-purchases/afterpay.test.ts",
+  "src/lib/course-purchases/approved-receipt.test.ts",
+  "src/lib/course-purchases/receipt.test.ts",
+  "src/lib/course-purchases/refund-tax.test.ts",
+  "src/lib/course-purchases/tax.test.ts",
+  "src/app/api/internal/release-probe/diagnostics.test.ts",
+  "src/app/api/internal/release-probe/handler.test.ts",
+  "src/app/api/internal/release-scheduler-probe/handler.test.ts",
+  "src/lib/api-integration/phase2-gateway-smoke.test.ts",
+  "src/lib/writer-admission/google-binding-probe.test.ts",
+  "src/lib/admin/read-operation.test.ts",
+  "src/lib/admin/calendar-discovery-result.test.ts",
+  "src/lib/writer-admission/square-binding-probe.test.ts",
+  "src/lib/course-authoring/page-data.test.ts",
+  "src/lib/course-support/manual-grant-handler.test.ts",
+  "src/lib/course-support/manual-revoke-handler.test.ts",
+  "src/lib/admin/authorization-operation.test.ts",
+  "src/lib/admin/auth-callback-admission.test.ts",
+  "src/lib/admin/auth-route-admission.test.ts",
+  "src/lib/writer-admission/resend-binding-probe.test.ts",
+  "src/lib/customer-lifecycle/worker.test.ts",
+  "src/lib/customer-lifecycle/cron.test.ts",
+  "src/lib/customer-lifecycle/native-trace.test.ts",
+  "src/lib/learning/rollout.test.ts",
+  "src/lib/api-integration/course-admin-handler.test.ts",
+  "src/lib/writer-admission/shipping-execution.test.ts",
+  "src/lib/api-integration/request-origin.test.ts",
+  "src/lib/customer-lifecycle/handler.test.ts",
+  "src/lib/api-integration/lifecycle-service-jwt.test.ts",
+  "src/lib/api-integration/account-lifecycle-client.test.ts",
+  "src/lib/api-integration/course-client.test.ts",
+  "src/lib/api-integration/application-jwt.test.ts",
+  "src/lib/writer-admission/public-forms.test.ts",
+  "src/lib/writer-admission/remaining-workers.test.ts",
+  "src/lib/writer-admission/admin-identity.test.ts",
+  "src/lib/writer-admission/admin-interactive.test.ts",
+  "src/lib/writer-admission/booking-interactive.test.ts",
+  "src/lib/customer-auth/handler.test.ts",
+  "src/lib/writer-admission/shipping-preparation.test.ts",
+  "src/lib/writer-admission/product-refund-worker.test.ts",
+  "src/lib/writer-admission/stock-sweep.test.ts",
+  "src/lib/writer-admission/customer-email-outbox.test.ts",
+  "src/lib/writer-admission/service-reconciliation.test.ts",
+  "src/lib/writer-admission/training-split-reconciliation.test.ts",
+  "src/lib/writer-admission/commerce-capture.test.ts",
+  "src/lib/writer-admission/booking-outcome.test.ts",
+  "src/app/api/booking/square/return/route.test.ts",
+  "src/app/api/booking/oauth/start/route.test.ts",
+  "src/lib/writer-admission/runtime.test.ts",
+  "src/lib/writer-admission/square-refund.test.ts",
+  "src/lib/writer-admission/square-invoice.test.ts",
+  "src/lib/writer-admission/square-product.test.ts",
+  "src/lib/writer-admission/square-training-card.test.ts",
+  "src/lib/writer-admission/square-training-split.test.ts",
+  "src/lib/writer-admission/square-no-show.test.ts",
+  "src/lib/writer-admission/square-operational.test.ts",
+  "src/lib/writer-admission/square-booking.test.ts",
+  "src/lib/writer-admission/consent-recovery.test.ts",
+  "src/lib/writer-admission/training.test.ts",
+  "src/lib/writer-admission/manual-scripts.test.ts",
+  "src/lib/api-integration/gateway-transport.test.ts",
+  "src/lib/api-integration/rollout-flags.test.ts",
+  "src/app/api/admin/shipping/label-handler.test.ts",
+  "src/lib/api-integration/response-validation.test.ts",
+  "src/lib/env/application-environment.test.ts",
+  "src/lib/env/frontend-postgres-url.test.ts",
+  "src/lib/env/staging-email-policy.test.ts",
   "src/lib/landing-pages/signup.test.ts",
   "src/lib/highlevel/highlevel.test.ts",
   "src/app/actions/form.test.ts",
@@ -25,6 +95,7 @@ const SERVER_ONLY_TEST_FILES = new Set([
   "src/lib/marketing-contact/unsubscribe-token.test.ts",
   "src/lib/shipping/chitchats-client.test.ts",
   "src/lib/shipping/config.test.ts",
+  "src/lib/shipping/policy-alerts.test.ts",
   "src/lib/shipping/configured-owner.test.ts",
   "src/lib/shipping/configured-quote-context.test.ts",
   "src/lib/shipping/manual-checkout-readiness.test.ts",
@@ -36,7 +107,18 @@ const SERVER_ONLY_TEST_FILES = new Set([
   "src/lib/structured-data.test.ts",
 ]);
 
+const MODULE_MOCK_TEST_FILES = new Set([
+  "src/lib/api-integration/community-discussions.test.mts",
+  "src/lib/course-purchases/checkout.test.mts",
+]);
+
 const DB_TEST_FILES = new Set([
+  "src/lib/customer-lifecycle/faults.db.test.ts",
+  "src/lib/customer-lifecycle/store.db.test.ts",
+  "src/lib/customer-auth/store.db.test.ts",
+  "src/lib/customer-auth/receipts.db.test.ts",
+  "src/lib/customer-auth/session-issuance.db.test.ts",
+  "src/lib/highlevel/retention.db.test.ts",
   "src/lib/highlevel/highlevel.db.test.ts",
   "src/lib/courses/signup.db.test.ts",
   "src/data/commerce-e2e-catalog-fixture.test.ts",
@@ -51,6 +133,7 @@ const DB_TEST_FILES = new Set([
   "src/lib/commerce/square-product-finalizer.db.test.ts",
   "src/lib/commerce/square-training-card-finalizer.db.test.ts",
   "src/lib/commerce/square-training-split.db.test.ts",
+  "src/lib/commerce/training-square-invoice-publication.db.test.ts",
   "src/lib/admin/employee-attribution-analytics.db.test.ts",
   "src/lib/marketing-contact/marketing-contact-store.db.test.ts",
   "src/lib/admin/implicit-staff-provider.db.test.ts",
@@ -79,14 +162,23 @@ const DB_TEST_FILES = new Set([
 ]);
 
 const mode = process.argv[2] ?? "--no-db";
+// These tests pass synthetic environment records to pure policy functions;
+// mentioning TEST_DATABASE_URL does not open or mutate a database.
+const PURE_ENV_POLICY_TEST_FILES = new Set([
+  "src/lib/private-db/isolated-commerce-fixture.test.ts",
+]);
 if (!new Set(["--no-db", "--db-only"]).has(mode)) {
   throw new Error(`Unsupported test mode: ${mode}`);
 }
 
+const testDatabaseUrl = mode === "--db-only" ? requireIsolatedTestDatabaseUrl() : undefined;
+
 const testFiles = (await listTestFiles("src")).sort();
 const registeredTestFiles = new Set([
   ...SERVER_ONLY_TEST_FILES,
+  ...MODULE_MOCK_TEST_FILES,
   ...DB_TEST_FILES,
+  ...PURE_ENV_POLICY_TEST_FILES,
 ]);
 const missingRegisteredFiles = [...registeredTestFiles].filter(
   (file) => !testFiles.includes(file),
@@ -102,7 +194,7 @@ const dbAwareTestFiles = (
   await Promise.all(
     testFiles.map(async (file) => ({
       file,
-      usesTestDatabase: (await readFile(file, "utf8")).includes(
+      usesTestDatabase: !PURE_ENV_POLICY_TEST_FILES.has(file) && (await readFile(file, "utf8")).includes(
         "TEST_DATABASE_URL",
       ),
     })),
@@ -131,11 +223,12 @@ if (incorrectlyRegisteredDbTestFiles.length > 0) {
 }
 
 const regularTestFiles = testFiles.filter(
-  (file) => !SERVER_ONLY_TEST_FILES.has(file) && !DB_TEST_FILES.has(file),
+  (file) => !SERVER_ONLY_TEST_FILES.has(file) && !MODULE_MOCK_TEST_FILES.has(file) && !DB_TEST_FILES.has(file),
 );
 const serverOnlyTestFiles = testFiles.filter((file) =>
   SERVER_ONLY_TEST_FILES.has(file),
 );
+const moduleMockTestFiles = testFiles.filter((file) => MODULE_MOCK_TEST_FILES.has(file));
 const dbTestFiles = testFiles.filter((file) => DB_TEST_FILES.has(file));
 
 if (mode === "--no-db") {
@@ -144,14 +237,47 @@ if (mode === "--no-db") {
     "--import",
     "./scripts/register-server-only-test.mjs",
   ]);
+  runTests(moduleMockTestFiles, [
+    "--experimental-test-module-mocks",
+    "--import",
+    "./scripts/register-server-only-test.mjs",
+  ]);
 } else {
-  if (!process.env.TEST_DATABASE_URL) {
-    throw new Error(
-      "TEST_DATABASE_URL is required for the authoritative DB unit test suite",
-    );
-  }
-
   runTests(dbTestFiles, ["--conditions=react-server", "--test-concurrency=1"]);
+}
+
+function requireIsolatedTestDatabaseUrl() {
+  const refuse = () => {
+    throw new Error("DB unit tests require TEST_DATABASE_URL to name a disposable loopback PostgreSQL database");
+  };
+  const releaseEnvironment = [
+    process.env.APP_ENV,
+    process.env.VERCEL_ENV,
+    process.env.VERCEL_TARGET_ENV,
+  ].some(value => value === "staging" || value === "production");
+  if (releaseEnvironment || !process.env.TEST_DATABASE_URL) refuse();
+
+  let url;
+  try {
+    url = new URL(process.env.TEST_DATABASE_URL);
+  } catch {
+    refuse();
+  }
+  const options = [...url.searchParams.keys()];
+  const database = url.pathname.slice(1).toLowerCase();
+  const labels = database.split(/[-_]+/u);
+  if (!["postgres:", "postgresql:"].includes(url.protocol) ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname.toLowerCase()) ||
+    !/^\/[a-zA-Z0-9_-]{1,63}$/u.test(url.pathname) ||
+    !labels.some(label => ["test", "ci", "integration", "audit", "roundtrip", "scratch", "owned", "e2e"].includes(label)) ||
+    labels.some(label => ["prod", "production", "staging", "stage", "live", "main"].includes(label)) ||
+    options.some(key => !["sslmode", "application_name", "connect_timeout", "sslrootcert", "sslcert", "sslkey"].includes(key)) ||
+    new Set(options).size !== options.length || url.hash) {
+    refuse();
+  }
+  // Bind every child to the checked test target, independent of an ambient PGPORT.
+  if (!url.port) url.port = "5432";
+  return url.href;
 }
 
 async function listTestFiles(directory) {
@@ -162,7 +288,7 @@ async function listTestFiles(directory) {
     const entryPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
       files.push(...(await listTestFiles(entryPath)));
-    } else if (entry.isFile() && entry.name.endsWith(".test.ts")) {
+    } else if (entry.isFile() && /\.test\.(?:ts|mts)$/u.test(entry.name)) {
       files.push(entryPath);
     }
   }
@@ -187,6 +313,11 @@ function runTests(files, nodeOptions) {
           process.env.NEXT_PUBLIC_SANITY_PROJECT_ID ?? "test-project",
       }
     : { ...process.env };
+
+  if (testDatabaseUrl) {
+    env.TEST_DATABASE_URL = testDatabaseUrl;
+    env.DATABASE_URL = testDatabaseUrl;
+  }
 
   // The DB tests run under `--conditions=react-server` (so `server-only`
   // resolves to its no-op stub). That condition also forces React 18 onto its

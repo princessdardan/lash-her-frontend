@@ -1,4 +1,5 @@
 import "server-only";
+import { assertApplicationProviderEnvironment } from "@/lib/env/application-environment.server";
 
 import {
   resolvePaymentGatewayMode,
@@ -6,8 +7,10 @@ import {
   type PaymentMockRuntimeEnvironment,
 } from "@/lib/payment-mocks/runtime-controls";
 
+import { readFrontendDatabaseUrl } from "@/lib/env/frontend-postgres-url";
+
 export function getCheckoutDatabaseUrl(): string {
-  return assertValue(process.env.DATABASE_URL, "Missing env var: DATABASE_URL");
+  return assertValue(readFrontendDatabaseUrl(), "Missing env var: DATABASE_URL");
 }
 
 export function getEmailRetrySecret(): string {
@@ -103,8 +106,8 @@ export function isSquareCommerceCheckoutEnabled(): boolean {
  * checkout. Never returns the access token or webhook key. Mirrors
  * {@link getSquareCardOnFileServiceBookingConfig} but is commerce-scoped.
  */
-export function getSquareCommerceConfig(): SquareCommerceConfig | null {
-  if (!isSquareCommerceCheckoutEnabled()) return null;
+export function getSquareCommerceConfig(enabled = isSquareCommerceCheckoutEnabled()): SquareCommerceConfig | null {
+  if (!enabled) return null;
 
   const environment = assertSquareEnvironment();
 
@@ -135,8 +138,8 @@ export function getSquareCommerceConfig(): SquareCommerceConfig | null {
  * Reuses the single Square webhook endpoint URL + signature key that all Square
  * flows share (Square posts every event to one notification URL).
  */
-export function getSquareCommerceWebhookEnv(): SquareCommerceWebhookEnv | null {
-  if (!isSquareCommerceCheckoutEnabled()) return null;
+export function getSquareCommerceWebhookEnv(enabled = isSquareCommerceCheckoutEnabled()): SquareCommerceWebhookEnv | null {
+  if (!enabled) return null;
 
   return {
     notificationUrl: assertUrlValue(
@@ -150,20 +153,25 @@ export function getSquareCommerceWebhookEnv(): SquareCommerceWebhookEnv | null {
   };
 }
 
-/**
- * Server-only Square credentials for product and primary-training checkout.
- */
-export function getSquareCommerceEnv(): SquareCommerceEnv | null {
-  if (!isSquareCommerceCheckoutEnabled()) return null;
-
-  const environment = assertSquareEnvironment();
-
+/** A payment lookup remains available when new commerce checkout is disabled. */
+export function getSquarePaymentReadEnv(): Pick<SquareCommerceEnv, "environment" | "accessToken"> {
   return {
-    environment,
+    environment: assertSquareEnvironment(),
     accessToken: assertValue(
       process.env.SQUARE_ACCESS_TOKEN,
       "Missing env var: SQUARE_ACCESS_TOKEN",
     ),
+  };
+}
+
+/**
+ * Server-only Square credentials for product and primary-training checkout.
+ */
+export function getSquareCommerceEnv(enabled = isSquareCommerceCheckoutEnabled()): SquareCommerceEnv | null {
+  if (!enabled) return null;
+
+  return {
+    ...getSquarePaymentReadEnv(),
     locationId: assertValue(
       process.env.SQUARE_LOCATION_ID,
       "Missing env var: SQUARE_LOCATION_ID",
@@ -247,16 +255,7 @@ export function getSquareServiceBookingEnv(): SquareServiceBookingEnv | null {
     return null;
   }
 
-  const environment = assertValue(
-    process.env.SQUARE_ENVIRONMENT,
-    "Missing env var: SQUARE_ENVIRONMENT",
-  );
-
-  if (environment !== "sandbox" && environment !== "production") {
-    throw new Error(
-      "Malformed env var: SQUARE_ENVIRONMENT must be sandbox or production",
-    );
-  }
+  const environment = assertSquareEnvironment();
 
   return {
     environment,
@@ -332,6 +331,10 @@ function assertSquareEnvironment(): "sandbox" | "production" {
     );
   }
 
+  assertApplicationProviderEnvironment("SQUARE_ENVIRONMENT", environment, {
+    production: "production",
+    staging: "sandbox",
+  });
   return environment;
 }
 

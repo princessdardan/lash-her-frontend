@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["ws"],
   reactCompiler: true,
   turbopack: {
     root: process.cwd(),

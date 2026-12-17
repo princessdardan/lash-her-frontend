@@ -1,0 +1,2 @@
+ALTER TABLE "course_purchase_orders" ADD COLUMN "payment_method" text;--> statement-breakpoint
+ALTER TABLE "course_purchase_orders" ADD CONSTRAINT "course_purchase_payment_method" CHECK ("course_purchase_orders"."payment_method" in ('card','afterpay'));

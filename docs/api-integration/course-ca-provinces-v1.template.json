@@ -1,0 +1,157 @@
+{
+  "formatVersion": 2,
+  "version": "course-ca-provinces-v1",
+  "effectiveAt": null,
+  "square": {
+    "environment": "production",
+    "applicationId": "sq0idp-GyGJYjACk5Z0l8_ocez9NQ",
+    "locationId": "LQQ03QFFGB0BC"
+  },
+  "seller": {
+    "name": "Lash Her by Nataliea Inc.",
+    "address": "646 Oakwood Avenue, Toronto, ON",
+    "email": "lashher@lashher.com",
+    "phone": "(416)-580-3068"
+  },
+  "markets": [
+    {
+      "country": "CA",
+      "region": "AB",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "ab-course",
+          "treatment": "taxable-recorded-course"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "BC",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "bc-course",
+          "treatment": "taxable-recorded-course",
+          "provincialTreatment": "collect"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "MB",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "mb-course",
+          "treatment": "taxable-recorded-course",
+          "provincialTreatment": "collect"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "NB",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "nb-course",
+          "treatment": "taxable-recorded-course"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "NL",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "nl-course",
+          "treatment": "taxable-recorded-course"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "NS",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "ns-course",
+          "treatment": "taxable-recorded-course"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "ON",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Your checkout total includes 13% Ontario HST.",
+      "terms": {
+        "version": "course-terms-ca-on-v2",
+        "text": "Your purchase. You are buying access to [course title], a self-paced recorded course from Lash Her by Nataliea Inc., for the account you are using at checkout. This is a one-time purchase in Canadian dollars. You can pay by card or use Afterpay if it is offered at checkout. Checkout shows the course price, applicable taxes, and the total before you pay.\n\nCourse access. Sign in to Lash Her Academy with the email address you used to buy the course. You can open the course after we confirm your payment and activate your enrolment. Your paid access has no expiry and continues if we stop selling the course.\n\nPermanent course withdrawal. If Nataliea permanently withdraws a course, you keep your completion history. Access to the Community linked to that course ends. Nataliea will contact affected learners about next steps.\n\nHelp and your rights. Email lashher@lashher.com with your order number for help accessing your course. Your rights under applicable consumer-protection law apply. Lash Her by Nataliea Inc. · 646 Oakwood Avenue, Toronto, ON · (416)-580-3068."
+      },
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "on-course",
+          "treatment": "taxable-recorded-course"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "PE",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "pe-course",
+          "treatment": "taxable-recorded-course"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "QC",
+      "behavior": "exclusive",
+      "disclosure": "Les prix sont en dollars canadiens avant taxes. Les taxes applicables et le total sont affichés avant le paiement.",
+      "terms": {
+        "version": "course-terms-ca-qc-fr-v2",
+        "language": "fr-CA",
+        "text": "Votre achat. Vous achetez, pour le compte que vous utilisez au moment du paiement, un accès à « [course title] », un cours préenregistré à suivre à votre rythme offert par Lash Her by Nataliea Inc. Il s’agit d’un achat unique en dollars canadiens. Vous pouvez payer par carte ou utiliser Afterpay si cette option est offerte au moment du paiement. Le prix du cours, les taxes applicables et le montant total sont affichés avant le paiement.\n\nAccès au cours. Connectez-vous à Lash Her Academy avec l’adresse courriel utilisée pour acheter le cours. Vous pourrez ouvrir le cours après la confirmation de votre paiement et l’activation de votre inscription. Votre accès payé n’expire pas et demeure valide si nous cessons de vendre le cours.\n\nRetrait définitif du cours. Si Nataliea retire définitivement un cours, vous conservez l’historique des cours que vous avez terminés. Vous perdez l’accès à la communauté associée à ce cours. Nataliea communiquera avec les personnes concernées pour leur indiquer les prochaines étapes.\n\nAide et droits. Pour obtenir de l’aide à accéder à votre cours, écrivez à lashher@lashher.com en indiquant votre numéro de commande. Vous conservez les droits que vous confèrent les lois applicables en matière de protection du consommateur. Lash Her by Nataliea Inc. · 646 Oakwood Avenue, Toronto, ON · (416)-580-3068."
+      },
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "qc-course",
+          "treatment": "taxable-recorded-course",
+          "provincialTreatment": "collect"
+        }
+      }
+    },
+    {
+      "country": "CA",
+      "region": "SK",
+      "behavior": "exclusive",
+      "disclosure": "Prices are in Canadian dollars before tax. Applicable taxes and the total are shown before payment.",
+      "classifications": {
+        "self-paced-course": {
+          "taxCode": "sk-course",
+          "treatment": "taxable-recorded-course",
+          "provincialTreatment": "collect"
+        }
+      }
+    }
+  ],
+  "registrations": {},
+  "defaultTerms": {
+    "version": "course-terms-ca-en-v2",
+    "language": "en-CA",
+    "text": "Your purchase. You are buying access to [course title], a self-paced recorded course from Lash Her by Nataliea Inc., for the account you are using at checkout. This is a one-time purchase in Canadian dollars. You can pay by card or use Afterpay if it is offered at checkout. Checkout shows the course price, applicable taxes, and the total before you pay.\n\nCourse access. Sign in to Lash Her Academy with the email address you used to buy the course. You can open the course after we confirm your payment and activate your enrolment. Your paid access has no expiry and continues if we stop selling the course.\n\nPermanent course withdrawal. If Nataliea permanently withdraws a course, you keep your completion history. Access to the Community linked to that course ends. Nataliea will contact affected learners about next steps.\n\nHelp and your rights. Email lashher@lashher.com with your order number for help accessing your course. Your rights under applicable consumer-protection law apply. Lash Her by Nataliea Inc. · 646 Oakwood Avenue, Toronto, ON · (416)-580-3068."
+  }
+}

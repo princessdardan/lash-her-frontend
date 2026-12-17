@@ -1,4 +1,5 @@
 import "server-only";
+import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 
 const SQUARE_VERSION = "2026-05-20";
 const SQUARE_BASE_URLS = {
@@ -34,8 +35,14 @@ export interface SquarePayment {
   status: string;
   order_id?: string;
   reference_id?: string;
+  receipt_url?: string;
+  location_id?: string;
+  created_at?: string;
+  updated_at?: string;
+  refunded_money?: SquareMoney;
   customer_id?: string;
   source_type?: string;
+  buy_now_pay_later_details?: { brand?: string };
   team_member_id?: string;
   version_token?: string;
   card_details?: { card?: { id?: string } };
@@ -54,8 +61,42 @@ export interface SquareRefund {
   id: string;
   status: string;
   payment_id?: string;
+  location_id?: string;
+  updated_at?: string;
   order_id?: string;
   amount_money: SquareMoney;
+}
+
+const disputeStates = [
+  "INQUIRY_EVIDENCE_REQUIRED",
+  "INQUIRY_PROCESSING",
+  "INQUIRY_CLOSED",
+  "EVIDENCE_REQUIRED",
+  "PROCESSING",
+  "WON",
+  "LOST",
+  "ACCEPTED",
+] as const;
+
+export interface SquareDispute {
+  id: string;
+  disputed_payment: { payment_id: string };
+  location_id: string;
+  amount_money: SquareMoney;
+  state: (typeof disputeStates)[number];
+  updated_at: string;
+  version?: number;
+}
+
+type DisputeRevision = { version?: number | null; updatedAt: string | Date };
+
+export function compareSquareDisputeRevisions(
+  a: DisputeRevision,
+  b: DisputeRevision,
+) {
+  return a.version != null && b.version != null
+    ? a.version - b.version
+    : new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
 }
 
 export interface SquareRefundPaymentRequest {
@@ -178,6 +219,11 @@ export function createSquarePaymentsClient(
       const payments = Array.isArray(envelope.payments)
         ? envelope.payments.filter(isSquarePayment)
         : [];
+      if (
+        Array.isArray(envelope.payments) &&
+        payments.length !== envelope.payments.length
+      )
+        markWriterOperationUncertain();
       return {
         payments,
         ...(typeof envelope.cursor === "string"
@@ -242,6 +288,120 @@ export async function createSquareCommercePayment(
   return createSquarePaymentsClient(env).createCardOnFilePayment(request);
 }
 
+type SquareCourseTax = { taxCode: string; label: string; amount: number; ratePartsPerMillion: number };
+type SquareCourseOrderResponse = { order: { id: string; [key: string]: unknown } };
+
+export async function createSquareCourseOrder(
+  env: SquarePaymentsClientEnv,
+  order: {
+    reference: string;
+    title: string;
+    priceCents: number;
+    taxCents: number;
+    totalCents: number;
+    taxBehavior: "inclusive" | "exclusive";
+    components: SquareCourseTax[];
+  },
+) {
+  const components = order.components.filter(({ ratePartsPerMillion }) => ratePartsPerMillion > 0);
+  const roundsDownAtHalfCent = ({ ratePartsPerMillion }: SquareCourseTax) =>
+    order.taxBehavior === "exclusive" &&
+    (BigInt(order.priceCents) * BigInt(ratePartsPerMillion)) % BigInt(2_000_000) === BigInt(500_000);
+  // Preserve the established single-tax representation and idempotent request.
+  const useGrossPrice = components.length === 1 && roundsDownAtHalfCent(components[0]);
+  const inclusive = order.taxBehavior === "inclusive" || useGrossPrice;
+  const linePrice = useGrossPrice ? order.totalCents : order.priceCents;
+
+  // Square permits only alphanumeric IDs on applied taxes. The quote's
+  // component order is stable for retries with the same idempotency key.
+  const taxes = components.map((component, index) => {
+    const rate = component.ratePartsPerMillion / 10_000;
+    // Square uses half-even rounding. For multi-tax orders, move only a
+    // downward tie just above half a cent in the provider request. The accepted
+    // component keeps its statutory rate and exact cents for sale and refund.
+    // Square allows ten characters. Launch multi-tax rates fit eight decimals.
+    const percentage = !inclusive && roundsDownAtHalfCent(component)
+      ? `${rate.toFixed(rate < 10 ? 7 : 6)}1`
+      : String(rate);
+    return {
+      uid: `tax${index + 1}`,
+      name: component.label,
+      percentage,
+      type: inclusive ? "INCLUSIVE" : "ADDITIVE",
+      scope: "ORDER",
+    };
+  });
+  const validate = (value: unknown): value is SquareCourseOrderResponse =>
+    isRecord(value) && isRecord(value.order) &&
+    typeof value.order.id === "string" && value.order.id.length > 0;
+  const { order: created } = await postSquareWithStatus(env, "/v2/orders", {
+    idempotency_key: order.reference,
+    order: {
+      location_id: env.locationId,
+      reference_id: order.reference,
+      line_items: [{
+        name: order.title,
+        quantity: "1",
+        base_price_money: { amount: linePrice, currency: "CAD" },
+      }],
+      taxes,
+    },
+  }, validate, 10_000);
+
+  const matchesCad = (money: unknown, amount: number) =>
+    isRecord(money) && money.currency === "CAD" && money.amount === amount;
+  const returnedTaxes = created.taxes ?? [];
+  if (
+    created.location_id !== env.locationId || created.reference_id !== order.reference ||
+    !matchesCad(created.total_money, order.totalCents) ||
+    !(created.total_tax_money == null && order.taxCents === 0 ||
+      matchesCad(created.total_tax_money, order.taxCents)) ||
+    !Array.isArray(returnedTaxes) || returnedTaxes.length !== taxes.length ||
+    !taxes.every(({ uid, name, type }, index) =>
+      returnedTaxes.some((tax: unknown) =>
+        isRecord(tax) && tax.uid === uid && tax.name === name && tax.type === type &&
+        matchesCad(tax.applied_money, components[index].amount),
+      ),
+    )
+  ) throw new Error("Square Course order does not match the accepted quote");
+  return created.id;
+}
+
+export function createSquareCoursePayment(env: SquarePaymentsClientEnv, request: SquareCreatePaymentRequest) {
+  return postSquareWithStatus(env, "/v2/payments", request, isSquareCreatePaymentResponse, 10_000);
+}
+
+export function getSquareCoursePayment(env: SquarePaymentsClientEnv, paymentId: string) {
+  return getSquare(env, `/v2/payments/${encodeURIComponent(paymentId)}`, isSquareGetPaymentResponse, 10_000);
+}
+
+export function getSquareCourseRefund(env: SquarePaymentsClientEnv, refundId: string) {
+  return getSquare(env, `/v2/refunds/${encodeURIComponent(refundId)}`, isSquareRefundPaymentResponse, 10_000);
+}
+
+export function getSquareCourseDispute(
+  env: SquarePaymentsClientEnv,
+  disputeId: string,
+) {
+  return getSquare(
+    env,
+    `/v2/disputes/${encodeURIComponent(disputeId)}`,
+    isSquareDisputeResponse,
+    10_000,
+  );
+}
+
+export function completeSquareCoursePayment(env: SquarePaymentsClientEnv, payment: SquarePayment) {
+  return postSquareWithStatus(env, `/v2/payments/${encodeURIComponent(payment.id)}/complete`, {
+    ...(payment.version_token ? { version_token: payment.version_token } : {}),
+  }, isSquareGetPaymentResponse, 10_000);
+}
+
+export function cancelSquareCoursePayment(env: SquarePaymentsClientEnv, paymentId: string) {
+  return postSquareWithStatus(env, `/v2/payments/${encodeURIComponent(paymentId)}/cancel`, {},
+    isSquareGetPaymentResponse, 10_000);
+}
+
 async function postSquare<TRequest, TResponse>(
   env: SquarePaymentsClientEnv,
   path: string,
@@ -296,6 +456,7 @@ async function postSquareWithStatus<TRequest, TResponse>(
   path: string,
   request: TRequest,
   validateResponse: (value: unknown) => value is TResponse,
+  timeoutMs?: number,
 ): Promise<TResponse> {
   let response: Response;
 
@@ -310,6 +471,7 @@ async function postSquareWithStatus<TRequest, TResponse>(
       },
       body: JSON.stringify(request),
       cache: "no-store",
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
   } catch {
     throw new Error("Square API request failed before receiving a response");
@@ -352,6 +514,7 @@ async function getSquare<TResponse>(
   env: SquarePaymentsClientEnv,
   path: string,
   validateResponse: (value: unknown) => value is TResponse,
+  timeoutMs?: number,
 ): Promise<TResponse> {
   let response: Response;
 
@@ -364,6 +527,7 @@ async function getSquare<TResponse>(
         "square-version": SQUARE_VERSION,
       },
       cache: "no-store",
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
   } catch {
     throw new Error("Square API request failed before receiving a response");
@@ -485,6 +649,30 @@ function isSquarePaymentResponse(
   return isRecord(value) && isSquarePayment(value.payment);
 }
 
+function isSquareDisputeResponse(
+  value: unknown,
+): value is { dispute: SquareDispute } {
+  if (!isRecord(value) || !isRecord(value.dispute)) return false;
+  const dispute = value.dispute;
+  return (
+    typeof dispute.id === "string" &&
+    typeof dispute.location_id === "string" &&
+    isRecord(dispute.disputed_payment) &&
+    typeof dispute.disputed_payment.payment_id === "string" &&
+    isRecord(dispute.amount_money) &&
+    typeof dispute.amount_money.amount === "number" &&
+    typeof dispute.amount_money.currency === "string" &&
+    disputeStates.some((state) => state === dispute.state) &&
+    typeof dispute.updated_at === "string" &&
+    Number.isFinite(Date.parse(dispute.updated_at)) &&
+    (dispute.version === undefined ||
+      (typeof dispute.version === "number" &&
+        Number.isInteger(dispute.version) &&
+        dispute.version >= 0 &&
+        dispute.version <= 2147483647))
+  );
+}
+
 function isSquarePayment(value: unknown): value is SquarePayment {
   if (!isRecord(value)) {
     return false;
@@ -529,11 +717,21 @@ function isSquarePayment(value: unknown): value is SquarePayment {
     return false;
   }
 
+  if (value.receipt_url !== undefined && typeof value.receipt_url !== "string") {
+    return false;
+  }
+
   if (
     "source_type" in value &&
     value.source_type !== undefined &&
     typeof value.source_type !== "string"
   ) {
+    return false;
+  }
+
+  const bnpl = value.buy_now_pay_later_details;
+  if (bnpl !== undefined && (!isRecord(bnpl) ||
+    (bnpl.brand !== undefined && typeof bnpl.brand !== "string"))) {
     return false;
   }
 
