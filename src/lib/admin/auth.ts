@@ -1,13 +1,17 @@
+import { runAdminIdentityWriter } from "./user-writer-admission";
 import "server-only";
 
-import { cookies, headers } from "next/headers";
-import { after } from "next/server";
+import { cookies } from "next/headers";
 
 import { getAdminOwnerEmails } from "@/lib/env/admin";
 
 import { getAdminUserStore } from "./admin-user-store";
+import { getAdminAuthorizationActor, runAdminAuthorizationOperation } from "./authorization-operation";
+import { assertFreshAdminAuthenticationTimestamp } from "./authentication-freshness";
 import {
+  assertAdminPermission,
   createAdminAuth,
+  readSelectedAdminGoogleUser,
   type AdminAuthService,
   type AdminPermissionContext,
 } from "./auth-service";
@@ -16,8 +20,10 @@ import {
   requirePermissionWithAudit,
 } from "./authorization-policy";
 import { getAdminDeveloperActor } from "./developer-mode";
+import { requireStagingOwnerActor } from "./staging-owner-actor";
+import { stagingOwnerRequest } from "./staging-owner-auth";
 import type { AdminPermissionAction } from "./permissions";
-import type { AdminActor, AdminIdentity } from "./types";
+import { AdminAuthError, type AdminActor, type AdminIdentity } from "./types";
 import {
   ADMIN_STEP_UP_PROOF_COOKIE,
   consumeAdminStepUpProof,
@@ -30,26 +36,53 @@ export {
   type AdminPermissionContext,
 } from "./auth-service";
 
-const ADMIN_REQUEST_ID_HEADER = "x-lash-admin-request-id";
-const requestActors = new Map<string, Promise<AdminActor>>();
-
 export function getAdminAuth(): AdminAuthService {
-  return createAdminAuth({
+  const service = createAdminAuth({
     getIdentity: getAuthJsIdentity,
     getOwnerEmails: getAdminOwnerEmails,
     userStore: getAdminUserStore(),
   });
+  return {
+    requireActor: async () => await stagingOwnerRequest()
+      ? getStagingRequestActor()
+      : runAdminAuthorizationOperation(() => service.requireActor()),
+    requirePermission: async (action, context) => action === "admin:view" && await stagingOwnerRequest()
+      ? requireStagingDashboardPermission(context)
+      : runAdminAuthorizationOperation(() => service.requirePermission(action, context)),
+  };
 }
 
 export async function requireAdminActor(): Promise<AdminActor> {
-  return getRequestActor();
+  if (await stagingOwnerRequest()) return getStagingRequestActor();
+  return runAdminAuthorizationOperation(getRequestActor);
+}
+
+// Course editor GETs can reuse the existing staging owner's read-only lookup.
+export async function requireStagingOwnerCourseReader(): Promise<AdminActor> {
+  const actor = await getStagingRequestActor();
+  assertAdminPermission(actor, "courses:edit");
+  return actor;
+}
+
+// Only the separately verified rotation Course GET may use this lookup.
+export async function requireRotationAdminCourseEditor(selectedId: string): Promise<AdminActor> {
+  const identity = await getAuthJsIdentity();
+  if (!identity) throw new AdminAuthError("unauthenticated");
+  const user = await readSelectedAdminGoogleUser(getAdminUserStore(), identity, selectedId);
+  if (!user) throw new AdminAuthError("forbidden");
+  const actor = { user, bookingProviderResourceIds: [], bookingResourceIds: [] };
+  assertAdminPermission(actor, "courses:edit");
+  return actor;
 }
 
 export async function requirePermission(
   action: AdminPermissionAction,
   context: AdminPermissionContext = {},
 ): Promise<AdminActor> {
-  return requirePermissionWithAudit({
+  if (action === "admin:view" && await stagingOwnerRequest()) {
+    return requireStagingDashboardPermission(context);
+  }
+  return runAdminAuthorizationOperation(() => requirePermissionWithAudit({
     action,
     context,
     getActor: getRequestActor,
@@ -57,13 +90,15 @@ export async function requirePermission(
       // The writer does not authorize. The dynamic import avoids the
       // audit-log -> auth read-path dependency becoming a module cycle.
       const { recordAdminAuditBestEffort } = await import("./audit-log");
-      await recordAdminAuditBestEffort({
-        ...ADMIN_PERMISSION_DENIAL_AUDIT_EVENT,
-        actor: deniedActor,
-        metadata: { requestedPermission },
-      });
+      await runAdminIdentityWriter("recovery", () =>
+        recordAdminAuditBestEffort({
+          ...ADMIN_PERMISSION_DENIAL_AUDIT_EVENT,
+          actor: deniedActor,
+          metadata: { requestedPermission },
+        }),
+      );
     },
-  });
+  }));
 }
 
 export async function requireFreshAdminGoogleAuthentication(
@@ -71,15 +106,7 @@ export async function requireFreshAdminGoogleAuthentication(
 ): Promise<Date> {
   const { auth } = await import("@/auth");
   const session = await auth();
-  const authenticatedAt = session?.user?.authenticatedAt;
-  if (typeof authenticatedAt !== "number" || authenticatedAt <= 0) {
-    throw new Error("Step-up authentication is required");
-  }
-  const authenticatedAtDate = new Date(authenticatedAt * 1_000);
-  if (Date.now() - authenticatedAtDate.getTime() > maxAgeMs) {
-    throw new Error("Step-up authentication has expired");
-  }
-  return authenticatedAtDate;
+  return assertFreshAdminAuthenticationTimestamp(session?.user?.authenticatedAt, Date.now(), maxAgeMs);
 }
 
 export async function requireRecentAdminAuthentication(input: {
@@ -107,26 +134,18 @@ export async function requireRecentAdminAuthentication(input: {
   }
 }
 
+async function getStagingRequestActor(): Promise<AdminActor> {
+  return requireStagingOwnerActor(await getAuthJsIdentity());
+}
+
+async function requireStagingDashboardPermission(context?: AdminPermissionContext): Promise<AdminActor> {
+  const actor = await getStagingRequestActor();
+  assertAdminPermission(actor, "admin:view", context);
+  return actor;
+}
+
 async function getRequestActor(): Promise<AdminActor> {
-  const requestId = (await headers()).get(ADMIN_REQUEST_ID_HEADER);
-
-  if (!requestId) {
-    return resolveRequestActor();
-  }
-
-  const cached = requestActors.get(requestId);
-
-  if (cached) {
-    return cached;
-  }
-
-  const actorPromise = resolveRequestActor();
-  requestActors.set(requestId, actorPromise);
-  after(() => {
-    requestActors.delete(requestId);
-  });
-
-  return actorPromise;
+  return getAdminAuthorizationActor(resolveRequestActor);
 }
 
 async function resolveRequestActor(): Promise<AdminActor> {

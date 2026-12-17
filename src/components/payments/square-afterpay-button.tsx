@@ -30,9 +30,33 @@ interface AfterpayPayments {
   afterpayClearpay(request: unknown): Promise<Afterpay>;
 }
 
+const englishCopy = {
+  title: "Buy now, pay later with Afterpay",
+  description: SQUARE_AFTERPAY_LIMIT_MESSAGE,
+  button: "Pay with Afterpay",
+  loading: "Checking Afterpay availability...",
+  unavailable: "Afterpay is unavailable for this checkout. You can pay by card.",
+  declined: "Afterpay could not approve this payment. Try again or pay by card.",
+  changed: "Your total changed. Please try Afterpay again.",
+  failed: "Afterpay payment could not be completed.",
+  total: "Total",
+};
+const frenchCopy = {
+  title: "Achetez maintenant, payez plus tard avec Afterpay",
+  description: "Afterpay est offert pour les totaux admissibles de 1 à 2 000 $ CA, taxes comprises, sous réserve d’approbation.",
+  button: "Payer avec Afterpay",
+  loading: "Vérification de la disponibilité d’Afterpay…",
+  unavailable: "Afterpay est indisponible pour cet achat. Vous pouvez payer par carte.",
+  declined: "Afterpay n’a pas approuvé le paiement. Réessayez ou payez par carte.",
+  changed: "Le total a changé. Veuillez réessayer avec Afterpay.",
+  failed: "Le paiement avec Afterpay n’a pas pu être effectué.",
+  total: "Total",
+};
+
 interface SquareAfterpayButtonProps {
   amountCents: number;
   configUrl?: string;
+  locale?: "en-CA" | "fr-CA";
   title?: string;
   description?: string;
   disabled: boolean;
@@ -43,18 +67,19 @@ interface SquareAfterpayButtonProps {
   onTokenized: (payment: SquareCheckoutPayment) => Promise<void>;
 }
 
-/** Shared by products, training, bookings, and future digital-course checkout. */
 export function SquareAfterpayButton({
   amountCents,
   configUrl = "/api/checkout/square/config",
-  title = "Buy now, pay later with Afterpay",
-  description = SQUARE_AFTERPAY_LIMIT_MESSAGE,
+  locale,
+  title,
+  description,
   disabled,
   onStart,
   onEnd,
   onError,
   onTokenized,
 }: SquareAfterpayButtonProps) {
+  const labels = locale === "fr-CA" ? frenchCopy : englishCopy;
   const id = `square-afterpay-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const methodRef = useRef<Afterpay | null>(null);
   const busyRef = useRef(false);
@@ -96,13 +121,13 @@ export function SquareAfterpayButton({
           config.applicationId,
           config.locationId,
         );
-        await payments.setLocale?.(config.locale);
+        await payments.setLocale?.(locale ?? config.locale);
         const request = payments.paymentRequest({
           countryCode: "CA",
           currencyCode: "CAD",
           // Shipping is selected and priced by our checkout before this sheet.
           requestShippingContact: false,
-          total: { amount: (amountCents / 100).toFixed(2), label: "Total" },
+          total: { amount: (amountCents / 100).toFixed(2), label: labels.total },
         });
         // Square rejects ineligible sellers/amounts here. Card entry stays usable.
         method = await payments.afterpayClearpay(request);
@@ -129,7 +154,7 @@ export function SquareAfterpayButton({
       methodRef.current = null;
       if (method) void method.destroy().catch(() => false);
     };
-  }, [amountCents, configUrl, eligible, id]);
+  }, [amountCents, configUrl, eligible, id, labels.total, locale]);
 
   async function pay() {
     const method = methodRef.current;
@@ -149,15 +174,14 @@ export function SquareAfterpayButton({
       if (result.status === "Cancel") return;
       if (result.status !== "OK" || !result.token) {
         throw new Error(
-          result.errors
+          (locale !== "fr-CA" && result.errors
             ?.map((error) => error.message)
             .filter(Boolean)
-            .join("; ") ||
-            "Afterpay could not approve this payment. Try again or pay by card.",
+            .join("; ")) || labels.declined,
         );
       }
       if (methodRef.current !== method)
-        throw new Error("Your total changed. Please try Afterpay again.");
+        throw new Error(labels.changed);
       await onTokenized({
         sourceId: result.token,
         method: "afterpay",
@@ -168,7 +192,7 @@ export function SquareAfterpayButton({
       onError(
         error instanceof Error
           ? error.message
-          : "Afterpay payment could not be completed.",
+          : labels.failed,
       );
     } finally {
       // Keep both payment buttons locked until success navigation unmounts us.
@@ -181,25 +205,25 @@ export function SquareAfterpayButton({
 
   return (
     <div className="space-y-3 border-t border-lh-line pt-4">
-      <p className="font-body text-sm font-medium text-lh-primary">{title}</p>
-      <p className="text-xs leading-5 text-lh-muted">{description}</p>
+      <p className="font-body text-sm font-medium text-lh-primary">{title ?? labels.title}</p>
+      <p className="text-xs leading-5 text-lh-muted">{description ?? labels.description}</p>
       {eligible ? (
         <>
           <fieldset
             disabled={disabled || status !== "ready"}
-            aria-label="Pay with Afterpay"
+            aria-label={labels.button}
             className="min-w-0 disabled:opacity-60"
           >
             <div id={id} onClick={pay} />
           </fieldset>
           {status === "loading" && (
             <p role="status" className="text-xs text-lh-muted">
-              Checking Afterpay availability...
+              {labels.loading}
             </p>
           )}
           {status === "unavailable" && (
             <p role="status" className="text-xs text-lh-muted">
-              Afterpay is unavailable for this checkout. You can pay by card.
+              {labels.unavailable}
             </p>
           )}
         </>

@@ -35,7 +35,10 @@ class Client:
                                                   urllib.request.HTTPSHandler(context=ssl.create_default_context()))
 
     def request(self, method, path, body=None):
-        demand(method in ("GET", "POST", "PATCH") and isinstance(path, str)
+        staging_env_delete = (re.fullmatch(rf"/v9/projects/{PROJECTS['staging']}/env/([A-Za-z0-9_-]{{1,128}})", path)
+                              if method == "DELETE" and body is None and isinstance(path, str) else None)
+        demand((method in ("GET", "POST", "PATCH") or method == "DELETE" and body is None and
+                isinstance(path, str) and (staging_env_delete or re.fullmatch(r"/v13/deployments/dpl_[A-Za-z0-9]+", path))) and isinstance(path, str)
                and re.fullmatch(r"/v[0-9]+/[A-Za-z0-9_/?=&.-]+", path), "VERCEL_REQUEST_REFUSED")
         separator = "&" if "?" in path else "?"
         data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
@@ -54,6 +57,14 @@ class Client:
                                 for project in PROJECTS.values())):
                     return {}
                 value = json.loads(raw)
+                if staging_env_delete:
+                    # Vercel documents both an object and an array. A reviewed
+                    # ID selects one record and only its metadata leaves here.
+                    removed = value if isinstance(value, list) else [value]
+                    demand(response.status == 200 and len(removed) == 1 and isinstance(removed[0], dict) and
+                           removed[0].get("id") == staging_env_delete[1] and isinstance(removed[0].get("key"), str) and
+                           re.fullmatch(r"[A-Z][A-Z0-9_]*", removed[0]["key"]), "VERCEL_ENV_DELETE_ACK_REFUSED")
+                    return {"id": removed[0]["id"], "key": removed[0]["key"]}
                 demand(isinstance(value, dict), "VERCEL_RESPONSE_REFUSED")
                 return value
         except urllib.error.HTTPError as error:
@@ -65,9 +76,25 @@ class Client:
             raise ValueError("VERCEL_REQUEST_FAILED_REQUIRES_REVIEW") from None
 
 
-def release_identity(release):
+def profile_fields(release, expected_profile=None):
+    """Only an explicit fixed source argument selects the current profile."""
+    expected = migrate.profile_context(expected_profile)
+    migrate.candidate_profile(release, expected)
+    return {} if expected is None else {"version": 2, "qualificationTargetProfile": expected}
+
+
+def require_record_profile(expected_profile, *records):
+    expected = migrate.profile_context(expected_profile)
+    migrate.require_profile(expected, *records)
+    if expected is not None:
+        demand(all(type(row.get("version")) is int and row["version"] == 2 for row in records),
+               "QUALIFICATION_TARGET_PROFILE_REQUIRED")
+
+
+def release_identity(release, *, expected_profile=None):
+    fields = profile_fields(release, expected_profile)
     environment = release.get("environment")
-    demand(environment in PROJECTS and release.get("version") == 2
+    demand(environment in PROJECTS and release.get("version") == (3 if fields else 2)
            and release.get("workload", {}).get("projectId") == PROJECTS[environment]
            and release.get("workload", {}).get("environment") == "production", "VERCEL_RELEASE_TARGET_REFUSED")
     source = release.get("sources", {}).get("frontend", {})
@@ -101,8 +128,12 @@ def _project(client, project_id, rollback_info=False):
     return value
 
 
-def project_state(client, project_id):
+def project_state(client, project_id, *, require_protection=False):
     value = _project(client, project_id)
+    if require_protection:
+        protection = value.get("ssoProtection")
+        demand(isinstance(protection, dict) and protection.get("deploymentType") == "all",
+               "VERCEL_QUALIFICATION_PROTECTION_REQUIRED")
     current = (value.get("targets") or {}).get("production")
     disabled = (value.get("crons") or {}).get("disabledAt")
     # Deliberately omit env, protection bypasses, git credentials and provider
@@ -111,8 +142,39 @@ def project_state(client, project_id):
             "cronsEnabled": disabled is None}
 
 
-def disable_schedules(client, release):
-    environment, project_id, _commit = release_identity(release)
+def production_cutover_state(client):
+    """Read both schedulers before changing local runtime or opening migration roles."""
+    project_id = PROJECTS["production"]
+    state = project_state(client, project_id)
+    path = f"/v1/schedules?projectId={project_id}&env=production&namespace=default&limit=100"
+    schedules, seen_cursors = {}, set()
+    cursor = None
+    while True:
+        page = client.request("GET", path if cursor is None else f"{path}&cursor={cursor}")
+        demand(isinstance(page.get("data"), list) and "cursor" in page, "VERCEL_SCHEDULE_INVENTORY_REFUSED")
+        for item in page["data"]:
+            name = item.get("name") if isinstance(item, dict) else None
+            demand(isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", name)
+                   and name not in schedules and item.get("ownerId") == TEAM and item.get("projectId") == project_id
+                   and item.get("namespace") == "default" and item.get("source") in ("static", "dynamic")
+                   and item.get("state") in ("active", "inactive"), "VERCEL_SCHEDULE_IDENTITY_REFUSED")
+            schedules[name] = {"source": item["source"], "state": item["state"]}
+        cursor = page["cursor"]
+        if cursor is None:
+            return {**state, "nativeSchedules": schedules}
+        demand(isinstance(cursor, str) and re.fullmatch(r"[A-Za-z0-9_=-]{1,2048}", cursor)
+               and cursor not in seen_cursors and len(seen_cursors) < 20, "VERCEL_SCHEDULE_CURSOR_REFUSED")
+        seen_cursors.add(cursor)
+
+
+def schedules_paused(state):
+    schedules = state.get("nativeSchedules")
+    return (state.get("cronsEnabled") is False and isinstance(schedules, dict)
+            and all(item["state"] == "inactive" for item in schedules.values()))
+
+
+def disable_schedules(client, release, *, expected_profile=None):
+    environment, project_id, _commit = release_identity(release, expected_profile=expected_profile)
     before = project_state(client, project_id)
     if before["cronsEnabled"]:
         client.request("PATCH", f"/v1/projects/{project_id}/crons", {"enabled": False})
@@ -121,11 +183,11 @@ def disable_schedules(client, release):
            "VERCEL_CRON_DISABLE_UNVERIFIED")
     # Cancelling future schedules does not establish termination/draining of
     # running invocations, callbacks, old deployment URLs or other writers.
-    return {"status": "NATIVE_SCHEDULES_DISABLED", "environment": environment, "projectId": project_id,
+    return {**profile_fields(release, expected_profile), "status": "NATIVE_SCHEDULES_DISABLED", "environment": environment, "projectId": project_id,
             "previouslyEnabled": before["cronsEnabled"], "frontendQuiescenceVerified": False}
 
 
-def deployment_state(client, deployment_id, project_id, commit, release_id):
+def deployment_state(client, deployment_id, project_id, commit, release_id, qualification=None):
     demand(isinstance(deployment_id, str) and re.fullmatch(r"dpl_[A-Za-z0-9]+", deployment_id), "VERCEL_DEPLOYMENT_ID_REFUSED")
     value = client.request("GET", f"/v13/deployments/{deployment_id}?withGitRepoInfo=true")
     source = value.get("gitSource") or {}
@@ -135,55 +197,76 @@ def deployment_state(client, deployment_id, project_id, commit, release_id):
            and value.get("target") == "production" and isinstance(source, dict) and source.get("type") == "github"
            and str(source.get("repoId")) == REPOSITORY_ID and source.get("sha") == commit
            and isinstance(meta, dict) and meta.get("lashReleaseId") == release_id
+           and meta.get("lashQualification") == qualification
            and isinstance(url, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*\.vercel\.app", url), "VERCEL_DEPLOYMENT_BINDING_REFUSED")
+    if qualification == "p4-05":
+        demand(value.get("alias") == [], "VERCEL_QUALIFICATION_DEPLOYMENT_ALIAS_UNVERIFIED")
     state = value.get("readyState")
     demand(state in ("QUEUED", "INITIALIZING", "BUILDING", "READY", "ERROR", "CANCELED"), "VERCEL_DEPLOYMENT_STATE_REFUSED")
     return {"deploymentId": deployment_id, "projectId": project_id, "sourceCommit": commit,
             "url": "https://" + url, "readyState": state}
 
 
-def stage_frontend(client, release, attempt, timeout=900):
+def stage_frontend(client, release, attempt, timeout=900, *, expected_profile=None):
     """Remote build from pinned Git source; preserve the current production target.
 
     Call only after the parent's locked migrations/runtime checks. This is an
     in-process component, not an independently approved deployment entrypoint.
     A failed or ambiguous POST is never automatically repeated.
     """
-    environment, project_id, commit = release_identity(release)
+    return _stage_frontend(client, release, attempt, timeout, expected_profile=expected_profile)
+
+
+def _stage_frontend(client, release, attempt, timeout, *, p4_05_bindings=None, expected_profile=None):
+    environment, project_id, commit = release_identity(release, expected_profile=expected_profile)
     demand(type(timeout) is int and 1 <= timeout <= 1800, "VERCEL_BUILD_TIMEOUT_REFUSED")
+    qualification = "p4-05" if p4_05_bindings is not None else None
+    if qualification:
+        demand(environment == "staging", "VERCEL_QUALIFICATION_REQUIRES_STAGING")
+    record = "p4-05-frontend-build" if qualification else "frontend-build"
     migrate.private_directory(attempt)
-    before = project_state(client, project_id)
+    before = project_state(client, project_id, require_protection=qualification is not None)
     demand(before["cronsEnabled"] is False, "VERCEL_SCHEDULE_SUSPENSION_REQUIRED")
-    intent = {"environment": environment, "projectId": project_id, "sourceCommit": commit,
+    intent = {**profile_fields(release, expected_profile), "environment": environment, "projectId": project_id, "sourceCommit": commit,
               "releaseId": release["releaseId"], "previousDeploymentId": before["productionDeploymentId"],
               "trafficAuthorized": False, "promotionAuthorized": False}
+    payload = {
+        "name": "lash-her-frontend-staging" if environment == "staging" else "lash-her-frontend",
+        "project": project_id, "target": "production", "autoAssignCustomDomains": False,
+        "gitSource": {"type": "github", "repoId": REPOSITORY_ID, "ref": commit if qualification else ("staging" if environment == "staging" else "main"), "sha": commit},
+        "meta": {"lashReleaseId": release["releaseId"]},
+    }
+    if qualification:
+        runtime_bindings, build_bindings = p4_05_bindings
+        intent["bindingKeys"] = sorted(runtime_bindings)
+        payload["meta"]["lashQualification"] = qualification
+        payload["env"] = runtime_bindings
+        payload["build"] = {"env": build_bindings}
     # Exclusive durable intent precedes the network mutation. A timeout or
     # lost POST response requires inventory/reconciliation, not another build.
-    migrate.write_json(attempt, "frontend-build-started.json", intent)
+    migrate.write_json(attempt, record + "-started.json", intent)
     outcome = {**intent, "status": "FRONTEND_BUILD_FAILED_REQUIRES_REVIEW", "phase": "create"}
     try:
-        created = client.request("POST", "/v13/deployments", {
-            "name": "lash-her-frontend-staging" if environment == "staging" else "lash-her-frontend",
-            "project": project_id, "target": "production", "autoAssignCustomDomains": False,
-            "gitSource": {"type": "github", "repoId": REPOSITORY_ID, "ref": "staging" if environment == "staging" else "main", "sha": commit},
-            "meta": {"lashReleaseId": release["releaseId"]},
-        })
+        created = client.request("POST", "/v13/deployments", payload)
         deployment_id = created.get("id")
         demand(isinstance(deployment_id, str) and re.fullmatch(r"dpl_[A-Za-z0-9]+", deployment_id), "VERCEL_DEPLOYMENT_ID_REFUSED")
         outcome["deploymentId"] = deployment_id
-        migrate.write_json(attempt, "frontend-build-created.json", {**intent, "deploymentId": deployment_id})
+        migrate.write_json(attempt, record + "-created.json", {**intent, "deploymentId": deployment_id})
+        if qualification:
+            demand(deployment_id != before["productionDeploymentId"], "VERCEL_QUALIFICATION_DEPLOYMENT_NOT_ISOLATED")
         deadline = time.monotonic() + timeout
         outcome["phase"] = "build"
         while True:
-            state = deployment_state(client, deployment_id, project_id, commit, release["releaseId"])
+            state = deployment_state(client, deployment_id, project_id, commit, release["releaseId"], qualification)
             demand(state["readyState"] not in ("ERROR", "CANCELED"), "VERCEL_BUILD_FAILED_REQUIRES_REVIEW")
             # Detect provider drift or an unrelated promotion before declaring
             # this build staged. Never silently roll back somebody else's work.
-            current = project_state(client, project_id)
-            demand(current == {**before, "cronsEnabled": False}, "VERCEL_PROJECT_CHANGED_DURING_BUILD")
+            current = project_state(client, project_id, require_protection=qualification is not None)
+            demand(current == before, "VERCEL_PROJECT_CHANGED_DURING_BUILD")
             if state["readyState"] == "READY":
                 outcome.update(state)
-                outcome["status"], outcome["phase"] = "FRONTEND_STAGED", "completed"
+                outcome["status"] = "P4_05_FRONTEND_STAGED" if qualification else "FRONTEND_STAGED"
+                outcome["phase"] = "completed"
                 return outcome
             demand(time.monotonic() < deadline, "VERCEL_BUILD_OBSERVATION_TIMED_OUT")
             time.sleep(min(2, max(0, deadline - time.monotonic())))
@@ -192,7 +275,7 @@ def stage_frontend(client, release, attempt, timeout=900):
         outcome["failureCode"] = code if isinstance(error, ValueError) and re.fullmatch(r"[A-Z_]{1,80}", code) else "VERCEL_BUILD_FAILURE"
         raise ValueError(outcome["failureCode"]) from None
     finally:
-        migrate.write_json(attempt, "frontend-build-outcome.json", outcome)
+        migrate.write_json(attempt, record + "-outcome.json", outcome)
 
 
 def promotion_state(client, project_id):
@@ -216,9 +299,10 @@ def promotion_state(client, project_id):
             "aliasJob": None if job is None else {key: job[key] for key in ("jobStatus", "requestedAt", "toDeploymentId", "type")}}
 
 
-def _staged_identity(release, attempt):
-    environment, project_id, commit = release_identity(release)
+def _staged_identity(release, attempt, *, expected_profile=None):
+    environment, project_id, commit = release_identity(release, expected_profile=expected_profile)
     staged = migrate.read_json(attempt, "frontend-build-outcome.json")
+    require_record_profile(expected_profile, staged)
     demand(isinstance(staged, dict) and staged.get("status") == "FRONTEND_STAGED" and staged.get("readyState") == "READY"
            and staged.get("environment") == environment and staged.get("projectId") == project_id
            and staged.get("sourceCommit") == commit and staged.get("releaseId") == release["releaseId"]
@@ -228,10 +312,13 @@ def _staged_identity(release, attempt):
            and (staged.get("previousDeploymentId") is None or isinstance(staged["previousDeploymentId"], str)
                 and re.fullmatch(r"dpl_[A-Za-z0-9]+", staged["previousDeploymentId"]))
            and staged["deploymentId"] != staged.get("previousDeploymentId"), "VERCEL_STAGED_BUILD_REQUIRED")
-    return {key: staged.get(key) for key in ("environment", "projectId", "sourceCommit", "releaseId", "deploymentId", "previousDeploymentId")}
+    return {**profile_fields(release, expected_profile),
+            **{key: staged.get(key) for key in ("environment", "projectId", "sourceCommit", "releaseId", "deploymentId", "previousDeploymentId")}}
 
 
-def _observe_promotion(client, release, attempt, intent, timeout):
+def _observe_promotion(client, release, attempt, intent, timeout, *, expected_profile=None):
+    release_identity(release, expected_profile=expected_profile)
+    require_record_profile(expected_profile, intent)
     outcome = {**intent, "status": "FRONTEND_PROMOTION_REQUIRES_REVIEW", "phase": "observe",
                "trafficAuthorized": False, "gatewayTrafficAuthorized": False, "frontendDomainsPromoted": None}
     try:
@@ -267,20 +354,21 @@ def _observe_promotion(client, release, attempt, intent, timeout):
         migrate.write_json(attempt, f"frontend-promotion-observation-{sequence}.json", outcome)
 
 
-def observe_frontend_promotion(client, release, attempt, timeout=180):
+def observe_frontend_promotion(client, release, attempt, timeout=180, *, expected_profile=None):
     """Read-only continuation after a timeout or uncertain promotion response."""
     demand(type(timeout) is int and 1 <= timeout <= 1800, "VERCEL_PROMOTION_TIMEOUT_REFUSED")
     migrate.private_directory(attempt)
-    identity = _staged_identity(release, attempt)
+    identity = _staged_identity(release, attempt, expected_profile=expected_profile)
     stored = migrate.read_json(attempt, "frontend-promotion-started.json")
+    require_record_profile(expected_profile, stored)
     demand(isinstance(stored, dict) and all(stored.get(key) == value for key, value in identity.items())
            and type(stored.get("previousAliasRequestedAt")) is int and stored["previousAliasRequestedAt"] >= 0,
            "VERCEL_PROMOTION_INTENT_REFUSED")
     intent = {**identity, "previousAliasRequestedAt": stored["previousAliasRequestedAt"]}
-    return _observe_promotion(client, release, attempt, intent, timeout)
+    return _observe_promotion(client, release, attempt, intent, timeout, expected_profile=expected_profile)
 
 
-def promote_frontend(client, release, attempt, verify_frontend, timeout=180):
+def promote_frontend(client, release, attempt, verify_frontend, timeout=180, *, expected_profile=None):
     """Promote the staged Production build after the parent's live verification.
 
     The full coordinator retains the release lock, producer suspension and
@@ -290,7 +378,7 @@ def promote_frontend(client, release, attempt, verify_frontend, timeout=180):
     demand(type(timeout) is int and 1 <= timeout <= 1800, "VERCEL_PROMOTION_TIMEOUT_REFUSED")
     demand(callable(verify_frontend), "FRONTEND_LIVE_VERIFICATION_REQUIRED")
     migrate.private_directory(attempt)
-    identity = _staged_identity(release, attempt)
+    identity = _staged_identity(release, attempt, expected_profile=expected_profile)
     before = promotion_state(client, identity["projectId"])
     demand(before["cronsEnabled"] is False, "VERCEL_SCHEDULE_SUSPENSION_REQUIRED")
     demand(before["productionDeploymentId"] == identity["previousDeploymentId"], "VERCEL_PROJECT_CHANGED_BEFORE_PROMOTION")
@@ -302,6 +390,7 @@ def promote_frontend(client, release, attempt, verify_frontend, timeout=180):
         verified = verify_frontend(release, deployment)
     except BaseException:
         raise ValueError("FRONTEND_LIVE_VERIFICATION_FAILED") from None
+    require_record_profile(expected_profile, verified)
     demand(isinstance(verified, dict) and verified.get("status") == "FRONTEND_VERIFIED"
            and all(verified.get(key) == identity[key] for key in ("environment", "projectId", "sourceCommit", "releaseId", "deploymentId")),
            "FRONTEND_LIVE_VERIFICATION_REQUIRED")
@@ -314,7 +403,7 @@ def promote_frontend(client, release, attempt, verify_frontend, timeout=180):
     try:
         client.request("POST", f"/v10/projects/{identity['projectId']}/promote/{identity['deploymentId']}", {})
         outcome["phase"] = "observe"
-        outcome = _observe_promotion(client, release, attempt, intent, timeout)
+        outcome = _observe_promotion(client, release, attempt, intent, timeout, expected_profile=expected_profile)
         return outcome
     except BaseException as error:
         code = str(error)

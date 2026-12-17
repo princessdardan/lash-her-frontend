@@ -1,9 +1,13 @@
 import type { NextRequest } from "next/server";
 
 import { log } from "@/lib/logging/logger";
+import {
+  resolveWriterAdmissionConfiguration,
+  WriterAdmissionError,
+} from "@/lib/writer-admission/config";
 
-// Map Sanity document _type to cache tag (per D-01, D-05, D-06, D-07)
-const TYPE_TAG_MAP: Record<string, string> = {
+// Map Sanity document types to the cache tags of queries that depend on them.
+const TYPE_TAG_MAP: Record<string, string | string[]> = {
   homePage: "homePage",
   contactPage: "contactPage",
   galleryPage: "galleryPage",
@@ -11,12 +15,13 @@ const TYPE_TAG_MAP: Record<string, string> = {
   trainingProgramsPage: "trainingProgramsPage",
   trainingProgram: "trainingProgram",
   shortCourse: "shortCourse",
-  "mux.videoAsset": "shortCourse",
+  "mux.videoAsset": ["shortCourse", "trainingProgramPreviewVideo"],
   productsPage: "productsPage",
   servicesPage: "servicesPage",
   productCollection: "productCollection",
   promotionCode: "promotionCode",
   policyPage: "policyPage",
+  landingPage: "landingPage",
   product: "product",
   service: "service",
   globalSettings: "global",
@@ -37,7 +42,7 @@ interface RevalidateWebhookDependencies {
    * Fire-and-forget from the handler's perspective; the real wiring runs it
    * after the response so it can never fail cache revalidation.
    */
-  syncProductStock?: (id: string) => void;
+  syncProductStock?: (id: string) => void | Promise<void>;
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
@@ -62,7 +67,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     // The stock sync is a set-point detector, so an unchanged stock number is a
     // no-op — a plain product edit never resets the live count. Runs after the
     // response so a DB hiccup cannot break revalidation.
-    syncProductStock: (id) =>
+    syncProductStock: (id) => {
+      // Enforced inventory work must be admitted and settled before the
+      // provider receives success. Off mode retains the legacy deferred path.
+      if (resolveWriterAdmissionConfiguration(process.env))
+        return syncProductStockForPublishedId(id);
       after(async () => {
         try {
           await syncProductStockForPublishedId(id);
@@ -71,7 +80,8 @@ export async function POST(req: NextRequest): Promise<Response> {
             error: error instanceof Error ? error.message : "unknown",
           });
         }
-      }),
+      });
+    },
   })(req);
 }
 
@@ -112,9 +122,9 @@ export function createRevalidatePostHandler(
       return new Response(null, { status: 400 });
     }
 
-    const tag = TYPE_TAG_MAP[body._type];
+    const tags = TYPE_TAG_MAP[body._type];
 
-    if (!tag) {
+    if (!tags) {
       // Unknown type — not an error, just nothing to revalidate (per D-09)
       log("info", `[revalidate] Unhandled _type: ${body._type} — no-op`);
       return new Response(null, { status: 200 });
@@ -122,13 +132,28 @@ export function createRevalidatePostHandler(
 
     // Per research: Next.js 16 requires { expire: 0 } for immediate expiry
     // Single-arg revalidateTag(tag) is deprecated in Next.js 16
-    dependencies.revalidateTag(tag, { expire: 0 });
-    log("info", `[revalidate] tag='${tag}' _type='${body._type}'`);
+    for (const tag of Array.isArray(tags) ? tags : [tags]) {
+      dependencies.revalidateTag(tag, { expire: 0 });
+      log("info", `[revalidate] tag='${tag}' _type='${body._type}'`);
+    }
 
     // Fold-in: a product publish also reconciles that product's stock. Only a
     // changed set-point resets the live count, so ordinary edits are no-ops.
     if (body._type === "product" && body._id) {
-      dependencies.syncProductStock?.(body._id);
+      try {
+        await dependencies.syncProductStock?.(body._id);
+      } catch (error) {
+        log("error", "[revalidate] product stock sync unavailable", {
+          error:
+            error instanceof WriterAdmissionError
+              ? error.code
+              : "inventory_sync_failed",
+        });
+        return new Response(null, {
+          status: 503,
+          headers: { "cache-control": "no-store", "retry-after": "30" },
+        });
+      }
     }
 
     return new Response(null, { status: 200 });

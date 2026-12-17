@@ -1,3 +1,4 @@
+import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 import { finalizeSquarePayment } from "@/lib/booking/square-payment-finalizer";
 import {
   createServicePaymentAlertLogger,
@@ -5,6 +6,7 @@ import {
 } from "@/lib/booking/payments/service-payment-alerts";
 import {
   isNoShowChargeEventType,
+  type NoShowChargeFinalizerRepository,
   type NoShowChargeFinalizerResult,
 } from "@/lib/booking/payments/service-no-show-charge-finalizer";
 import {
@@ -24,6 +26,7 @@ import type {
   SquareCommerceRecoveryResult,
 } from "@/lib/commerce/square-commerce-webhook-recovery";
 import { readBoundedTextBody } from "@/lib/security/bounded-text-body";
+import { hasP407CheckoutBinding } from "@/lib/writer-admission/p407-course";
 
 export const runtime = "nodejs";
 
@@ -82,6 +85,7 @@ type TrainingSquareInvoiceModuleFinalizer = (input: {
 }>;
 
 interface SquareWebhookDependencies {
+  handleCoursePayment?: (event: VerifiedSquareWebhookEvent) => Promise<boolean>;
   alerts: ServicePaymentAlertLogger;
   claimSquareInvoiceWebhookEvent: (
     input: SquareInvoiceWebhookEventInput,
@@ -102,6 +106,7 @@ interface SquareWebhookDependencies {
   isKnownNoShowChargeEvent?: (
     event: VerifiedSquareWebhookEvent,
   ) => Promise<boolean>;
+  isKnownOperationalPayment?: (payment: SquarePayment) => Promise<boolean>;
   observeOperationalPayment?: (input: {
     now: Date;
     payment: SquarePayment;
@@ -150,6 +155,10 @@ interface TrainingSquareInvoiceWebhookRuntimeEnv {
 }
 
 export const defaultDependencies: SquareWebhookDependencies = {
+  async handleCoursePayment(event) {
+    const { handleCourseSquareEvent } = await import("@/lib/course-purchases/webhook");
+    return handleCourseSquareEvent(event);
+  },
   alerts: createServicePaymentAlertLogger({}),
   async claimSquareInvoiceWebhookEvent(input) {
     const { claimSquareInvoiceWebhookEvent } =
@@ -243,37 +252,17 @@ export const defaultDependencies: SquareWebhookDependencies = {
     ]);
     const repository = await createCardOnFileDrizzleRepository();
 
-    const invoiceId =
-      event.eventType === "invoice.payment_made"
-        ? getSquareInvoiceId(event)
-        : null;
-    const paymentId = event.paymentId;
-    const orderId = event.orderId;
-
-    const [recordByInvoice, recordByPayment, recordByOrder] = await Promise.all(
-      [
-        invoiceId !== null
-          ? repository.findNoShowChargeRecordBySquareInvoiceId(invoiceId)
-          : Promise.resolve(null),
-        paymentId !== undefined
-          ? repository.findNoShowChargeRecordBySquarePaymentId(paymentId)
-          : Promise.resolve(null),
-        orderId !== undefined
-          ? repository.findNoShowChargeRecordBySquareOrderId(orderId)
-          : Promise.resolve(null),
-      ],
-    );
-
-    return (
-      recordByInvoice !== null ||
-      recordByPayment !== null ||
-      recordByOrder !== null
-    );
+    return isKnownNoShowChargeEventWithRepository(event, repository);
   },
   async observeOperationalPayment(input) {
     const { observeOperationalSquarePayment } =
       await import("@/lib/private-db/operational-square-payment-observer");
     return observeOperationalSquarePayment(input.payment, input.now);
+  },
+  async isKnownOperationalPayment(payment) {
+    const { isKnownOperationalSquarePayment } =
+      await import("@/lib/private-db/operational-square-payment-observer");
+    return isKnownOperationalSquarePayment(payment);
   },
   async recordSquareRefundEvent(input) {
     const { recordSquareRefundEvent } =
@@ -301,6 +290,8 @@ export const defaultDependencies: SquareWebhookDependencies = {
       serviceBookingEnv: getSquareServiceBookingRuntimeEnv(),
       trainingInvoiceWebhookEnv: getTrainingAfterpaySquareInvoiceWebhookEnv(),
       commerceWebhookEnv: getSquareCommerceWebhookEnv(),
+      courseWebhookEnv: (await import("@/lib/course-purchases/policy")).courseRecoveryEnabled()
+        ? getSquareCommerceWebhookEnv(true) : null,
     });
   },
   async recordSquareInvoiceWebhookEventProcessed(input) {
@@ -364,6 +355,14 @@ function redactSquareWebhookUrl(value: string): string {
 
 export function createSquareWebhookPostHandler(
   dependencies: SquareWebhookDependencies,
+  runRefundRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
+  runTrainingInvoiceRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
+  runProductRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
+  runTrainingCardRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
+  runTrainingSplitRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
+  runNoShowRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
+  runOperationalRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
+  runBookingRecovery: (task: () => Promise<Response>) => Promise<Response> = task => task(),
 ): (req: Request) => Promise<Response> {
   return async function postSquareWebhook(req) {
     const env = await dependencies.getEnv();
@@ -441,74 +440,90 @@ export function createSquareWebhookPostHandler(
       return new Response(null, { status: 400 });
     }
 
-    if (event.refund !== undefined) {
-      if (dependencies.recordSquareRefundEvent === undefined) {
-        console.error(
-          "[square-webhook] Square refund persistence is unavailable",
-          {
-            eventId: event.eventId,
-            refundId: event.refund.refundId,
-          },
-        );
-        return new Response(null, { status: 503 });
-      }
-
+    const courseOnly = hasP407CheckoutBinding();
+    if (dependencies.handleCoursePayment) {
       try {
-        await dependencies.recordSquareRefundEvent({
-          amountCents: event.refund.amountCents,
-          currency: event.refund.currency,
-          occurredAt: new Date(event.refund.occurredAt),
-          payloadSanitized: event.payloadSanitized,
-          providerEventId: event.eventId,
-          squarePaymentId: event.refund.paymentId,
-          squareRefundId: event.refund.refundId,
-          status: event.refund.status,
-        });
-      } catch (error) {
-        console.error("[square-webhook] Square refund persistence failed", {
-          error:
-            error instanceof Error
-              ? error.message
-              : "Unknown persistence error",
-          eventId: event.eventId,
-          refundId: event.refund.refundId,
-        });
+        if (await dependencies.handleCoursePayment(event) || courseOnly)
+          return new Response(null, { status: 200 });
+      } catch {
+        markWriterOperationUncertain();
         return new Response(null, { status: 503 });
       }
+    }
+    if (courseOnly) return new Response(null, { status: 503 });
+    if (event.dispute) return new Response(null, { status: 200 });
 
-      // Settle the matching product refund once Square reports it COMPLETED.
-      // This confirms a refund we issued as PENDING and is a safety net for a
-      // synchronous completion the issuing request missed. A no-match returns
-      // false (e.g. a booking refund); only infrastructure failures 503 so
-      // Square retries — the persistence above is idempotent.
-      if (
-        event.refund.status.toUpperCase() === "COMPLETED" &&
-        dependencies.reconcileProductRefund !== undefined
-      ) {
-        try {
-          await dependencies.reconcileProductRefund({
-            originalTransactionId: event.refund.paymentId,
-            providerRefundId: event.refund.refundId,
-            amountCents: event.refund.amountCents,
-            currency: event.refund.currency,
-          });
-        } catch (error) {
+    if (event.refund !== undefined) {
+      const refund = event.refund;
+      return runRefundRecovery(async () => {
+        if (dependencies.recordSquareRefundEvent === undefined) {
           console.error(
-            "[square-webhook] Product refund reconciliation failed",
+            "[square-webhook] Square refund persistence is unavailable",
             {
-              error:
-                error instanceof Error
-                  ? error.message
-                  : "Unknown reconciliation error",
               eventId: event.eventId,
-              refundId: event.refund.refundId,
+              refundId: refund.refundId,
             },
           );
           return new Response(null, { status: 503 });
         }
-      }
 
-      return new Response(null, { status: 200 });
+        try {
+          await dependencies.recordSquareRefundEvent({
+            amountCents: refund.amountCents,
+            currency: refund.currency,
+            occurredAt: new Date(refund.occurredAt),
+            payloadSanitized: event.payloadSanitized,
+            providerEventId: event.eventId,
+            squarePaymentId: refund.paymentId,
+            squareRefundId: refund.refundId,
+            status: refund.status,
+          });
+        } catch (error) {
+          console.error("[square-webhook] Square refund persistence failed", {
+            error:
+              error instanceof Error
+                ? error.message
+                : "Unknown persistence error",
+            eventId: event.eventId,
+            refundId: refund.refundId,
+          });
+          return new Response(null, { status: 503 });
+        }
+
+        // Settle the matching product refund once Square reports it COMPLETED.
+        // This confirms a refund we issued as PENDING and is a safety net for a
+        // synchronous completion the issuing request missed. A no-match returns
+        // false (e.g. a booking refund); only infrastructure failures 503 so
+        // Square retries — the persistence above is idempotent.
+        if (
+          refund.status.toUpperCase() === "COMPLETED" &&
+          dependencies.reconcileProductRefund !== undefined
+        ) {
+          try {
+            await dependencies.reconcileProductRefund({
+              originalTransactionId: refund.paymentId,
+              providerRefundId: refund.refundId,
+              amountCents: refund.amountCents,
+              currency: refund.currency,
+            });
+          } catch (error) {
+            console.error(
+              "[square-webhook] Product refund reconciliation failed",
+              {
+                error:
+                  error instanceof Error
+                    ? error.message
+                    : "Unknown reconciliation error",
+                eventId: event.eventId,
+                refundId: refund.refundId,
+              },
+            );
+            return new Response(null, { status: 503 });
+          }
+        }
+
+        return new Response(null, { status: 200 });
+      });
     }
 
     if (isSquareInvoicePaidEventType(event.eventType)) {
@@ -530,97 +545,102 @@ export function createSquareWebhookPostHandler(
         }
 
         if (order !== null && isTrainingSquareInvoiceOrder(order)) {
-          const squareInvoiceEvent = toSquareInvoiceWebhookEventInput({
-            event,
-            invoiceId,
-            order,
-          });
-
-          try {
-            await dependencies.claimSquareInvoiceWebhookEvent(
-              squareInvoiceEvent,
-            );
-          } catch (error) {
-            console.error(
-              "[square-webhook] Square invoice event claim failed",
-              {
-                error:
-                  error instanceof Error
-                    ? error.message
-                    : "Unknown event claim error",
-                eventId: event.eventId,
-                invoiceId,
-                orderId: order.orderId,
-              },
-            );
-            return new Response(null, { status: 503 });
-          }
-
-          try {
-            const finalizationResult =
-              await dependencies.finalizeTrainingSquareInvoicePayment({
-                event,
-                order,
-                source: "webhook",
-                squareInvoiceId: invoiceId,
-              });
-
-            if (finalizationResult.notificationFailed) {
-              console.error(
-                "[square-webhook] Training Square invoice notification recovery failed",
-                {
-                  eventId: event.eventId,
-                  invoiceId,
-                  orderId: order.orderId,
-                  status: finalizationResult.status,
-                },
-              );
-              return new Response(null, { status: 503 });
-            }
-
-            if (
-              !finalizationResult.finalized &&
-              !finalizationResult.duplicateEvent
-            ) {
-              console.error(
-                "[square-webhook] Training Square invoice finalizer did not complete",
-                {
-                  eventId: event.eventId,
-                  invoiceId,
-                  orderId: order.orderId,
-                  status: finalizationResult.status,
-                },
-              );
-              return new Response(null, { status: 503 });
-            }
-
-            await dependencies.recordSquareInvoiceWebhookEventProcessed({
-              ...squareInvoiceEvent,
-              status: "processed",
+          // The preceding order lookup is read-only classification. Admission
+          // starts before the receipt claim and spans every recovery effect.
+          return runTrainingInvoiceRecovery(async () => {
+            const squareInvoiceEvent = toSquareInvoiceWebhookEventInput({
+              event,
+              invoiceId,
+              order,
             });
-          } catch (error) {
-            console.error(
-              "[square-webhook] Training Square invoice finalization failed",
-              {
-                error:
-                  error instanceof Error
-                    ? error.message
-                    : "Unknown finalization error",
-                eventId: event.eventId,
-                invoiceId,
-                orderId: order.orderId,
-              },
-            );
-            return new Response(null, { status: 503 });
-          }
 
-          return new Response(null, { status: 200 });
+            try {
+              await dependencies.claimSquareInvoiceWebhookEvent(
+                squareInvoiceEvent,
+              );
+            } catch (error) {
+              console.error(
+                "[square-webhook] Square invoice event claim failed",
+                {
+                  error:
+                    error instanceof Error
+                      ? error.message
+                      : "Unknown event claim error",
+                  eventId: event.eventId,
+                  invoiceId,
+                  orderId: order.orderId,
+                },
+              );
+              return new Response(null, { status: 503 });
+            }
+
+            try {
+              const finalizationResult =
+                await dependencies.finalizeTrainingSquareInvoicePayment({
+                  event,
+                  order,
+                  source: "webhook",
+                  squareInvoiceId: invoiceId,
+                });
+
+              if (finalizationResult.notificationFailed) {
+                console.error(
+                  "[square-webhook] Training Square invoice notification recovery failed",
+                  {
+                    eventId: event.eventId,
+                    invoiceId,
+                    orderId: order.orderId,
+                    status: finalizationResult.status,
+                  },
+                );
+                return new Response(null, { status: 503 });
+              }
+
+              if (
+                !finalizationResult.finalized &&
+                !finalizationResult.duplicateEvent
+              ) {
+                console.error(
+                  "[square-webhook] Training Square invoice finalizer did not complete",
+                  {
+                    eventId: event.eventId,
+                    invoiceId,
+                    orderId: order.orderId,
+                    status: finalizationResult.status,
+                  },
+                );
+                return new Response(null, { status: 503 });
+              }
+
+              await dependencies.recordSquareInvoiceWebhookEventProcessed({
+                ...squareInvoiceEvent,
+                status: "processed",
+              });
+            } catch (error) {
+              console.error(
+                "[square-webhook] Training Square invoice finalization failed",
+                {
+                  error:
+                    error instanceof Error
+                      ? error.message
+                      : "Unknown finalization error",
+                  eventId: event.eventId,
+                  invoiceId,
+                  orderId: order.orderId,
+                },
+              );
+              return new Response(null, { status: 503 });
+            }
+
+            return new Response(null, { status: 200 });
+          });
         }
 
         if (env.serviceBookingEnabled !== false) {
           const noShowResponse = await tryFinalizeNoShowCharge(
             dependencies,
             event,
+            runNoShowRecovery,
           );
           if (noShowResponse !== null) {
             return noShowResponse;
@@ -635,6 +655,9 @@ export function createSquareWebhookPostHandler(
       const commerceResponse = await tryRecoverSquareCommercePayment(
         dependencies,
         event,
+        runProductRecovery,
+        runTrainingCardRecovery,
+        runTrainingSplitRecovery,
       );
       if (commerceResponse !== null) {
         return commerceResponse;
@@ -652,7 +675,7 @@ export function createSquareWebhookPostHandler(
       return new Response(null, { status: 404 });
     }
 
-    const noShowResponse = await tryFinalizeNoShowCharge(dependencies, event);
+    const noShowResponse = await tryFinalizeNoShowCharge(dependencies, event, runNoShowRecovery);
     if (noShowResponse !== null) {
       return noShowResponse;
     }
@@ -662,23 +685,21 @@ export function createSquareWebhookPostHandler(
     }
 
     const operationalPayment = getSquarePayment(event);
+    const observeOperationalPayment = dependencies.observeOperationalPayment;
     if (
       operationalPayment !== null &&
-      dependencies.observeOperationalPayment !== undefined
+      observeOperationalPayment !== undefined
     ) {
+      let known: boolean;
       try {
-        const observation = await dependencies.observeOperationalPayment({
-          now: event.createdAt ? new Date(event.createdAt) : new Date(),
-          payment: operationalPayment,
-        });
-        if (observation.status === "observed") {
-          return new Response(null, { status: 200 });
-        }
+        known = dependencies.isKnownOperationalPayment === undefined
+          ? true
+          : await dependencies.isKnownOperationalPayment(operationalPayment);
       } catch (error) {
         await dependencies.alerts.alert({
           category: "square_webhook_retryable_failure",
           severity: "error",
-          message: "Operational Square payment observation failed",
+          message: "Operational Square payment classification failed",
           context: {
             error:
               error instanceof Error
@@ -691,53 +712,87 @@ export function createSquareWebhookPostHandler(
         });
         return new Response(null, { status: 503 });
       }
+      if (known) {
+        let unmatched = false;
+        const response = await runOperationalRecovery(async () => {
+          try {
+            const observation = await observeOperationalPayment({
+              now: event.createdAt ? new Date(event.createdAt) : new Date(),
+              payment: operationalPayment,
+            });
+            if (observation.status === "not_operational") {
+              unmatched = true;
+              markWriterOperationUncertain();
+            }
+          } catch (error) {
+            await dependencies.alerts.alert({
+              category: "square_webhook_retryable_failure",
+              severity: "error",
+              message: "Operational Square payment observation failed",
+              context: {
+                error: error instanceof Error ? error.message : "Unknown observation error",
+                eventId: event.eventId,
+                eventType: event.eventType,
+                paymentId: event.paymentId,
+              },
+            });
+            return new Response(null, { status: 503 });
+          }
+          return new Response(null, { status: 200 });
+        });
+        // Only admission-off can preserve the legacy unmatched booking fallback.
+        if (!unmatched || response.status !== 200) return response;
+      }
     }
 
-    try {
-      const result = await dependencies.finalizeSquarePayment({
-        event,
-        source: "webhook",
-      });
+    return runBookingRecovery(async () => {
+      try {
+        const result = await dependencies.finalizeSquarePayment({
+          event,
+          source: "webhook",
+        });
 
-      if (!result.finalized && !result.duplicateEvent) {
+        if (!result.finalized && !result.duplicateEvent) {
+          await dependencies.alerts.alert({
+            category: "square_webhook_non_finalized",
+            severity: "warning",
+            message: "Square webhook did not finalize service booking",
+            context: {
+              eventId: event.eventId,
+              eventType: event.eventType,
+              orderId: result.orderId ?? event.orderId,
+              reason: result.reason,
+              status: result.status,
+            },
+          });
+        }
+      } catch (error) {
         await dependencies.alerts.alert({
-          category: "square_webhook_non_finalized",
-          severity: "warning",
+          category: "square_webhook_retryable_failure",
+          severity: "error",
           message: "Square webhook did not finalize service booking",
           context: {
+            error:
+              error instanceof Error
+                ? error.message
+                : "Unknown finalization error",
             eventId: event.eventId,
             eventType: event.eventType,
-            orderId: result.orderId ?? event.orderId,
-            reason: result.reason,
-            status: result.status,
+            orderId: event.orderId,
           },
         });
+        return new Response(null, { status: 503 });
       }
-    } catch (error) {
-      await dependencies.alerts.alert({
-        category: "square_webhook_retryable_failure",
-        severity: "error",
-        message: "Square webhook did not finalize service booking",
-        context: {
-          error:
-            error instanceof Error
-              ? error.message
-              : "Unknown finalization error",
-          eventId: event.eventId,
-          eventType: event.eventType,
-          orderId: event.orderId,
-        },
-      });
-      return new Response(null, { status: 503 });
-    }
 
-    return new Response(null, { status: 200 });
+      return new Response(null, { status: 200 });
+    });
   };
 }
 
 async function tryFinalizeNoShowCharge(
   dependencies: SquareWebhookDependencies,
   event: VerifiedSquareWebhookEvent,
+  runRecovery: (task: () => Promise<Response>) => Promise<Response>,
 ): Promise<Response | null> {
   if (!isNoShowChargeEventType(event.eventType)) {
     return null;
@@ -765,42 +820,78 @@ async function tryFinalizeNoShowCharge(
     return new Response(null, { status: 503 });
   }
 
-  let result: NoShowChargeFinalizerResult;
+  // Classification above is read-only. Preserve the legacy unmatched fallback
+  // only after a successful adapter result; admission failures must not bypass it.
+  let unmatched = false;
+  const response = await runRecovery(async () => {
+    let result: NoShowChargeFinalizerResult;
 
-  try {
-    result = await dependencies.finalizeNoShowCharge({
-      event,
-      alerts: dependencies.alerts,
-    });
-  } catch (error) {
-    await dependencies.alerts.alert({
-      category: "square_webhook_retryable_failure",
-      severity: "error",
-      message: "No-show charge finalizer failed",
-      context: {
-        error:
-          error instanceof Error ? error.message : "Unknown finalization error",
-        eventId: event.eventId,
-        eventType: event.eventType,
-        orderId: event.orderId,
-      },
-    });
-    return new Response(null, { status: 503 });
-  }
+    try {
+      result = await dependencies.finalizeNoShowCharge({
+        event,
+        alerts: dependencies.alerts,
+      });
+    } catch (error) {
+      await dependencies.alerts.alert({
+        category: "square_webhook_retryable_failure",
+        severity: "error",
+        message: "No-show charge finalizer failed",
+        context: {
+          error:
+            error instanceof Error ? error.message : "Unknown finalization error",
+          eventId: event.eventId,
+          eventType: event.eventType,
+          orderId: event.orderId,
+        },
+      });
+      return new Response(null, { status: 503 });
+    }
 
-  if (
-    result.status === "ignored" &&
-    result.noShowChargeRecordId === undefined
-  ) {
-    return null;
-  }
+    if (
+      result.status === "ignored" &&
+      result.noShowChargeRecordId === undefined
+    ) {
+      unmatched = true;
+      markWriterOperationUncertain();
+    }
+    if (
+      result.retryable ||
+      (!result.finalized && !result.duplicateEvent && result.status !== "ignored")
+    ) {
+      markWriterOperationUncertain();
+    }
 
-  return new Response(null, { status: 200 });
+    return new Response(null, { status: 200 });
+  });
+  return unmatched && response.status === 200 ? null : response;
+}
+
+export async function isKnownNoShowChargeEventWithRepository(
+  event: VerifiedSquareWebhookEvent,
+  repository: Pick<
+    NoShowChargeFinalizerRepository,
+    "findNoShowChargeRecordBySquareInvoiceId" |
+    "findNoShowChargeRecordBySquarePaymentId" |
+    "findNoShowChargeRecordBySquareOrderId"
+  >,
+): Promise<boolean> {
+  const invoiceId = event.eventType === "invoice.payment_made" ? getSquareInvoiceId(event) : null;
+  // Classification must await every sibling even when one lookup fails.
+  const results = await Promise.allSettled([
+    async () => invoiceId !== null ? repository.findNoShowChargeRecordBySquareInvoiceId(invoiceId) : null,
+    async () => event.paymentId !== undefined ? repository.findNoShowChargeRecordBySquarePaymentId(event.paymentId) : null,
+    async () => event.orderId !== undefined ? repository.findNoShowChargeRecordBySquareOrderId(event.orderId) : null,
+  ].map(read => read()));
+  if (results.some(result => result.status === "rejected")) throw new Error("No-show charge lookup failed");
+  return results.some(result => result.status === "fulfilled" && result.value !== null);
 }
 
 async function tryRecoverSquareCommercePayment(
   dependencies: SquareWebhookDependencies,
   event: VerifiedSquareWebhookEvent,
+  runProductRecovery: (task: () => Promise<Response>) => Promise<Response>,
+  runTrainingCardRecovery: (task: () => Promise<Response>) => Promise<Response>,
+  runTrainingSplitRecovery: (task: () => Promise<Response>) => Promise<Response>,
 ): Promise<Response | null> {
   if (
     !event.eventType.startsWith("payment.") ||
@@ -838,31 +929,40 @@ async function tryRecoverSquareCommercePayment(
     return null;
   }
 
-  let result: SquareCommerceRecoveryResult;
-  try {
-    result = await dependencies.recoverSquareCommercePayment({
-      orderReference,
-      kind,
-      squarePaymentId: payment.id,
-      status: payment.status,
-      amountCents: payment.amount_money.amount,
-      currency: payment.amount_money.currency,
-    });
-  } catch (error) {
-    console.error("[square-webhook] commerce recovery failed", {
-      error: error instanceof Error ? error.message : "Unknown recovery error",
-      eventId: event.eventId,
-      orderReference,
-      kind,
-    });
-    return new Response(null, { status: 503 });
-  }
+  const recoverPayment = dependencies.recoverSquareCommercePayment;
+  // Classification above is SELECT-only. Each commerce recovery kind has its
+  // own adapter around the complete awaited database/provider effect chain.
+  const recover = async (): Promise<Response> => {
+    let result: SquareCommerceRecoveryResult;
+    try {
+      result = await recoverPayment({
+        orderReference,
+        kind,
+        squarePaymentId: payment.id,
+        status: payment.status,
+        amountCents: payment.amount_money.amount,
+        currency: payment.amount_money.currency,
+      });
+    } catch (error) {
+      console.error("[square-webhook] commerce recovery failed", {
+        error: error instanceof Error ? error.message : "Unknown recovery error",
+        eventId: event.eventId,
+        orderReference,
+        kind,
+      });
+      return new Response(null, { status: 503 });
+    }
 
-  // Retryable side-effect failures ask Square to redeliver; everything else
-  // (recovered / duplicate / ignored / terminal conflict) is acknowledged.
-  return new Response(null, {
-    status: result.status === "retryable" ? 503 : 200,
-  });
+    // Preserve ordinary terminal-conflict acknowledgements, but never use an
+    // unresolved captured payment as proof that an admitted operation completed.
+    if ((kind === "product" || kind === "training_card") && result.status === "conflict") markWriterOperationUncertain();
+    return new Response(null, {
+      status: result.status === "retryable" ? 503 : 200,
+    });
+  };
+  if (kind === "product") return runProductRecovery(recover);
+  if (kind === "training_card") return runTrainingCardRecovery(recover);
+  return runTrainingSplitRecovery(recover);
 }
 
 function classifySquareCommerceCardOrder(
@@ -891,6 +991,7 @@ function classifySquareCommerceCardOrder(
 export function resolveSquareWebhookEnv(input: {
   serviceBookingEnv: SquareWebhookRuntimeEnv | null;
   trainingInvoiceWebhookEnv: TrainingSquareInvoiceWebhookRuntimeEnv | null;
+  courseWebhookEnv?: { notificationUrl: string; webhookSignatureKey: string } | null;
   commerceWebhookEnv?: {
     notificationUrl: string;
     webhookSignatureKey: string;
@@ -927,7 +1028,11 @@ export function resolveSquareWebhookEnv(input: {
     };
   }
 
-  return null;
+  return input.courseWebhookEnv ? {
+    ...input.courseWebhookEnv,
+    serviceBookingEnabled: false,
+    commerceEnabled: false,
+  } : null;
 }
 
 async function finalizeTrainingSquareInvoicePayment(

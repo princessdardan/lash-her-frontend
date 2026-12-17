@@ -2,6 +2,7 @@ import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { getPrivateDb } from "@/lib/private-db/client";
+import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 import {
   callbackUrl,
   HIGHLEVEL_ORIGIN,
@@ -22,6 +23,46 @@ export interface TokenResponse extends Credentials {
   userType: string;
   scope: string;
 }
+
+export function parseOAuthTokenResponse(
+  value: unknown,
+  expectedLocationId: string,
+): TokenResponse {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new HighLevelError("oauth_invalid_location_or_token");
+  const token = value as Record<string, unknown>;
+  const expiresIn = token.expires_in;
+  const expiresAt =
+    typeof expiresIn === "number"
+      ? new Date(Date.now() + expiresIn * 1000).getTime()
+      : Number.NaN;
+  if (
+    typeof token.access_token !== "string" ||
+    !token.access_token.trim() ||
+    typeof token.refresh_token !== "string" ||
+    !token.refresh_token.trim() ||
+    !Number.isSafeInteger(expiresIn) ||
+    (expiresIn as number) <= 0 ||
+    !Number.isFinite(expiresAt) ||
+    typeof token.locationId !== "string" ||
+    token.locationId !== expectedLocationId ||
+    token.userType !== "Location" ||
+    typeof token.scope !== "string"
+  )
+    throw new HighLevelError("oauth_invalid_location_or_token");
+  const scopes = new Set(token.scope.split(/[ ,]+/).filter(Boolean));
+  if (HIGHLEVEL_SCOPES.some((scope) => !scopes.has(scope)))
+    throw new HighLevelError("oauth_missing_scopes");
+  return {
+    access_token: token.access_token,
+    refresh_token: token.refresh_token,
+    expires_in: expiresIn as number,
+    locationId: token.locationId,
+    userType: token.userType,
+    scope: token.scope,
+  };
+}
+
 export const stateHash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 
@@ -30,9 +71,11 @@ export async function createInstallation(
 ): Promise<{ url: string; state: string }> {
   locationId();
   const state = randomBytes(32).toString("base64url");
-  await getPrivateDb().execute(
-    sql`insert into highlevel_oauth_states (hash, actor_id, expires_at) values (${stateHash(state)}, ${actorId}::uuid, now() + interval '10 minutes')`,
+  const receipt = await getPrivateDb().execute<{ hash: string }>(
+    sql`insert into highlevel_oauth_states (hash, actor_id, expires_at) values (${stateHash(state)}, ${actorId}::uuid, now() + interval '10 minutes') returning hash`,
   );
+  if (receipt.rows.length !== 1 || receipt.rows[0].hash !== stateHash(state))
+    markWriterOperationUncertain();
   const url = new URL(
     "https://marketplace.gohighlevel.com/oauth/chooselocation",
   );
@@ -67,20 +110,7 @@ async function exchange(
     }),
   });
   if (!response.ok) throw new HighLevelError(`oauth_http_${response.status}`);
-  const token = (await response.json()) as TokenResponse;
-  if (
-    token.locationId !== locationId() ||
-    token.userType !== "Location" ||
-    !token.access_token ||
-    !token.refresh_token ||
-    !Number.isFinite(token.expires_in) ||
-    token.expires_in <= 0
-  )
-    throw new HighLevelError("oauth_invalid_location_or_token");
-  const scopes = new Set(token.scope?.split(/[ ,]+/));
-  if (HIGHLEVEL_SCOPES.some((scope) => !scopes.has(scope)))
-    throw new HighLevelError("oauth_missing_scopes");
-  return token;
+  return parseOAuthTokenResponse(await response.json(), locationId());
 }
 
 export async function completeInstallation(
@@ -99,16 +129,18 @@ export async function completeInstallation(
     { access_token: token.access_token, refresh_token: token.refresh_token },
     locationId(),
   );
-  await getPrivateDb()
+  const receipt = await getPrivateDb()
     .execute(sql`insert into highlevel_connections (location_id, credentials_ciphertext, expires_at, installed_by) values (${locationId()}, ${ciphertext}, ${new Date(Date.now() + token.expires_in * 1000)}, ${actorId}::uuid)
-    on conflict (location_id) do update set credentials_ciphertext = excluded.credentials_ciphertext, expires_at = excluded.expires_at, installed_by = excluded.installed_by, refresh_state = 'ready', updated_at = now()`);
+    on conflict (location_id) do update set credentials_ciphertext = excluded.credentials_ciphertext, expires_at = excluded.expires_at, installed_by = excluded.installed_by, refresh_state = 'ready', updated_at = now() returning location_id`);
+  if (receipt.rows.length !== 1 || receipt.rows[0].location_id !== locationId())
+    markWriterOperationUncertain();
 }
 
 export async function accessToken(
   exchangeToken: typeof exchange = exchange,
+  db = getPrivateDb(),
 ): Promise<string> {
   const id = locationId();
-  const db = getPrivateDb();
   const result = await db.execute<{
     credentials_ciphertext: string;
     expires_at: Date;
@@ -139,10 +171,13 @@ export async function accessToken(
   if (!claim.rows.length)
     throw new HighLevelError("oauth_refresh_in_progress", true);
   try {
-    const token = await exchangeToken({
-      grant_type: "refresh_token",
-      refresh_token: credentials.refresh_token,
-    });
+    const token = parseOAuthTokenResponse(
+      await exchangeToken({
+        grant_type: "refresh_token",
+        refresh_token: credentials.refresh_token,
+      }),
+      id,
+    );
     const ciphertext = encryptCredential(
       { access_token: token.access_token, refresh_token: token.refresh_token },
       id,
@@ -154,6 +189,7 @@ export async function accessToken(
       throw new HighLevelError("oauth_installation_changed");
     return token.access_token;
   } catch {
+    markWriterOperationUncertain();
     await db.execute(
       sql`update highlevel_connections set refresh_state = 'reconnect', updated_at = now() where location_id = ${id} and credentials_ciphertext = ${row.credentials_ciphertext}`,
     );

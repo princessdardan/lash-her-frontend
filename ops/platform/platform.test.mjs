@@ -8,6 +8,24 @@ import { privateTlsPolicies, databaseConnectionBudgets } from "./configuration.m
 
 const model = parse(readFileSync(new URL("./compose.yaml", import.meta.url), "utf8"), { merge: true });
 
+test("isolated Mux override declares only the fixed gateway spool without changing the default layout", () => {
+  const override = parse(readFileSync(new URL("./compose.p2q-mux.yaml", import.meta.url), "utf8"));
+  assert.deepEqual(Object.keys(override), ["services"]);
+  assert.deepEqual(Object.keys(override.services), ["gateway"]);
+  assert.deepEqual(Object.keys(override.services.gateway), ["volumes"]);
+  assert.deepEqual(override.services.gateway.volumes, [{
+    type: "bind", source: "/run/lash-her-p2q-mux-private/capture-root", target: "/mux-capture",
+    read_only: false, bind: { create_host_path: false, propagation: "rprivate" },
+  }]);
+  assert.equal(model.services.gateway.read_only, true);
+  assert.deepEqual(model.services.gateway.volumes, [
+    "${RELEASE_DIR:?select protected release directory}/gateway.json:/config/gateway.json:ro",
+    "${RELEASE_DIR}/admission:/admission:ro", "${RELEASE_DIR}/tls/gateway:/tls:ro",
+  ]);
+  // This source-model check does not prove Compose merge semantics, actual
+  // mount/UID/fsync behavior or an authorized launcher. Those remain gates.
+});
+
 for (const templateName of ["lightsail-host", "lightsail-access-recovery"]) {
 test(`${templateName}: Lightsail-prefixed user data runs under POSIX sh and emits valid SSH lines`, () => {
   const template = JSON.parse(readFileSync(new URL(`../aws/${templateName}.cfn.json`, import.meta.url), "utf8"));
@@ -77,8 +95,38 @@ test("private policies isolate workload, publisher, authority and operational pe
   const { course, community } = privateTlsPolicies();
   const workload = course.peers.find((peer) => peer.address === "172.29.10.10");
   assert.ok(!workload.routes.some((route) => route.path.startsWith("/v1/internal/community/") || route.path === "/metrics"));
-  assert.equal(community.peers.length, 2);
+  assert.equal(community.peers.length, 3);
   assert.deepEqual(community.peers[0].routes, [{ method: "POST", path: "/v1/internal/course/enrollment-events" }]);
+  assert.deepEqual(community.peers.find(peer => peer.address === "172.29.10.10").routes, [
+    { method: "POST", path: "/v1/internal/accounts/commands" },
+    { method: "GET", path: "/v1/internal/accounts/exports/{commandId}" },
+    { method: "GET", path: "/v1/spaces" },
+    { method: "GET", path: "/v1/spaces/{courseId}/posts" },
+    { method: "GET", path: "/v1/discussions/{postId}/media" },
+    { method: "POST", path: "/v1/discussions/{postId}/media" },
+    { method: "GET", path: "/v1/media/{mediaId}/view" },
+    { method: "POST", path: "/v1/media/{mediaId}/complete" },
+    { method: "DELETE", path: "/v1/media/{mediaId}" },
+    { method: "POST", path: "/v1/spaces/{courseId}/posts" },
+    { method: "GET", path: "/v1/discussions/{postId}" },
+    { method: "POST", path: "/v1/discussions/{postId}/comments" },
+    { method: "PATCH", path: "/v1/content/{contentId}" },
+    { method: "DELETE", path: "/v1/content/{contentId}" },
+    { method: "PUT", path: "/v1/discussions/{postId}/reaction" },
+    { method: "GET", path: "/v1/profile" },
+    { method: "PUT", path: "/v1/profile" },
+    { method: "GET", path: "/v1/notifications" },
+    { method: "PUT", path: "/v1/notifications/{notificationId}/read" },
+    { method: "POST", path: "/v1/content/{contentId}/reports" },
+    { method: "POST", path: "/v1/moderation/actions" },
+    { method: "GET", path: "/v1/moderation/reports" },
+    { method: "PUT", path: "/v1/moderation/spaces/{courseId}" },
+    { method: "GET", path: "/v1/notifications/preferences" },
+    { method: "PUT", path: "/v1/notifications/preferences" },
+    { method: "GET", path: "/v1/notifications/unread" },
+    { method: "GET", path: "/v1/spaces/{courseId}/members" },
+    { method: "GET", path: "/v1/spaces/{courseId}/members/{memberId}" },
+  ]);
   assert.equal(course.peers.find((peer) => peer.address === "172.29.10.31").routes.length, 1);
   for (const budget of Object.values(databaseConnectionBudgets)) {
     assert.equal(budget.runtimeMaximum, budget.runtimeProcesses * 11);
@@ -168,6 +216,7 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
   const workflow = parse(readFileSync(new URL("../../.github/workflows/platform-artifacts.yml", import.meta.url), "utf8"));
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const job = workflow.jobs.candidate;
+  assert.equal(job["runs-on"], "ubuntu-24.04");
   assert.equal(job.environment, undefined);
   assert.ok(job.if.includes("github.actor_id == '8996309'"));
   assert.deepEqual(job.permissions, { contents: "read", actions: "read", packages: "write", "id-token": "write", attestations: "write" });
@@ -183,22 +232,87 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
   const crossContractIndex = steps.findIndex((step) => step.run?.includes("check-vendored-course-contract.mjs"));
   assert.ok(crossContractIndex > verifyIndex && crossContractIndex < steps.indexOf(builds[0]));
   assert.match(steps[crossContractIndex].run, /--release/u);
+  const phase2Index = steps.findIndex(step => step.run?.includes("source-checkout.mjs --phase2"));
+  assert.ok(phase2Index > crossContractIndex && phase2Index < steps.indexOf(builds[0]));
   assert.equal(steps.find((step) => step.with?.path === "sources/lash-her-community-api").with["fetch-depth"], 0);
   assert.equal(builds.length, 6);
+  const seeds = {
+    "course-runtime": "type=local,src=${{ runner.temp }}/platform-frontend-migration-reference-cache",
+    gateway: "type=gha,scope=ci-platform-gateway",
+    "frontend-migration": "type=gha,scope=frontend-migration",
+    "course-migration": "type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache",
+    "community-runtime": "type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache",
+    "community-migration": "type=local,src=${{ runner.temp }}/platform-community-runtime-reference-cache",
+  };
   for (const build of builds) {
     assert.ok(steps.indexOf(build) > verifyIndex);
     assert.match(build.with.context, /^https:\/\/github\.com\/princessdardan\/lash-her-/u);
     assert.equal(build.with.platforms, "linux/amd64");
     assert.equal(build.with.sbom, true);
     assert.equal(build.with.provenance, "mode=max");
+    assert.equal(build.with.push, true);
+    assert.equal(build.with.secrets, "GIT_AUTH_TOKEN=${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}");
+    const component = build.id.slice("build-".length);
+    const publisher = steps[steps.indexOf(build) - 1];
+    assert.equal(publisher.id, "publisher-" + component);
+    assert.ok(publisher.uses.startsWith("docker/setup-buildx-action@"));
+    assert.equal(publisher.with.use, false);
+    assert.equal(build.with.builder, "${{ steps.publisher-" + component + ".outputs.name }}");
+    assert.equal(build.with["cache-from"], seeds[component]);
+    assert.equal(build.with.target, ({
+      "course-runtime": "runtime",
+      "course-migration": "migration",
+      "community-runtime": "runtime",
+      "community-migration": "migration",
+    })[component]);
+    assert.equal(build.with["cache-to"], "type=local,dest=${{ runner.temp }}/platform-" + component + "-reference-cache,mode=max");
     assert.equal(build["continue-on-error"], undefined);
   }
+  const frontendCacheCleanup = steps.indexOf(steps.find((step) => step.name === "Discard the used frontend-migration build cache"));
+  const courseRuntimeBuild = steps.indexOf(steps.find((step) => step.id === "build-course-runtime"));
+  assert.equal(frontendCacheCleanup, courseRuntimeBuild + 1);
+  assert.equal(steps[frontendCacheCleanup].if, "${{ always() }}");
+  assert.equal(steps[frontendCacheCleanup].run, 'rm -rf -- "$RUNNER_TEMP/platform-frontend-migration-reference-cache"');
   const scans = steps.filter((step) => step.uses?.startsWith("aquasecurity/trivy-action@"));
   assert.equal(scans.length, 6);
   for (const scan of scans) {
     assert.ok(scan.with["image-ref"].includes("@${{"));
-    assert.equal(scan.with["exit-code"], "1");
-    assert.equal(scan.with.severity, "CRITICAL,HIGH");
+    assert.ok(scan.with.output.endsWith("-raw-scan.json"));
+    assert.equal(scan.with["exit-code"], "0");
+    assert.equal(scan.with.severity, undefined);
+    assert.equal(scan.env.TRIVY_LIST_ALL_PKGS, "true");
+    const index = steps.indexOf(scan), next = steps[index + 1], retain = steps[index + 2];
+    const prefix = scan.with.output.split("/").at(-1).replace("-raw-scan.json", "");
+    const source = prefix.startsWith("course-") ? "course" : prefix.startsWith("community-") ? "community" : "frontend";
+    const checkout = "sources/lash-her-" + source + (source === "frontend" ? "" : "-api");
+    const kind = prefix === "frontend-migration" ? "migration" : prefix === "gateway" ? "gateway" : "api";
+    const prewarm = next.run.indexOf(`bash control/ops/platform/qualify-isolated-runtime.sh ${kind} ${checkout} "$SOURCE_COMMIT" "$reference_cache"`);
+    const verify = next.run.indexOf(`node ${checkout}/ops/${source === "frontend" ? "gateway/" : ""}runtime/verify.mjs`);
+    assert.ok(prewarm >= 0 && verify > prewarm);
+    assert.ok(next.run.includes("$RUNNER_TEMP/platform-" + prefix + "-reference-cache"));
+    const keepsSeed = ["frontend-migration", "course-runtime", "community-runtime"].includes(prefix);
+    assert.ok(next.run.includes(keepsSeed
+      ? `trap 'if [[ $cache_qualified == false ]]; then rm -rf -- "$reference_cache"; fi' EXIT`
+      : `trap 'rm -rf -- "$reference_cache"' EXIT`));
+    if (keepsSeed) assert.ok(next.run.indexOf("cache_qualified=true") > verify);
+    if (prefix === "course-migration") assert.ok(!next.run.includes('rm -rf -- "$RUNNER_TEMP/platform-course-runtime-reference-cache"'));
+    if (prefix === "community-runtime") assert.ok(next.run.includes('rm -rf -- "$RUNNER_TEMP/platform-course-runtime-reference-cache"'));
+    if (prefix === "community-migration") assert.ok(next.run.includes('rm -rf -- "$RUNNER_TEMP/platform-community-runtime-reference-cache"'));
+    assert.equal(next.env?.P506_PUBLISHER_BUILDER, "${{ steps.publisher-" + prefix + ".outputs.name }}");
+    assert.ok(!next.run.includes("GIT_AUTH_TOKEN"));
+    assert.equal(next.env?.GIT_AUTH_TOKEN, undefined);
+    assert.equal(next.env?.BUILDX_BUILDER, undefined);
+    assert.equal(next.env?.FRONTEND_RUNTIME_IMAGE, kind === "migration" ? "migration" : undefined);
+    assert.equal(next.env?.SOURCE_COMMIT, "${{ inputs." + source + "_revision }}");
+    assert.ok(next.run.includes(scan.with["image-ref"]));
+    assert.ok(next.run.includes(`"$RUNNER_TEMP/platform-evidence/${prefix}-raw-scan.json"`));
+    assert.match(next.run, /cp .*runtime\/scan\.json.*-scan\.json/u);
+    assert.equal(next["continue-on-error"], undefined);
+    assert.equal(retain.if, "${{ !cancelled() }}");
+    assert.ok(retain.uses.startsWith("actions/upload-artifact@"));
+    assert.ok(retain.with.path.includes(`${prefix}-raw-scan.json`));
+    assert.ok(retain.with.path.includes(`${prefix}-runtime/`));
+    assert.equal(retain.with["if-no-files-found"], "error");
     assert.equal(scan.with.version, "v0.76.1");
   }
   assert.ok(steps.some((step) => step.run?.includes("artifact-candidate.mjs --harness")));
@@ -206,9 +320,37 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
   assert.equal(collectors.length, 2);
   for (const step of collectors) assert.match(step.run, /^node sources\/lash-her-frontend\/ops\/platform\/artifact-candidate\.mjs/u);
   const harnessIndex = steps.findIndex((step) => step.run?.includes("local-harness.mjs"));
+  assert.ok(steps[harnessIndex].run.includes("local-harness.mjs --phase p2"));
+  assert.ok(steps.some(step => step.run?.includes("contracts/api-integration/p2-candidate,dst=/source/contracts/api-integration/p2-candidate,readonly")));
   const finalCheckIndex = steps.findIndex((step) => step.run?.includes("source-checks.final.json"));
   const qualificationIndex = steps.findIndex((step) => step.run?.includes("artifact-candidate.mjs --harness"));
   assert.ok(harnessIndex > verifyIndex && finalCheckIndex > harnessIndex && qualificationIndex > finalCheckIndex);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.source_branch.options, ["main"]);
   assert.equal(workflow.on.workflow_dispatch.inputs.source_branch.default, "main");
+  assert.ok(workflow.jobs.candidate.if.includes("github.ref == 'refs/heads/main' && inputs.source_branch == 'main'"));
+  assert.ok(!workflow.jobs.candidate.if.includes("refs/heads/staging"));
   assert.ok(!JSON.stringify(workflow).includes("aws-actions/"));
+});
+
+test("native qualification uses the explicit supported Ubuntu baseline without altering its verifier", () => {
+  const workflow = parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  for (const key of ["frontend-operator-migrations", "gateway-and-platform", "browser-tests"]) assert.equal(workflow.jobs[key]["runs-on"], "ubuntu-24.04");
+  for (const [job, component, scope, image] of [
+    ["frontend-operator-migrations", "frontend-migration", "frontend-migration", "lash-her-frontend-migration:ci"],
+    ["gateway-and-platform", "gateway", "ci-platform-gateway", "lash-her-gateway:ci"],
+  ]) {
+    const steps = workflow.jobs[job].steps;
+    const build = steps.find(step => step.with?.tags === image);
+    const verifier = steps.find(step => step.run?.includes("ops/platform/prewarm-candidate-runtime.mjs"));
+    assert.equal(build.with.platforms, "linux/amd64");
+    assert.equal(build.with.sbom, true);
+    assert.equal(build.with.provenance, "mode=max");
+    assert.ok(build.with["cache-to"].includes("type=local,dest=${{ runner.temp }}/" + scope + "-reference-cache,mode=max"));
+    const kind = component === "frontend-migration" ? "migration" : "gateway";
+    assert.ok(verifier.run.includes("prewarm-candidate-runtime.mjs " + kind + " ."));
+    assert.ok(verifier.run.includes("$RUNNER_TEMP/" + scope + "-reference-cache"));
+    assert.ok(verifier.run.indexOf("node ops/gateway/runtime/verify.mjs ") > verifier.run.indexOf("prewarm-candidate-runtime.mjs "));
+    assert.equal(verifier.env.BUILDX_BUILDER, "${{ steps.runtime-builder.outputs.name }}");
+    assert.equal(verifier["continue-on-error"], undefined);
+  }
 });

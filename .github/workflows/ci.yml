@@ -3,7 +3,8 @@ on:
   push:
     branches: [main, staging]
   pull_request:
-    branches: [main, staging]
+  # A release can request fresh schema and image evidence for its exact source.
+  workflow_dispatch:
 permissions:
   contents: read
 
@@ -13,30 +14,41 @@ concurrency:
 
 jobs:
   frontend-operator-migrations:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Detect frontend image qualification inputs
+        id: image-inputs
+        run: node scripts/ci-image-inputs.mjs frontend
       - name: Enable the containerd image store for attested local builds
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         uses: docker/setup-docker-action@7ec28a010822b4626af4874f9448a4b05ac6f3e5
         with:
           version: v29.4.0
           daemon-config: |
             {"features":{"containerd-snapshotter":true}}
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        id: runtime-builder
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - name: Build the immutable frontend migration image without publishing
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        timeout-minutes: 160
         id: build-frontend-migration
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
+          platforms: linux/amd64
           file: ops/platform/Dockerfile.frontend-migration
           build-args: FRONTEND_SOURCE_COMMIT=${{ github.event.pull_request.head.sha || github.sha }}
           push: false
@@ -45,8 +57,11 @@ jobs:
           sbom: true
           provenance: mode=max
           cache-from: type=gha,scope=frontend-migration
-          cache-to: type=gha,scope=frontend-migration,mode=max
+          cache-to: |
+            type=gha,scope=frontend-migration,mode=max
+            type=local,dest=${{ runner.temp }}/frontend-migration-reference-cache,mode=max
       - name: Verify migration-only image boundaries offline
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --entrypoint node lash-her-frontend-migration:ci ops/platform/frontend-image.mjs --manifest-only
@@ -57,11 +72,13 @@ jobs:
                 if(fs.existsSync(p))process.exit(1);
             '
       - name: Build owned frontend PostgreSQL 18 fixture
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: >-
           docker build --builder "$(docker context show)" -f ops/platform/Dockerfile.frontend-migration-test
           --build-arg MIGRATION_IMAGE=lash-her-frontend-migration:ci
           -t lash-her-frontend-migration:postgres18-test ops/platform
       - name: Exercise the operator CLI without provider access
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: |
           umask 077
           mkdir -m 700 "$RUNNER_TEMP/frontend-schema"
@@ -69,10 +86,23 @@ jobs:
             --memory 1g --pids-limit 256 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
             --env FRONTEND_MIGRATION_EXPORT_SCHEMA=true --env FRONTEND_MIGRATION_IMAGE_DIGEST \
             --mount "type=bind,src=$PWD/ops/platform,dst=/source/ops/platform,readonly" \
+            --mount "type=bind,src=$PWD/ops/staging/first-release.json,dst=/source/ops/staging/first-release.json,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/routes.json,dst=/source/ops/gateway/routes.json,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/assessment-attempt.mjs,dst=/source/ops/gateway/assessment-attempt.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/lesson-resume-position.mjs,dst=/source/ops/gateway/lesson-resume-position.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-owner-authoring.mjs,dst=/source/ops/gateway/staging-owner-authoring.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-owner-authoring-fixture.json,dst=/source/ops/gateway/staging-owner-authoring-fixture.json,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-review-community.mjs,dst=/source/ops/gateway/staging-review-community.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-review-notifications.mjs,dst=/source/ops/gateway/staging-review-notifications.mjs,readonly" \
             --mount "type=bind,src=$PWD/drizzle,dst=/source/drizzle,readonly" \
             --mount "type=bind,src=$PWD/node_modules,dst=/source/node_modules,readonly" \
-            --mount "type=bind,src=$PWD/src/lib/private-db/migration-lineage.ts,dst=/source/src/lib/private-db/migration-lineage.ts,readonly" \
-            --mount "type=bind,src=$PWD/contracts/api-integration/v1/manifest.json,dst=/source/contracts/api-integration/v1/manifest.json,readonly" \
+            --mount "type=bind,src=$PWD/src,dst=/source/src,readonly" \
+            --mount "type=bind,src=$PWD/scripts,dst=/source/scripts,readonly" \
+            --mount "type=bind,src=$PWD/tsconfig.json,dst=/source/tsconfig.json,readonly" \
+            --mount "type=bind,src=$PWD/package.json,dst=/source/package.json,readonly" \
+            --mount "type=bind,src=$PWD/contracts/api-integration/v1,dst=/source/contracts/api-integration/v1,readonly" \
+            --mount "type=bind,src=$PWD/contracts/api-integration/p2-candidate,dst=/source/contracts/api-integration/p2-candidate,readonly" \
+            --mount "type=bind,src=$PWD/contracts/api-integration/course-dispute-resolution.json,dst=/source/contracts/api-integration/course-dispute-resolution.json,readonly" \
             lash-her-frontend-migration:postgres18-test > "$RUNNER_TEMP/frontend-schema/postgres18.json"
           node --input-type=module -e '
             import {readFileSync,writeFileSync} from "node:fs";
@@ -84,7 +114,68 @@ jobs:
           FRONTEND_MIGRATION_IMAGE_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
           FRONTEND_FIXTURE_RESULTS: ${{ runner.temp }}/frontend-schema/postgres18.json
           FRONTEND_FIXTURE_SUMMARY: ${{ runner.temp }}/frontend-schema-summary.json
+      - name: Qualify Phase 2 roles, release failure and certification scopes on owned PostgreSQL 18
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --memory 1g --pids-limit 256 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
+            --env P2_PLATFORM_OWNED_TEST=true --env OWNED_POSTGRES_MAJOR=18 \
+            --mount "type=bind,src=$PWD/.git,dst=/source/.git,readonly" \
+            --mount "type=bind,src=$PWD/ops/platform,dst=/source/ops/platform,readonly" \
+            --mount "type=bind,src=$PWD/ops/staging/first-release.json,dst=/source/ops/staging/first-release.json,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/routes.json,dst=/source/ops/gateway/routes.json,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/assessment-attempt.mjs,dst=/source/ops/gateway/assessment-attempt.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/lesson-resume-position.mjs,dst=/source/ops/gateway/lesson-resume-position.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-owner-authoring.mjs,dst=/source/ops/gateway/staging-owner-authoring.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-owner-authoring-fixture.json,dst=/source/ops/gateway/staging-owner-authoring-fixture.json,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-review-community.mjs,dst=/source/ops/gateway/staging-review-community.mjs,readonly" \
+            --mount "type=bind,src=$PWD/ops/gateway/staging-review-notifications.mjs,dst=/source/ops/gateway/staging-review-notifications.mjs,readonly" \
+            --mount "type=bind,src=$PWD/drizzle,dst=/source/drizzle,readonly" \
+            --mount "type=bind,src=$PWD/node_modules,dst=/source/node_modules,readonly" \
+            --mount "type=bind,src=$PWD/src,dst=/source/src,readonly" \
+            --mount "type=bind,src=$PWD/scripts,dst=/source/scripts,readonly" \
+            --mount "type=bind,src=$PWD/tsconfig.json,dst=/source/tsconfig.json,readonly" \
+            --mount "type=bind,src=$PWD/package.json,dst=/source/package.json,readonly" \
+            --mount "type=bind,src=$PWD/contracts/api-integration/v1,dst=/source/contracts/api-integration/v1,readonly" \
+            --mount "type=bind,src=$PWD/contracts/api-integration/p2-candidate,dst=/source/contracts/api-integration/p2-candidate,readonly" \
+            --mount "type=bind,src=$PWD/contracts/api-integration/course-dispute-resolution.json,dst=/source/contracts/api-integration/course-dispute-resolution.json,readonly" \
+            --entrypoint node lash-her-frontend-migration:postgres18-test \
+            ops/platform/test-p2-platform-local.mjs > "$RUNNER_TEMP/p2-platform-postgres18.json"
+      - name: Prepare the reviewed P2 source for owned HTTP fixtures
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        env:
+          P2_OWNED_FRONTEND_REVISION: 174ae9fe407956ba009e94356a39cc8e5032a904
+        run: |
+          fixture_source="$RUNNER_TEMP/p2-owned-source"
+          git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$fixture_source"
+          cd "$fixture_source"
+          git remote set-url origin https://github.com/princessdardan/lash-her-frontend.git
+          git checkout --detach "$P2_OWNED_FRONTEND_REVISION"
+          npm ci
+          npm ci --ignore-scripts --prefix ops/gateway
+          node --test --test-name-pattern='fixed current certification plan joins' ops/platform/p2-profiled-current-release.test.mjs
+      - name: Exercise exact identity, recovery, lifecycle and interrupted-restoration fixtures on owned PostgreSQL 18
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        timeout-minutes: 30
+        env:
+          PLATFORM_SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
+        run: |
+          cd "$RUNNER_TEMP/p2-owned-source"
+          node ops/platform/prepare-p2-identity-probe-fixtures.mjs --recovery-postgres18 --lifecycle-postgres18 \
+            > "$RUNNER_TEMP/p2-identity-recovery-lifecycle-postgres18.json"
+      - name: Retain private owned fixture failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: p2-owned-fixture-failure-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/p2-owned-fixture-failure/
+            ${{ runner.temp }}/p2-platform-postgres18.json
+            ${{ runner.temp }}/p2-identity-recovery-lifecycle-postgres18.json
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Verify initial Course logins on owned PostgreSQL 18
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --memory 512m --pids-limit 128 --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
@@ -95,6 +186,7 @@ jobs:
             --workdir /source --entrypoint node lash-her-frontend-migration:postgres18-test \
             ops/staging/tests/course-initial-logins.integration.mjs
       - name: Verify Community runtime credential handoff on owned PostgreSQL 18
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --memory 512m --pids-limit 128 --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
@@ -105,27 +197,57 @@ jobs:
             --workdir /source --entrypoint node lash-her-frontend-migration:postgres18-test \
             ops/staging/tests/community-runtime-login.integration.mjs
       - name: Retain source-bound digest summary without private schema definitions
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: frontend-operator-schema-summary
-          path: ${{ runner.temp }}/frontend-schema-summary.json
+          path: |
+            ${{ runner.temp }}/frontend-schema-summary.json
+            ${{ runner.temp }}/p2-platform-postgres18.json
+            ${{ runner.temp }}/p2-identity-recovery-lifecycle-postgres18.json
           if-no-files-found: error
           retention-days: 10
-      - name: Scan frontend migration image
+      - name: Retain raw frontend-runtime scan
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
           image-ref: lash-her-frontend-migration:ci
-          format: table
-          exit-code: "1"
-          severity: CRITICAL,HIGH
+          format: json
+          output: ${{ runner.temp }}/frontend-runtime-raw.json
+          exit-code: "0"
+        env:
+          TRIVY_LIST_ALL_PKGS: "true"
+      - name: Scan frontend migration image against verified backport evidence
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        env:
+          BUILDX_BUILDER: ${{ steps.runtime-builder.outputs.name }}
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          FRONTEND_RUNTIME_IMAGE: migration
+        run: |
+          reference_cache="$RUNNER_TEMP/frontend-migration-reference-cache"
+          trap 'rm -rf -- "$reference_cache"' EXIT
+          node ops/platform/prewarm-candidate-runtime.mjs migration . "$SOURCE_COMMIT" "$reference_cache"
+          node ops/gateway/runtime/verify.mjs lash-her-frontend-migration:ci "$RUNNER_TEMP/frontend-runtime-raw.json" "$RUNNER_TEMP/frontend-runtime"
+      - name: Retain frontend-runtime qualification
+        if: ${{ !cancelled() && steps.image-inputs.outputs.changed == 'true' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: frontend-runtime-qualification
+          path: |
+            ${{ runner.temp }}/frontend-runtime-raw.json
+            ${{ runner.temp }}/frontend-runtime/
+          if-no-files-found: error
+          retention-days: 10
   gateway-and-platform:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -150,49 +272,111 @@ jobs:
           docker run --rm --network none --read-only --cap-drop ALL --cap-add NET_ADMIN \
             --security-opt no-new-privileges --tmpfs /tmp:size=32m --tmpfs /run:size=1m lash-her-firewall-test:ci
       - name: Verify recreation source receiver and maintenance units offline
-        run: >-
-          docker run --rm --network none --read-only --cap-drop ALL
-          --security-opt no-new-privileges
-          --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777
-          --tmpfs /opt/lash-her:rw,nosuid,nodev,size=32m,mode=0700
-          --mount "type=bind,src=$PWD/ops/platform,dst=/source/ops/platform,readonly"
-          --entrypoint python3 lash-her-firewall-test:ci
-          -B /source/ops/platform/harness/owned-recreation-controls.py
+        run: |
+          node --input-type=module > "$RUNNER_TEMP/owned-source-receivers.json" <<'NODE'
+          import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+          import { recreationSsh } from "./ops/platform/recreation_ssh.mjs";
+          const directory = await mkdtemp(join(await realpath(tmpdir()), "owned-source-receiver-"));
+          try {
+            const knownHosts = join(directory, "known-hosts"), keyFile = join(directory, "identity");
+            await writeFile(knownHosts, "owned fixture", { mode: 0o600 });
+            await writeFile(keyFile, "owned fixture", { mode: 0o400 });
+            const commands = [];
+            const ssh = await recreationSsh({ knownHosts, keyFile, diagnostics: directory,
+              execute: async (args) => {
+                commands.push(args.at(-1));
+                return { exitCode: 0, stdout: Buffer.from("{}"), stderr: Buffer.alloc(0) };
+              } });
+            await ssh.installSource({});
+            await ssh.installProfiledCurrentSource({});
+            process.stdout.write(JSON.stringify({ legacy: commands[0], profiled: commands[1] }));
+          } finally { await rm(directory, { recursive: true }); }
+          NODE
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
+            --tmpfs /opt/lash-her:rw,nosuid,nodev,size=32m,mode=0700 \
+            --mount "type=bind,src=$PWD/ops/platform,dst=/source/ops/platform,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/owned-source-receivers.json,dst=/owned-source-receivers.json,readonly" \
+            --entrypoint python3 lash-her-firewall-test:ci \
+            -B /source/ops/platform/harness/owned-recreation-controls.py
       - name: Verify actual Docker inspection with optional healthchecks
         run: >-
           python3 ops/platform/harness/owned-docker-inspection.py
           --image-id "$(docker image ls --quiet --no-trunc lash-her-firewall-test:ci)"
           --output "$RUNNER_TEMP/lash-owned-docker-inspection.json"
       - run: npm audit --audit-level=moderate --prefix ops/gateway
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Detect gateway image qualification inputs
+        id: image-inputs
+        run: node scripts/ci-image-inputs.mjs gateway
+      - if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        id: runtime-builder
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - name: Build gateway and private TLS artifact
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        timeout-minutes: 160
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: ops/gateway
+          platforms: linux/amd64
           push: false
           load: true
           tags: lash-her-gateway:ci
           sbom: true
           provenance: mode=max
-      - name: Refuse privileged or writable gateway image defaults
+          cache-from: type=gha,scope=ci-platform-gateway
+          cache-to: |
+            type=gha,scope=ci-platform-gateway,mode=max
+            type=local,dest=${{ runner.temp }}/ci-platform-gateway-reference-cache,mode=max
+      - name: Verify gateway entrypoint imports in the restricted image
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL
           --security-opt no-new-privileges --entrypoint node lash-her-gateway:ci
-          -e "if(process.getuid()===0)process.exit(1);for(const f of ['server.mjs','private-tls.mjs','routes.json'])require('node:fs').accessSync(f)"
-      - name: Scan gateway image
+          --input-type=module -e
+          "if (process.getuid() === 0) process.exit(1);
+          await import('./server.mjs');
+          await import('./private-tls.mjs');"
+      - name: Retain raw gateway-runtime scan
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
           image-ref: lash-her-gateway:ci
-          format: table
-          exit-code: "1"
-          severity: CRITICAL,HIGH
+          format: json
+          output: ${{ runner.temp }}/gateway-runtime-raw.json
+          exit-code: "0"
+        env:
+          TRIVY_LIST_ALL_PKGS: "true"
+      - name: Scan gateway image against verified backport evidence
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        env:
+          BUILDX_BUILDER: ${{ steps.runtime-builder.outputs.name }}
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          reference_cache="$RUNNER_TEMP/ci-platform-gateway-reference-cache"
+          trap 'rm -rf -- "$reference_cache"' EXIT
+          node ops/platform/prewarm-candidate-runtime.mjs gateway . "$SOURCE_COMMIT" "$reference_cache"
+          node ops/gateway/runtime/verify.mjs lash-her-gateway:ci "$RUNNER_TEMP/gateway-runtime-raw.json" "$RUNNER_TEMP/gateway-runtime"
+      - name: Retain gateway-runtime qualification
+        if: ${{ !cancelled() && steps.image-inputs.outputs.changed == 'true' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gateway-runtime-qualification
+          path: |
+            ${{ runner.temp }}/gateway-runtime-raw.json
+            ${{ runner.temp }}/gateway-runtime/
+          if-no-files-found: error
+          retention-days: 10
   quality-and-unit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -200,7 +384,20 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run contracts:check
+      - name: Verify the published P2 compatibility review against selected source
+        env:
+          FRONTEND_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |-
+          node --input-type=module -e '
+            import { readReviewBundle, verifyPublishedPhase2Contracts } from "./scripts/api-contract-compatibility-review.mjs";
+            const bundle = readReviewBundle("contracts/api-integration/p2-candidate");
+            if (bundle.manifest.status === "released") verifyPublishedPhase2Contracts(process.cwd(), process.env.FRONTEND_SOURCE_REVISION);
+          '
       - run: npm run test:staging-release
+      - run: node --test scripts/ci-image-inputs.test.mjs
+      - name: Rehearse single-writer transfer on isolated PostgreSQL 18
+        timeout-minutes: 5
+        run: python3 ops/platform/host/frontend_transfer_test.py --pull
       - run: npx tsc --noEmit
       - run: npm run lint
       - run: npm run test:unit
@@ -226,7 +423,7 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci?sslmode=disable
       PRIVATE_DB_MIGRATION_TARGET: local
       PRIVATE_DB_MIGRATION_HOST: 127.0.0.1
-      NEXT_PUBLIC_SANITY_PROJECT_ID: 3auncj84
+      NEXT_PUBLIC_SANITY_PROJECT_ID: 7o23yrvk
       NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
       NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
     steps:
@@ -782,13 +979,13 @@ jobs:
           CHITCHATS_US_SHIPPING_ENABLED: "false"
           MANUAL_PRODUCT_CHECKOUT_ENABLED: "false"
           SUPPLEMENTAL_PRODUCT_PAYMENTS_ENABLED: "false"
-          NEXT_PUBLIC_SANITY_PROJECT_ID: 3auncj84
+          NEXT_PUBLIC_SANITY_PROJECT_ID: 7o23yrvk
           NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
-          SANITY_API_READ_TOKEN: ${{ secrets.SANITY_API_READ_TOKEN }}
   browser-tests:
     name: browser (${{ matrix.browser }})
-    runs-on: ubuntu-latest
+    # The locked Playwright 1.59.1 distribution has no Ubuntu 26.04 browsers.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Each browser owns its server and database. Keep one worker per job because
     # the calendar and commerce scenarios mutate shared fixtures.
@@ -832,7 +1029,26 @@ jobs:
       - run: npm run db:migrate
       - name: Seed enabled commerce readiness fixtures
         run: npm run test:e2e:seed-commerce
+      - name: Prefer official Ubuntu HTTPS archives and bound browser dependency acquisition
+        run: |
+          printf '%s\tpriority:%s\n' \
+            'https://archive.ubuntu.com/ubuntu/' 1 \
+            'https://security.ubuntu.com/ubuntu/' 2 |
+            sudo tee /etc/apt/apt-mirrors.txt > /dev/null
+          sudo tee /etc/apt/apt.conf.d/zz-retries > /dev/null <<'APT'
+          Acquire::Retries "1";
+          Acquire::http::Timeout "15";
+          Acquire::https::Timeout "15";
+          APT
+          diff -u <(printf '%s\tpriority:%s\n' \
+            'https://archive.ubuntu.com/ubuntu/' 1 \
+            'https://security.ubuntu.com/ubuntu/' 2) \
+            /etc/apt/apt-mirrors.txt
+          grep -Fq 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list.d/ubuntu.sources
+          grep -Fq 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
+          apt-config dump | grep -E '^Acquire::(Retries|https?::Timeout) '
       - run: npx playwright install --with-deps ${{ matrix.browser }}
+        timeout-minutes: 20
       - name: Run Playwright suite for ${{ matrix.browser }}
         run: npm test -- --project=${{ matrix.browser }} --workers=1 --reporter=line,blob
         env:
@@ -847,10 +1063,9 @@ jobs:
           SHIPPING_POLICY_ENFORCEMENT_MODE: "enforce"
           SQUARE_COMMERCE_ENABLED: "true"
           SUPPLEMENTAL_PRODUCT_PAYMENTS_ENABLED: "true"
-          NEXT_PUBLIC_SANITY_PROJECT_ID: 3auncj84
+          NEXT_PUBLIC_SANITY_PROJECT_ID: 7o23yrvk
           NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
-          SANITY_API_READ_TOKEN: ${{ secrets.SANITY_API_READ_TOKEN }}
       - name: Upload browser report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -867,7 +1082,16 @@ jobs:
   # or the database job's service, so they can run alongside those jobs.
   browser:
     runs-on: ubuntu-latest
-    needs: [frontend-operator-migrations, gateway-and-platform, quality-and-unit, database, audit, build, browser-tests]
+    needs:
+      [
+        frontend-operator-migrations,
+        gateway-and-platform,
+        quality-and-unit,
+        database,
+        audit,
+        build,
+        browser-tests,
+      ]
     if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -908,8 +1132,14 @@ jobs:
             test-results/playwright-results.json
           if-no-files-found: error
           retention-days: 7
-      - name: Require all CI dependencies to pass
+      - name: Require expected CI dependency results
         if: ${{ !cancelled() }}
-        run: test "$DEPENDENCIES_PASSED" = "true"
+        run: |
+          test "$DEPENDENCIES_PASSED" = "true"
+          test "$MIGRATION_RESULT" = "$EXPECTED_PLATFORM_RESULT"
+          test "$PLATFORM_RESULT" = "$EXPECTED_PLATFORM_RESULT"
         env:
-          DEPENDENCIES_PASSED: ${{ needs.frontend-operator-migrations.result == 'success' && needs.gateway-and-platform.result == 'success' && needs.audit.result == 'success' && needs.quality-and-unit.result == 'success' && needs.database.result == 'success' && needs.build.result == 'success' && needs.browser-tests.result == 'success' }}
+          DEPENDENCIES_PASSED: ${{ needs.audit.result == 'success' && needs.quality-and-unit.result == 'success' && needs.database.result == 'success' && needs.build.result == 'success' && needs.browser-tests.result == 'success' }}
+          EXPECTED_PLATFORM_RESULT: ${{ github.event_name == 'pull_request' && 'skipped' || 'success' }}
+          MIGRATION_RESULT: ${{ needs.frontend-operator-migrations.result }}
+          PLATFORM_RESULT: ${{ needs.gateway-and-platform.result }}

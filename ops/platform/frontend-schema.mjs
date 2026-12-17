@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 // Compare structural definitions and validity, never relation OIDs or row values.
 // Baselines are reviewed private release inputs bound to the exact SQL artifact.
 const catalogQueries = {
@@ -37,4 +39,17 @@ export async function readMigrationCatalog(connection) {
   for (const [kind, sql] of Object.entries(catalogQueries))
     result[kind] = (await connection.query(sql)).rows;
   return result;
+}
+
+// pg_restore preserves relative column and enum order. Deleted-column gaps and
+// the numeric enum sort positions can differ after recreating the definitions.
+export function sameMigrationCatalog(actual, expected) {
+  function restoreInvariant(catalog) {
+    return {
+      ...catalog,
+      columns: catalog.columns.map(({ attnum: _position, ...column }) => column),
+      enums: catalog.enums.map(({ enumsortorder: _position, ...label }) => label),
+    };
+  }
+  return isDeepStrictEqual(restoreInvariant(actual), restoreInvariant(expected));
 }

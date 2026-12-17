@@ -21,6 +21,7 @@ import type {
   TProductsPage,
   TProductsGroupedCatalog,
   TPolicyPage,
+  TLandingPage,
   TPromotionCode,
   TService,
   TServiceEditorial,
@@ -32,10 +33,13 @@ import type {
 
 const isVercelPreview = process.env.VERCEL_ENV === "preview";
 const STUDIO_URL = "/studio";
+const SHARED_CONTENT_REVALIDATE_SECONDS = 300;
+const LANDING_SIGNUP_REVALIDATE_SECONDS = 60;
 
 type SanityFetchOptions = {
   mode?: "auto" | "published";
   stega?: boolean;
+  revalidate?: number;
 };
 
 const CONTROL_STRING_KEYS = new Set([
@@ -47,6 +51,7 @@ const CONTROL_STRING_KEYS = new Set([
   "heroSize",
   "layout",
   "orientation",
+  "playbackId",
   "sku",
   "value",
 ]);
@@ -180,12 +185,12 @@ const POLICY_PAGE_PROJECTION = groq`{
   }
 }`;
 
-function sanityFetchOptions(tags: string[]) {
+function sanityFetchOptions(tags: string[], revalidate?: number) {
   if (isVercelPreview) {
     return { cache: "no-store" as const };
   }
 
-  return { next: { tags } };
+  return { next: { tags, revalidate } };
 }
 
 async function sanityFetch<T>(
@@ -196,7 +201,7 @@ async function sanityFetch<T>(
 ): Promise<T> {
   if (options.mode === "published") {
     return client
-      .fetch<T>(query, params, sanityFetchOptions(tags))
+      .fetch<T>(query, params, sanityFetchOptions(tags, options.revalidate))
       .then(withFreshaBookingLinks);
   }
 
@@ -213,7 +218,10 @@ async function sanityFetch<T>(
           ? { enabled: true, studioUrl: STUDIO_URL }
           : { enabled: false },
       })
-      .fetch<T>(query, params, { cache: "no-store" as const });
+      .fetch<T>(query, params, {
+        cache: "no-store",
+        tag: "lashher.draft-preview",
+      });
 
     return withFreshaBookingLinks(
       stegaEnabled ? cleanStegaControlStrings(data) : data,
@@ -221,7 +229,7 @@ async function sanityFetch<T>(
   }
 
   return client
-    .fetch<T>(query, params, sanityFetchOptions(tags))
+    .fetch<T>(query, params, sanityFetchOptions(tags, options.revalidate))
     .then(withFreshaBookingLinks);
 }
 
@@ -445,12 +453,15 @@ async function getGlobalData(): Promise<TGlobalSettings | null> {
       privacyText,
       privacyLinkLabel,
       privacyLinkHref,
+      reopenLabel,
       submitLabel,
       successMessage,
       cookieExpiryDays
     }
   }`;
-  return sanityFetch<TGlobalSettings | null>(query, {}, ["global"]);
+  return sanityFetch<TGlobalSettings | null>(query, {}, ["global"], {
+    revalidate: SHARED_CONTENT_REVALIDATE_SECONDS,
+  });
 }
 
 /**
@@ -487,7 +498,7 @@ async function getContactPopupSignupOfferConfig(): Promise<ContactPopupSignupOff
   return publishedClient.fetch<ContactPopupSignupOfferConfigSource | null>(
     query,
     {},
-    { cache: "no-store" as const },
+    { cache: "no-store", tag: "lashher.signup-offer" },
   );
 }
 
@@ -501,7 +512,9 @@ async function getMainMenuData(): Promise<TMainMenu | null> {
       sections[]{ _key, heading, links[]{ _key, name, url } }
     }
   }`;
-  return sanityFetch<TMainMenu | null>(query, {}, ["menu"]);
+  return sanityFetch<TMainMenu | null>(query, {}, ["menu"], {
+    revalidate: SHARED_CONTENT_REVALIDATE_SECONDS,
+  });
 }
 
 async function getMetaData(): Promise<TMetaData | null> {
@@ -510,7 +523,10 @@ async function getMetaData(): Promise<TMetaData | null> {
     description,
     "ogImageUrl": ogImage.asset->url
   }`;
-  return sanityFetch<TMetaData | null>(query, {}, ["global"], { stega: false });
+  return sanityFetch<TMetaData | null>(query, {}, ["global"], {
+    stega: false,
+    revalidate: SHARED_CONTENT_REVALIDATE_SECONDS,
+  });
 }
 
 async function getProductsPageData(): Promise<TProductsPage | null> {
@@ -533,6 +549,50 @@ async function getProductsPageData(): Promise<TProductsPage | null> {
     "productsPage",
     "productCollection",
   ]);
+}
+
+async function getLandingPageBySlug(
+  slug: string,
+  options: SanityFetchOptions = {},
+): Promise<TLandingPage | null> {
+  const query = groq`*[_type == "landingPage" && slug.current == $slug][0]{
+    _id, title, "slug": slug.current, eyebrow, heading, description,
+    heroImage{ asset, hotspot, crop, alt },
+    body[]{ ..., _key },
+    signup{ heading, description, submitLabel, mobileDockLabel, successMessage, "privacyPolicySlug": privacyPolicy->slug.current },
+    seo{ title, description, noIndex }
+  }`;
+  return sanityFetch<TLandingPage | null>(
+    query,
+    { slug },
+    ["landingPage", "policyPage"],
+    options,
+  );
+}
+
+async function getAllLandingPageSlugs(): Promise<Array<{ slug: string }>> {
+  const query = groq`*[_type == "landingPage" && defined(slug.current)]{ "slug": slug.current }`;
+  return sanityFetch<Array<{ slug: string }>>(query, {}, ["landingPage"], {
+    stega: false,
+    revalidate: SHARED_CONTENT_REVALIDATE_SECONDS,
+  });
+}
+
+async function getLandingPageSignupDetails(
+  slug: string,
+): Promise<Pick<TLandingPage, "_id" | "title" | "slug"> | null> {
+  const query = groq`*[_type == "landingPage" && slug.current == $slug][0]{ _id, title, "slug": slug.current }`;
+  return client.fetch(
+    query,
+    { slug },
+    {
+      perspective: "published",
+      next: {
+        tags: ["landingPage"],
+        revalidate: LANDING_SIGNUP_REVALIDATE_SECONDS,
+      },
+    },
+  );
 }
 
 async function getPolicyPageBySlug(
@@ -560,6 +620,11 @@ async function getTrainingProgramBySlug(
     heroSubtitle,
     heroImage{ asset, hotspot, crop, alt },
     heroBadges,
+    "previewVideo": previewVideo.asset->{
+      "isReady": _type == "mux.videoAsset" && status == "ready",
+      "playbackId": data.playback_ids[policy == "public"][0].id,
+      thumbTime
+    },
     detailHeading,
     detailEyebrow,
     detailDescription,
@@ -627,7 +692,7 @@ async function getTrainingProgramBySlug(
   return sanityFetch<TTrainingProgram | null>(
     query,
     { slug },
-    ["trainingProgram"],
+    ["trainingProgram", "trainingProgramPreviewVideo"],
     options,
   );
 }
@@ -1105,6 +1170,12 @@ const COURSE_SUMMARY_PROJECTION = groq`{
 }`;
 const PUBLISHED_COURSE_FILTER = groq`_type == "shortCourse" && !(_id in path("drafts.**")) && !(_id in path("versions.**"))`;
 
+async function getLegacyShortCourseSlugs(): Promise<Array<{ slug: string; noIndex: boolean | null }>> {
+  return sanityStaticFetch(groq`*[${PUBLISHED_COURSE_FILTER} && defined(slug.current)] | order(slug.current asc){
+    "slug": slug.current, "noIndex": seo.noIndex
+  }`, {}, ["shortCourse"]);
+}
+
 async function getShortCourseSummary(
   slug: string,
 ): Promise<TShortCourseSummary | null> {
@@ -1156,7 +1227,49 @@ async function getShortCourseContent(
   );
 }
 
+// Keep the export independent of draft mode, caching, and presentation transforms.
+async function getLegacyShortCourseMigrationExport() {
+  if (client.config().projectId !== "7o23yrvk" || client.config().dataset !== "staging-2026-05-10") {
+    throw new Error("Legacy course export requires the reviewed staging Sanity binding");
+  }
+  const result = await client.withConfig({ apiVersion: "2026-03-24", useCdn: false, perspective: "published", stega: false })
+    .fetch<{ count: number; courses: unknown[] }>(groq`{
+      "count": count(*[${PUBLISHED_COURSE_FILTER}]),
+      "courses": *[${PUBLISHED_COURSE_FILTER}] | order(_id asc)[0...200]{
+        _id, _rev, title, "slug": slug.current, introduction,
+        "cover": select(defined(coverImage.asset._ref) => coverImage{
+          "id": asset._ref, "url": asset->url, crop, hotspot, alt
+        }),
+        seo{title, description, noIndex},
+        modules[]{_key, title, lesson, transcript,
+          quiz[]{_key, prompt, explanation, options[]{_key, text, isCorrect}},
+          "mux": select(defined(muxVideo.asset._ref) => muxVideo{
+            "id": asset._ref, "assetId": asset->assetId,
+            "publicPlaybackId": asset->data.playback_ids[policy == "public"][0].id,
+            "status": asset->status, "thumbTime": asset->thumbTime
+          }),
+          "video": select(defined(video.asset._ref) => video{"id": asset._ref, "url": asset->url}),
+          "poster": select(defined(poster.asset._ref) => poster{"id": asset._ref, "url": asset->url, crop, hotspot}),
+          "captions": select(defined(captions.asset._ref) => captions{"id": asset._ref, "url": asset->url})
+        }
+      }
+    }`, {}, { cache: "no-store" });
+  if (!Number.isSafeInteger(result.count) || result.count !== result.courses.length) {
+    throw new Error("Legacy course export is incomplete");
+  }
+  return {
+    version: 1,
+    source: { projectId: "7o23yrvk", dataset: "staging-2026-05-10", perspective: "published" },
+    ...result,
+  };
+}
+
 export const loaders = {
+  getLegacyShortCourseMigrationExport,
+  getLegacyShortCourseSlugs,
+  getLandingPageBySlug,
+  getAllLandingPageSlugs,
+  getLandingPageSignupDetails,
   getShortCourseSummary,
   getShortCourseSignupDetails,
   getShortCourseContent,

@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -6,9 +7,12 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import vercel
+import p4_05_candidate
+import production_cutover
 
 
 class VercelControlTests(unittest.TestCase):
@@ -61,6 +65,7 @@ class VercelControlTests(unittest.TestCase):
 
             do_POST = do_GET
             do_PATCH = do_GET
+            do_DELETE = do_GET
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -87,10 +92,33 @@ class VercelControlTests(unittest.TestCase):
         self.thread.join(timeout=2)
         self.directory.cleanup()
 
-    def project(self, enabled=False, deployment="dpl_previous"):
+    def test_staging_environment_delete_normalizes_provider_acknowledgement(self):
+        path = f"/v9/projects/{vercel.PROJECTS['staging']}/env/env_owned_1"
+        row = {"id": "env_owned_1", "key": "COURSE_SIGNING_PRIVATE_KEY", "type": "sensitive", "value": "owned-fixture"}
+        for response in (row, [row]):
+            self.responses.append((200, response, {}))
+            self.assertEqual(self.client.request("DELETE", path), {"id": row["id"], "key": row["key"]})
+            self.assertEqual(self.calls[-1], {"method": "DELETE", "path": path + "?teamId=" + vercel.TEAM,
+                                             "authorization": "Bearer fixture-private-token", "body": None})
+        for status, response in ((200, []), (200, [row, row]), (200, {**row, "id": "env_foreign"}),
+                                 (200, {**row, "key": "invalid/key"}), (201, row)):
+            self.responses.append((status, response, {}))
+            with self.assertRaisesRegex(ValueError, "VERCEL_REQUEST_FAILED_REQUIRES_REVIEW"):
+                self.client.request("DELETE", path)
+
+    def test_staging_environment_delete_refuses_foreign_scope_before_request(self):
+        staging = f"/v9/projects/{vercel.PROJECTS['staging']}/env/env_owned_1"
+        for path, body in ((staging, {}), (staging + "?slug=foreign", None), (staging + "/child", None),
+                           (staging.replace(vercel.PROJECTS["staging"], vercel.PROJECTS["production"]), None)):
+            with self.assertRaisesRegex(ValueError, "VERCEL_REQUEST_REFUSED"):
+                self.client.request("DELETE", path, body)
+        self.assertEqual(self.calls, [])
+
+    def project(self, enabled=False, deployment="dpl_previous", protection="all"):
         return {"id": vercel.PROJECTS["staging"], "accountId": vercel.TEAM,
                 "link": {"type": "github", "repoId": vercel.REPOSITORY_ID},
                 "targets": {"production": {"id": deployment}}, "crons": {"disabledAt": None if enabled else 123},
+                "ssoProtection": {"deploymentType": protection},
                 "env": [{"value": "provider-secret-must-not-escape"}], "protectionBypass": "private-provider-bypass"}
 
     def deployment(self, state="READY"):
@@ -101,6 +129,241 @@ class VercelControlTests(unittest.TestCase):
 
     def enqueue(self, *bodies):
         self.responses.extend((200, body, {}) for body in bodies)
+
+    def run_production_cutover_fixture(self, refusal):
+        cutover = production_cutover
+        candidate, jobs = {"releaseId": "p600-fixture"}, {}
+        now = datetime.now(timezone.utc)
+        utc = lambda value: value.isoformat().replace("+00:00", "Z")
+        config = {**candidate, "windowStartUtc": utc(now - timedelta(minutes=5)),
+                  "windowEndUtc": utc(now + timedelta(minutes=5)), "postgresCaSha256": cutover.digest(b"fixture-ca")}
+        drain = {**candidate, "environment": "production", "productionDeploymentId": "dpl_previous",
+                 "observedAtUtc": utc(now), "activeOperations": 0, "uncertainOperations": 0,
+                 "intakeDurable": True, "settlementHeld": True,
+                 "evidence": dict.fromkeys(cutover.AUTHORITY_EVIDENCE, cutover.digest(b"receipt"))}
+        ca = self.attempt / "fixture-ca.pem"
+        ca.write_bytes(b"fixture-ca")
+        args = SimpleNamespace(bundle=self.attempt, control=self.attempt, results=self.attempt,
+                               apply=True, confirm="production/p600-fixture")
+
+        def execute(_bundle, _results, apply=False, _confirm=None, *, before_frontend_migration=None, **_):
+            if apply:
+                before_frontend_migration(candidate, self.attempt)
+
+        with (patch.object(cutover, "plan", return_value=(candidate, jobs, config, {})),
+              patch.object(cutover.release, "assert_host"),
+              patch.object(cutover, "CA", ca),
+              patch.object(cutover, "pg", side_effect=[cutover.SYSTEM_ID, "1"]) as pg,
+              patch.object(cutover.migrate, "make_plan", return_value=(candidate, jobs)),
+              patch.object(cutover.migrate, "execute", side_effect=execute),
+              patch.object(cutover.migrate, "read_json", return_value=drain),
+              patch.object(cutover.migrate, "read_input", return_value=b"receipt"),
+              patch.object(cutover.migrate, "suspend_runtime", side_effect=ValueError("FIXTURE_REACHED_SUSPENSION")) as suspend,
+              patch.object(vercel, "Client", return_value=self.client)):
+            with self.assertRaisesRegex(ValueError, f"^{refusal}$"):
+                cutover.run(args)
+        self.assertEqual(pg.call_count, 2)
+        if refusal == "FIXTURE_REACHED_SUSPENSION":
+            suspend.assert_called_once()
+        else:
+            suspend.assert_not_called()
+        self.assertTrue(all(call["method"] == "GET" for call in self.calls))
+
+    def test_production_cutover_reads_all_native_pages_and_blocks_active_schedule(self):
+        project_id = vercel.PROJECTS["production"]
+        schedule = {"name": "payment-reconciliation", "ownerId": vercel.TEAM, "projectId": project_id,
+                    "namespace": "default", "source": "static", "state": "active"}
+        self.enqueue({**self.project(), "id": project_id}, {"data": [], "cursor": "next="},
+                     {"data": [schedule], "cursor": None})
+        self.run_production_cutover_fixture("P600_DRAIN_NOT_VERIFIED")
+        self.assertIn("&cursor=next=&teamId=", self.calls[-1]["path"])
+
+    def test_production_cutover_blocks_unreadable_native_inventory(self):
+        self.enqueue({**self.project(), "id": vercel.PROJECTS["production"]})
+        self.responses.append((403, {"error": "forbidden-fixture"}, {}))
+        self.run_production_cutover_fixture("VERCEL_REQUEST_FAILED_REQUIRES_REVIEW")
+        self.assertFalse(vercel.schedules_paused({"cronsEnabled": False}))
+
+    def test_production_cutover_blocks_incomplete_native_inventory(self):
+        self.enqueue({**self.project(), "id": vercel.PROJECTS["production"]}, {"data": []})
+        self.run_production_cutover_fixture("VERCEL_SCHEDULE_INVENTORY_REFUSED")
+
+    def test_production_cutover_accepts_inactive_native_inventory_with_legacy_paused(self):
+        project_id = vercel.PROJECTS["production"]
+        schedule = {"name": "payment-reconciliation", "ownerId": vercel.TEAM, "projectId": project_id,
+                    "namespace": "default", "source": "static", "state": "inactive"}
+        self.enqueue({**self.project(), "id": project_id}, {"data": [schedule], "cursor": None})
+        self.run_production_cutover_fixture("FIXTURE_REACHED_SUSPENSION")
+
+    def p4_05_inputs(self):
+        plan = {
+            "projectId": vercel.PROJECTS["staging"], "sourceCommit": "a" * 40, "releaseId": "staging-fixture",
+            "database": {"runtimeHost": "p4-test-pool.example.net", "verificationHost": "p4-test.example.net",
+                         "name": "candidate_db", "runtimeRole": "candidate_role"},
+            "redisOrigin": "https://candidate-redis.example.net",
+            "gatewayOrigin": "https://candidate-gateway.example.net",
+            "square": {"applicationId": "sandbox-qualification", "locationId": "SANDBOXLOC1",
+                       "notificationUrl": "https://candidate-hooks.example.net/api/webhooks/square"},
+            "courseClassification": "paid-fixture",
+            "courseSalesPolicy": {"version": "synthetic-p4-05", "markets": [
+                {"country": "CA", "region": "ON", "behavior": "exclusive", "disclosure": "Synthetic tax fixture.",
+                 "classifications": {"paid-fixture": {"taxCode": "ca-on-hst", "rateBasisPoints": 1300}}}
+            ]},
+        }
+        receipt = {"status": "DATABASE_VERIFIED", "service": "frontend", "environment": "staging",
+                   "releaseId": "staging-fixture", "sourceCommit": "a" * 40, "migrationMode": "verify-current-only",
+                   "readOnlyVerified": True, "trafficAuthorized": False,
+                   "target": {"host": "p4-test.example.net", "port": 5432, "database": "candidate_db",
+                              "user": "candidate_verify", "serverMajor": 18}}
+        private = {
+            "P4_05_DATABASE_URL": "postgresql://candidate_role:fixture-db-pass@p4-test-pool.example.net/candidate_db?sslmode=verify-full",
+            "P4_05_KV_REST_API_TOKEN": "fixture-redis-token",
+            "P4_05_INTERNAL_SERVICE_JWT_SECRET": "fixture-isolated-service-key-long-enough",
+            "P4_05_SQUARE_ACCESS_TOKEN": "fixture-square-token",
+            "P4_05_SQUARE_WEBHOOK_SIGNATURE_KEY": "fixture-square-signature",
+            "P4_05_COURSE_PURCHASE_RECOVERY_SECRET": "fixture-recovery-key-only-in-private-runtime",
+        }
+        return plan, receipt, private
+
+    def p4_05_deployment(self):
+        deployment = self.deployment()
+        deployment["meta"]["lashQualification"] = "p4-05"
+        deployment["alias"] = []
+        return deployment
+
+    def test_p4_05_private_bindings_are_transmitted_only_on_candidate_creation(self):
+        plan, receipt, private = self.p4_05_inputs()
+        self.enqueue(self.project(), {"id": "dpl_fixture"}, self.p4_05_deployment(), self.project())
+        outcome = p4_05_candidate.stage_candidate(self.client, self.release, plan, receipt, private, self.attempt)
+        self.assertEqual(outcome["status"], "P4_05_FRONTEND_STAGED")
+        self.assertFalse(outcome["promotionAuthorized"])
+        self.assertFalse(outcome["trafficAuthorized"])
+        writes = [call for call in self.calls if call["method"] != "GET"]
+        self.assertEqual([call["path"].split("?")[0] for call in writes], ["/v13/deployments"])
+        payload = writes[0]["body"]
+        self.assertEqual(payload["project"], vercel.PROJECTS["staging"])
+        self.assertFalse(payload["autoAssignCustomDomains"])
+        self.assertEqual(payload["target"], "production")
+        self.assertEqual(payload["gitSource"]["sha"], "a" * 40)
+        self.assertEqual(payload["build"]["env"], {key: value for key, value in payload["env"].items()
+                                                   if key not in p4_05_candidate.RUNTIME_ONLY})
+        self.assertEqual(payload["env"]["SQUARE_ENVIRONMENT"], "sandbox")
+        self.assertNotIn("COURSE_STRIPE_TAX_SECRET_KEY", payload["env"])
+        self.assertEqual(json.loads(payload["env"]["COURSE_SALES_POLICY"]), plan["courseSalesPolicy"])
+        self.assertEqual(json.loads(payload["build"]["env"]["STAGING_P4_07_BUILD_PINS"]), {
+            "commit": plan["sourceCommit"], "databaseHost": plan["database"]["runtimeHost"],
+            "databaseName": plan["database"]["name"], "databaseRole": plan["database"]["runtimeRole"],
+            "redisOrigin": plan["redisOrigin"], "squareLocationId": plan["square"]["locationId"],
+        })
+        self.assertEqual(payload["env"]["FRONTEND_WRITER_ADMISSION_MODE"], "enforce")
+        self.assertEqual(payload["env"]["FRONTEND_WRITER_ADMISSION_TARGET_JSON"], "{}")
+        for key, private_key in p4_05_candidate.PRIVATE_INPUTS.items():
+            self.assertEqual(payload["env"][key], private[private_key])
+        for key, value in p4_05_candidate.HOLD.items():
+            self.assertEqual(payload["env"][key], value)
+        self.assertEqual(outcome["bindingKeys"], sorted(payload["env"]))
+        combined = "".join(path.read_text() for path in self.attempt.iterdir())
+        for secret in (*private.values(), "fixture-private-token", "provider-secret-must-not-escape"):
+            self.assertNotIn(secret, combined)
+        self.assertFalse((self.attempt / "frontend-build-outcome.json").exists())
+        with self.assertRaisesRegex(ValueError, "VERCEL_DEPLOYMENT_BINDING_REFUSED"):
+            self.enqueue(self.p4_05_deployment())
+            vercel.deployment_state(self.client, "dpl_fixture", vercel.PROJECTS["staging"], "a" * 40, "staging-fixture")
+
+    def test_p4_05_rejects_invalid_tax_rate_shared_callback_and_unverified_database_without_requests(self):
+        for alteration, error in (
+            ("invalid-rate", "P4_05_SINGLE_TEST_TAX_POLICY_REQUIRED"),
+            ("shared-callback", "P4_05_ISOLATED_SQUARE_CALLBACK_REQUIRED"),
+            ("wrong-database", "P4_05_FRONTEND_DATABASE_RECEIPT_REFUSED"),
+            ("missing-private-token", "P4_05_PRIVATE_BINDING_REQUIRED_SQUARE_ACCESS_TOKEN"),
+        ):
+            with self.subTest(alteration=alteration):
+                plan, receipt, private = self.p4_05_inputs()
+                if alteration == "invalid-rate":
+                    plan["courseSalesPolicy"]["markets"][0]["classifications"]["paid-fixture"]["rateBasisPoints"] = -1
+                elif alteration == "shared-callback":
+                    plan["square"]["notificationUrl"] = "https://staging.lashher.com/api/webhooks/square"
+                elif alteration == "wrong-database":
+                    receipt["target"]["database"] = "another_db"
+                else:
+                    del private["P4_05_SQUARE_ACCESS_TOKEN"]
+                with self.assertRaisesRegex(ValueError, error):
+                    p4_05_candidate.stage_candidate(self.client, self.release, plan, receipt, private, self.attempt)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(list(self.attempt.iterdir()), [])
+
+    def test_p4_05_refuses_enabled_schedules_without_changing_them(self):
+        self.enqueue(self.project(enabled=True))
+        plan, receipt, private = self.p4_05_inputs()
+        with self.assertRaisesRegex(ValueError, "VERCEL_SCHEDULE_SUSPENSION_REQUIRED"):
+            p4_05_candidate.stage_candidate(self.client, self.release, plan, receipt, private, self.attempt)
+        self.assertTrue(self.calls)
+        self.assertTrue(all(call["method"] == "GET" for call in self.calls))
+
+    def test_p4_05_requires_protection_for_all_deployments_before_create(self):
+        self.enqueue(self.project(protection=None))
+        plan, receipt, private = self.p4_05_inputs()
+        with self.assertRaisesRegex(ValueError, "VERCEL_QUALIFICATION_PROTECTION_REQUIRED"):
+            p4_05_candidate.stage_candidate(self.client, self.release, plan, receipt, private, self.attempt)
+        self.assertEqual([call["method"] for call in self.calls], ["GET"])
+        self.assertEqual(list(self.attempt.iterdir()), [])
+
+    def test_p4_05_refuses_ready_outcome_if_protection_drifts_during_build(self):
+        self.enqueue(self.project(), {"id": "dpl_fixture"}, self.p4_05_deployment(), self.project(protection=None))
+        plan, receipt, private = self.p4_05_inputs()
+        with self.assertRaisesRegex(ValueError, "VERCEL_QUALIFICATION_PROTECTION_REQUIRED"):
+            p4_05_candidate.stage_candidate(self.client, self.release, plan, receipt, private, self.attempt)
+        outcome = json.loads((self.attempt / "p4-05-frontend-build-outcome.json").read_text())
+        self.assertEqual(outcome["status"], "FRONTEND_BUILD_FAILED_REQUIRES_REVIEW")
+        self.assertFalse(outcome["trafficAuthorized"])
+        self.assertFalse(outcome["promotionAuthorized"])
+
+    def test_p4_05_uncertain_create_is_not_retried_and_provider_errors_are_sanitized(self):
+        self.enqueue(self.project())
+        self.responses.append((500, b"fixture-square-token", {}))
+        plan, receipt, private = self.p4_05_inputs()
+        with self.assertRaisesRegex(ValueError, "VERCEL_REQUEST_FAILED_REQUIRES_REVIEW"):
+            p4_05_candidate.stage_candidate(self.client, self.release, plan, receipt, private, self.attempt)
+        combined = "".join(path.read_text() for path in self.attempt.iterdir())
+        self.assertNotIn("fixture-square-token", combined)
+        self.assertEqual(sum(call["method"] == "POST" for call in self.calls), 1)
+
+    def test_p4_05_rejects_candidate_alias_and_preserves_deployment_id(self):
+        found = self.p4_05_deployment()
+        found["alias"] = ["staging.lashher.com"]
+        self.enqueue(self.project(), {"id": "dpl_fixture"}, found)
+        plan, receipt, private = self.p4_05_inputs()
+        with self.assertRaisesRegex(ValueError, "VERCEL_QUALIFICATION_DEPLOYMENT_ALIAS_UNVERIFIED"):
+            p4_05_candidate.stage_candidate(self.client, self.release, plan, receipt, private, self.attempt)
+        result = json.loads((self.attempt / "p4-05-frontend-build-outcome.json").read_text())
+        self.assertEqual(result["deploymentId"], "dpl_fixture")
+        self.assertFalse(result["promotionAuthorized"])
+        self.assertEqual(sum(call["method"] == "POST" for call in self.calls), 1)
+
+    def test_p4_05_review_checks_the_pinned_job_and_lists_keys_without_credentials(self):
+        plan, receipt, _private = self.p4_05_inputs()
+        for key in ("migrationImageDigest", "sqlArtifactSha256", "schemaBaselineSha256", "contractManifestSha256"):
+            receipt[key] = "sha256:" + "b" * 64
+        job = {**receipt, "target": {**receipt["target"], "runtimeRole": "candidate_role", "approvedPendingTags": []}}
+        plan_file = self.attempt / "binding-review.json"
+        receipt_file = self.attempt / "job-outcome.json"
+        plan_file.write_text(json.dumps(plan))
+        receipt_file.write_text(json.dumps(receipt))
+        with patch.object(p4_05_candidate.migrate, "make_plan", return_value=(self.release, {"frontend": {"job": job}})):
+            _release, _plan, _receipt, summary = p4_05_candidate._load_review(self.attempt, plan_file, receipt_file)
+            self.assertEqual(summary["status"], "P4_05_BINDING_PLAN")
+            self.assertEqual(summary["operatorEnvironmentKeys"], sorted(p4_05_candidate.PRIVATE_INPUTS.values()))
+            self.assertIn("COURSE_SALES_POLICY", summary["bindingKeys"])
+            self.assertNotIn("Synthetic tax fixture", json.dumps(summary))
+            job["target"]["approvedPendingTags"] = ["pending"]
+            with self.assertRaisesRegex(ValueError, "P4_05_PINNED_FRONTEND_VERIFICATION_REQUIRED"):
+                p4_05_candidate._load_review(self.attempt, plan_file, receipt_file)
+            shared = p4_05_candidate.migrate.read_json(Path(__file__).parents[2] / "staging", "first-release.json")
+            plan["database"]["runtimeHost"] = shared["frontendDatabase"]["pooledHost"]
+            plan_file.write_text(json.dumps(plan))
+            with self.assertRaisesRegex(ValueError, "P4_05_SHARED_STAGING_TARGET_REFUSED"):
+                p4_05_candidate._load_review(self.attempt, plan_file, receipt_file)
+        self.assertEqual(self.calls, [])
 
     def staged(self):
         value = {"status": "FRONTEND_STAGED", "readyState": "READY", "environment": "staging",

@@ -22,6 +22,14 @@ Run app and Sanity commands from the repository root:
 cd /Users/dardan/workspace/lash-her-frontend
 ```
 
+## Isolated Sanity environments and quota monitoring
+
+Hosted Preview, CI builds, and public browser tests use project `7o23yrvk` with dataset `staging-2026-05-10`. Production uses `3auncj84` with dataset `production`. Preview must use credentials scoped to the isolated staging project for authenticated draft reads. Public CI and browser fixtures use the staging CDN without an editorial credential. Older same-project dataset-copy examples below describe the previous setup and are superseded by these project bindings.
+
+Check the [production Usage dashboard](https://www.sanity.io/manage/project/3auncj84) daily. Compare the last completed reporting day in UTC against **6,500 live API requests** and track the month-to-date total against **250,000**. The API CDN has a separate meter. At or above the daily threshold, or when Sanity reports quota enforcement, use Manage → Usage → Request logs to download the latest available archive. Reuse a ready archive for its date range and generate a new one only when needed. Keep raw archives outside Git.
+
+The Free-plan export covers up to seven days, excluding today, and can be regenerated once per 24 hours. Export before the spike exits that window. [Sanity request logs](https://www.sanity.io/docs/platform-management/request-logs)
+
 ## Current Project Findings
 
 - The active application is the root Next.js app.
@@ -35,7 +43,7 @@ cd /Users/dardan/workspace/lash-her-frontend
 - The Sanity project ID found in `sanity.cli.ts` is `3auncj84`.
 - `sanity.cli.ts` targets `NEXT_PUBLIC_SANITY_DATASET` and refuses production schema operations unless `SANITY_SCHEMA_DEPLOY_TARGET=production` is set.
 - The active source schema contains nine singletons: `homePage`, `contactPage`, `galleryPage`, `trainingPage`, `trainingProgramsPage`, `productsPage`, `servicesPage`, `globalSettings`, and `mainMenu`.
-- Active collection document types are `product`, `productCollection`, `promotionCode`, `service`, `trainingProgram`, and `policyPage`.
+- Active collection document types include `product`, `productCollection`, `promotionCode`, `service`, `trainingProgram`, `policyPage`, `shortCourse`, and `landingPage`. See [Landing pages](landing-pages.md) for reusable campaign pages and signup configuration.
 - `bookingSettings` is not registered in the active schema, Studio structure, or Presentation configuration. Its remaining schema/loader code is legacy V1 migration and payment-reconciliation compatibility only. Current service-booking settings, catalog copy, intake configuration, availability, and booking state are PostgreSQL-owned and managed through `/admin`.
 
 Important distinction: the Sanity Studio does not contain the content. The Studio is the editing application and schema code. Content lives in a Sanity Content Lake dataset. Copying production into staging means copying the production dataset into `staging-2026-05-10`; deploying Studio/schema code is a separate step.
@@ -556,10 +564,10 @@ Configure separate webhooks for staging and production in the Sanity project man
 | Setting    | Staging Value                                                                                                                                                                                                                            | Production Value                                     |
 | :--------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------- |
 | URL        | `https://staging.lashher.com/api/revalidate`                                                                                                                                                                                             | `https://www.lashher.com/api/revalidate`             |
-| Project    | `3auncj84`                                                                                                                                                                                                                               | `3auncj84`                                           |
+| Project    | `7o23yrvk`                                                                                                                                                                                                                               | `3auncj84`                                           |
 | Dataset    | `staging-2026-05-10`                                                                                                                                                                                                                     | `production`                                         |
 | Trigger    | Published document create, update, and delete events                                                                                                                                                                                     | Published document create, update, and delete events |
-| Filter     | `_type in ["homePage", "contactPage", "galleryPage", "trainingPage", "trainingProgramsPage", "trainingProgram", "productsPage", "servicesPage", "productCollection", "promotionCode", "policyPage", "product", "service", "globalSettings", "mainMenu"]` | Same as staging                                      |
+| Filter     | `_type in ["homePage", "contactPage", "galleryPage", "trainingPage", "trainingProgramsPage", "trainingProgram", "productsPage", "servicesPage", "productCollection", "promotionCode", "policyPage", "landingPage", "product", "service", "globalSettings", "mainMenu"]` | Same as staging                                      |
 | Projection | `{ _id, _type }`                                                                                                                                                                                                                         | `{ _id, _type }`                                     |
 | Method     | `POST`                                                                                                                                                                                                                                   | `POST`                                               |
 | Secret     | Staging `SANITY_WEBHOOK_SECRET`                                                                                                                                                                                                          | Production `SANITY_WEBHOOK_SECRET`                   |
@@ -584,6 +592,7 @@ The revalidation route maps Sanity `_type` values to Next.js cache tags. Loader 
 | `productCollection`    | `productCollection`    | `/products` featured collections and catalog grouping                                |
 | `promotionCode`        | `promotionCode`        | Product and training promotion validation reads                                      |
 | `policyPage`           | `policyPage`           | `/policies/[slug]` and checkout policy reads                                         |
+| `landingPage`          | `landingPage`          | `/[slug]` campaign pages and global signup-popup exclusions                          |
 | `product`              | `product`              | `/products`, `/products/[slug]`, checkout reads, and stock set-point synchronization |
 | `service`              | `service`              | `/services` listing and `/services/[slug]` editorial/media/SEO; not operational booking configuration |
 | `servicesPage`         | `servicesPage`         | `/services` listing/Fresha redirect setting |

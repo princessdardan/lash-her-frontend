@@ -1,4 +1,12 @@
 import nextEnv from "@next/env";
+import { selectsP600Relay } from "../src/lib/private-db/p600-postgres-relay.mjs";
+import {
+  checkStagingRelease,
+  hasP506BuildBindings,
+  loadStagingReleaseManifest,
+  P4_07_SANITY_CLONE_PROJECT_ID,
+  P602_OFFER_SANITY_PROJECT_ID,
+} from "./validate-staging-release.mjs";
 import { resolveApplicationEnvironment, SANITY_PROJECT_BINDINGS } from "../src/lib/env/application-environment.mjs";
 
 const { loadEnvConfig } = nextEnv;
@@ -18,7 +26,6 @@ const publicSanityEnvVars = [
 
 const launchEnvVars = [
   "SANITY_API_READ_TOKEN",
-  "SANITY_WRITE_TOKEN",
   "SANITY_WEBHOOK_SECRET",
   "AUTH_SECRET",
   "AUTH_GOOGLE_ID",
@@ -35,7 +42,6 @@ const launchEnvVars = [
   "BOOKING_ADMIN_SETUP_SECRET",
   "KV_REST_API_URL",
   "KV_REST_API_TOKEN",
-  "DATABASE_URL",
   "CHECKOUT_SECRET_ENCRYPTION_KEY",
   "BOOKING_CALENDAR_CREDENTIAL_ENCRYPTION_KEY",
   "SERVICE_BOOKING_MODEL_MODE",
@@ -92,7 +98,6 @@ const chitchatsRegions = [
 const urlEnvVars = [
   "GOOGLE_REDIRECT_URI",
   "KV_REST_API_URL",
-  "DATABASE_URL",
   "NEXT_PUBLIC_SITE_URL",
 ];
 
@@ -111,6 +116,34 @@ const isLaunchEnvironment =
   vercelEnv === "production" ||
   vercelEnv === "preview" ||
   process.env.VERCEL === "1";
+// A P5-06 build uses fixture-only inputs. It must first pass the same
+// source, migration, target, and provider isolation checks as the Vercel build.
+const p506Build = hasP506BuildBindings(process.env);
+if (p506Build || selectsP600Relay(process.env.DATABASE_URL, process.env)) {
+  try {
+    errors.push(...checkStagingRelease(process.env, loadStagingReleaseManifest()));
+  } catch {
+    errors.push("Unable to verify the staging database release configuration");
+  }
+}
+const requiresLaunchCredentials = isLaunchEnvironment && !p506Build;
+// Mirror the runtime's binding selection. A partial production binding must
+// fail closed even when an inherited preview/Neon URL is still present.
+const dedicatedProductionBinding = [
+  "PRODUCTION_POSTGRES_DATABASE_URL",
+  "PRODUCTION_POSTGRES_RELAY_PROOF",
+  "PRODUCTION_POSTGRES_CA_PEM",
+].some((name) => process.env[name] !== undefined);
+const productionBuildTarget = process.env.PRODUCTION_POSTGRES_BUILD_TARGET;
+const lightsailBuild = productionBuildTarget === "lightsail";
+if (productionBuildTarget !== undefined && !lightsailBuild) {
+  errors.push("Invalid PRODUCTION_POSTGRES_BUILD_TARGET");
+}
+const databaseUrlName = dedicatedProductionBinding
+  ? "PRODUCTION_POSTGRES_DATABASE_URL" : "DATABASE_URL";
+if ((dedicatedProductionBinding || lightsailBuild) && (appEnv !== "production" || vercelEnv !== "production")) {
+  errors.push("Dedicated production PostgreSQL binding requires the production target");
+}
 const paymentGatewayMode = process.env.PAYMENT_GATEWAY_MODE ?? "live";
 const isPaymentMockMode = paymentGatewayMode === "mock";
 const serviceBookingSquareEnabled = process.env.SERVICE_BOOKING_SQUARE_ENABLED;
@@ -125,10 +158,12 @@ const chitchatsUsShippingEnabled = process.env.CHITCHATS_US_SHIPPING_ENABLED;
 const manualProductCheckoutEnabled =
   process.env.MANUAL_PRODUCT_CHECKOUT_ENABLED;
 const isChitchatsShippingEnabled = chitchatsShippingEnabled === "true";
-const requiredEnvVars = isLaunchEnvironment
+const requiredEnvVars = requiresLaunchCredentials
   ? [
       ...publicSanityEnvVars,
       ...launchEnvVars,
+      ...(vercelEnv === "production" ? ["SANITY_WRITE_TOKEN"] : []),
+      ...(!lightsailBuild || dedicatedProductionBinding ? [databaseUrlName] : []),
       ...(isSquareServiceBookingEnabled && !isPaymentMockMode
         ? squareLaunchEnvVars
         : []),
@@ -211,7 +246,7 @@ if (
   errors.push("Payment mock mode is not allowed in production");
 }
 
-if (isLaunchEnvironment) {
+if (requiresLaunchCredentials) {
   if (
     vercelEnv === "production" &&
     (appEnv === "staging" || appEnv === "production")
@@ -226,7 +261,7 @@ if (isLaunchEnvironment) {
       );
     }
   }
-  for (const name of urlEnvVars) {
+  for (const name of [...urlEnvVars, databaseUrlName]) {
     if (hasValue(process.env[name])) {
       validateUrl(name, process.env[name]);
     }
@@ -406,6 +441,41 @@ function hasValue(value) {
 }
 
 function validateProjectId(value) {
+  // The P5-06 release check above requires the exact offer pin and dataset.
+  if (value === P602_OFFER_SANITY_PROJECT_ID && p506Build) return;
+  if (value === P4_07_SANITY_CLONE_PROJECT_ID && process.env.P4_07_SANITY_CLONE === "1") {
+    const isolatedCi = appEnv === "local" && !isLaunchEnvironment &&
+      process.env.GITHUB_ACTIONS === "true" &&
+      process.env.GITHUB_REF === `refs/tags/p4-07-isolated-sanity-${P4_07_SANITY_CLONE_PROJECT_ID}` &&
+      ["push", "workflow_dispatch"].includes(process.env.GITHUB_EVENT_NAME);
+    const isolatedDeployment = appEnv === "staging" && vercelEnv === "production" &&
+      process.env.SQUARE_ENVIRONMENT === "sandbox" &&
+      process.env.LASH_RELEASE_SCHEDULER_PROFILE === "off" &&
+      /^[a-f0-9]{40}$/u.test(process.env.STAGING_RELEASE_COMMIT ?? "") &&
+      process.env.VERCEL_GIT_COMMIT_SHA === process.env.STAGING_RELEASE_COMMIT;
+    if (isolatedCi || isolatedDeployment) {
+      if (process.env.NEXT_PUBLIC_SANITY_DATASET !== expectedDatasets.staging) {
+        errors.push("Invalid env var: NEXT_PUBLIC_SANITY_DATASET for P4-07 Sanity clone");
+      }
+      return;
+    }
+  }
+
+  // Non-hosted builds may read the reviewed staging CMS without claiming a
+  // hosted application environment or a Vercel/gateway identity.
+  if (
+    appEnv === "local" &&
+    !isLaunchEnvironment &&
+    value === SANITY_PROJECT_BINDINGS.stagingProjectId
+  ) {
+    if (process.env.NEXT_PUBLIC_SANITY_DATASET !== expectedDatasets.staging) {
+      errors.push(
+        "Invalid env var: NEXT_PUBLIC_SANITY_DATASET for local staging Sanity project; expected staging-2026-05-10",
+      );
+    }
+    return;
+  }
+
   const expectedProject = appEnv === "staging"
     ? SANITY_PROJECT_BINDINGS.stagingProjectId
     : SANITY_PROJECT_BINDINGS.productionProjectId;
