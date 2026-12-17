@@ -1,11 +1,15 @@
 import { defineArrayMember, defineField, defineType } from "sanity";
+import { isDirectFooterLink } from "@/lib/footer-links";
 
 const footerNavigationLinkTypes = [
   { title: "Direct Link", value: "direct" },
   { title: "External Link", value: "external" },
 ];
 
-function validateFooterNavigationUrl(url: string | undefined, linkType: string | undefined) {
+function validateFooterNavigationUrl(
+  url: string | undefined,
+  linkType: string | undefined,
+) {
   const value = url?.trim();
   if (!value) return true;
 
@@ -20,8 +24,8 @@ function validateFooterNavigationUrl(url: string | undefined, linkType: string |
     }
   }
 
-  if ((value.startsWith("/") && !value.startsWith("//")) || value.startsWith("#")) return true;
-  return "Direct links should use a relative path starting with / or #.";
+  if (isDirectFooterLink(value)) return true;
+  return "Use a site path like /courses/free-mini-course or a #fragment. Choose External Link for a full URL.";
 }
 
 export const footer = defineType({
@@ -59,7 +63,8 @@ export const footer = defineType({
               name: "heading",
               title: "Heading",
               type: "string",
-              description: "Optional group heading shown above this footer menu.",
+              description:
+                "Optional group heading shown above this footer menu.",
             }),
             defineField({
               name: "items",
@@ -94,8 +99,12 @@ export const footer = defineType({
                       type: "string",
                       validation: (rule) =>
                         rule.required().custom((url, context) => {
-                          const parent = context.parent as { linkType?: string } | undefined;
-                          return validateFooterNavigationUrl(url, parent?.linkType);
+                          const parent = context.parent as
+                            { linkType?: string } | undefined;
+                          return validateFooterNavigationUrl(
+                            url,
+                            parent?.linkType,
+                          );
                         }),
                     }),
                   ],

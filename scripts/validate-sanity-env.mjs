@@ -43,7 +43,6 @@ const launchEnvVars = [
   "BOOKING_ADMIN_SETUP_SECRET",
   "KV_REST_API_URL",
   "KV_REST_API_TOKEN",
-  "DATABASE_URL",
   "CHECKOUT_SECRET_ENCRYPTION_KEY",
   "BOOKING_CALENDAR_CREDENTIAL_ENCRYPTION_KEY",
   "SERVICE_BOOKING_MODEL_MODE",
@@ -100,7 +99,6 @@ const chitchatsRegions = [
 const urlEnvVars = [
   "GOOGLE_REDIRECT_URI",
   "KV_REST_API_URL",
-  "DATABASE_URL",
   "NEXT_PUBLIC_SITE_URL",
 ];
 
@@ -130,6 +128,23 @@ if (p506Build || selectsP600Relay(process.env.DATABASE_URL, process.env)) {
   }
 }
 const requiresLaunchCredentials = isLaunchEnvironment && !p506Build;
+// Mirror the runtime's binding selection. A partial production binding must
+// fail closed even when an inherited preview/Neon URL is still present.
+const dedicatedProductionBinding = [
+  "PRODUCTION_POSTGRES_DATABASE_URL",
+  "PRODUCTION_POSTGRES_RELAY_PROOF",
+  "PRODUCTION_POSTGRES_CA_PEM",
+].some((name) => process.env[name] !== undefined);
+const productionBuildTarget = process.env.PRODUCTION_POSTGRES_BUILD_TARGET;
+const lightsailBuild = productionBuildTarget === "lightsail";
+if (productionBuildTarget !== undefined && !lightsailBuild) {
+  errors.push("Invalid PRODUCTION_POSTGRES_BUILD_TARGET");
+}
+const databaseUrlName = dedicatedProductionBinding
+  ? "PRODUCTION_POSTGRES_DATABASE_URL" : "DATABASE_URL";
+if ((dedicatedProductionBinding || lightsailBuild) && (appEnv !== "production" || vercelEnv !== "production")) {
+  errors.push("Dedicated production PostgreSQL binding requires the production target");
+}
 const paymentGatewayMode = process.env.PAYMENT_GATEWAY_MODE ?? "live";
 const isPaymentMockMode = paymentGatewayMode === "mock";
 const serviceBookingSquareEnabled = process.env.SERVICE_BOOKING_SQUARE_ENABLED;
@@ -148,6 +163,7 @@ const requiredEnvVars = requiresLaunchCredentials
   ? [
       ...publicSanityEnvVars,
       ...launchEnvVars,
+      ...(!lightsailBuild || dedicatedProductionBinding ? [databaseUrlName] : []),
       ...(isSquareServiceBookingEnabled && !isPaymentMockMode
         ? squareLaunchEnvVars
         : []),
@@ -245,7 +261,7 @@ if (requiresLaunchCredentials) {
       );
     }
   }
-  for (const name of urlEnvVars) {
+  for (const name of [...urlEnvVars, databaseUrlName]) {
     if (hasValue(process.env[name])) {
       validateUrl(name, process.env[name]);
     }

@@ -13,6 +13,7 @@ import stagingRelease from "../../../ops/staging/first-release.json" with { type
 import { attestInteractiveRequest, interactiveRequestHeaders, readInteractiveRequest, withinInteractiveAdminGoogleAction, INTERACTIVE_COOKIE, INTERACTIVE_HEADER, INTERACTIVE_ORIGIN } from "./interactive-proof";
 import { withWriterAdmission } from "./route";
 import { resolveWriterAdmissionConfiguration, WriterAdmissionError } from "./config";
+import { RELEASE_FEATURE_CONTROL_NAMES } from "@/lib/api-integration/release-feature-controls";
 import { VERCEL_PROJECT_BINDINGS } from "@/lib/env/application-environment.mjs";
 import { createSquareWebhookPostHandler } from "@/app/api/webhooks/square/handler";
 import { createServicePaymentAlertLogger } from "@/lib/booking/payments/service-payment-alerts";
@@ -127,6 +128,55 @@ function fixture(identity = { username: "protocol_runtime", database: "owned" })
   const run = createWriterAdmissionRunner({ getConfiguration: () => resolveWriterAdmissionConfiguration(environment()), createClient: () => client });
   return { calls, state, client, run };
 }
+
+test("production Lightsail contention retries only pre-effect lock refusals with the same admission", async () => {
+  const database = "lash_her_frontend_production";
+  const username = database + "_runtime";
+  const host = "postgres.production.lashher.internal";
+  const url = `postgresql://${username}:fixture-only@${host}/${database}?sslmode=verify-full&channel_binding=require`;
+  const config = resolveWriterAdmissionConfiguration({
+    ...environment(), ...Object.fromEntries(RELEASE_FEATURE_CONTROL_NAMES.map(name => [name, "false"])),
+    APP_ENV: "production", VERCEL_PROJECT_ID: VERCEL_PROJECT_BINDINGS.productionProjectId,
+    PRODUCTION_POSTGRES_DATABASE_URL: url, FRONTEND_WRITER_ADMISSION_DATABASE_URL: url,
+    PRODUCTION_POSTGRES_RELAY_PROOF: "a".repeat(64),
+    PRODUCTION_POSTGRES_CA_PEM: "-----BEGIN CERTIFICATE-----\nsynthetic",
+    FRONTEND_WRITER_ADMISSION_TARGET_JSON: JSON.stringify({
+      environment: "production", host, port: 5432, database, user: username, serverMajor: 18, targetSha256: "a".repeat(64),
+    }),
+  });
+  assert.equal(config?.retryAdmissionLock, true);
+  assert.equal(resolveWriterAdmissionConfiguration(environment())?.retryAdmissionLock, undefined);
+  for (const kind of ["new-work", "recovery"] as const) {
+    for (const [failure, attempts, effects] of [
+      ["transient", 2, 1], ["persistent", 4, 0], ["ack-loss", 1, 0], ["settlement", 1, 1],
+    ] as const) {
+      const { client, calls } = fixture({ username, database });
+      const query = client.query;
+      let begins = 0, invoked = 0;
+      client.query = async (sql, values) => {
+        const result = await query(sql, values);
+        if (sql.includes("begin_operation")) {
+          begins++;
+          if (failure === "ack-loss") throw Object.assign(new Error(), { code: "ECONNRESET" });
+          if (failure === "persistent" || (failure === "transient" && begins === 1))
+            throw Object.assign(new Error(), { code: "55P03" });
+        }
+        if (failure === "settlement" && sql.includes("finish_operation"))
+          throw Object.assign(new Error(), { code: "55P03" });
+        return result;
+      };
+      const run = createWriterAdmissionRunner({ getConfiguration: () => config, createClient: () => client });
+      const result = run(kind, async () => ++invoked);
+      if (failure === "transient") assert.equal(await result, 1);
+      else await assert.rejects(result, WriterAdmissionError);
+      const admissions = calls.filter(c => c.sql.includes("begin_operation"));
+      assert.equal(admissions.length, attempts);
+      for (const call of admissions) assert.deepEqual(call.values, admissions[0].values);
+      assert.equal(invoked, effects);
+      assert.equal(calls.filter(c => c.sql.includes("finish_operation")).length, effects);
+    }
+  }
+});
 
 test("media permits select one owner, course and lesson and reject the old unselected scope", () => {
   const actorId = "8e2280dc-0389-4248-b21c-f87427f9e85c";

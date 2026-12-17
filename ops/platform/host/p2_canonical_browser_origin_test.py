@@ -120,6 +120,20 @@ class CanonicalBrowserOriginTests(unittest.TestCase):
                     origin.observe(self.context, self.fixture.client, self.probe)
                 self.fixture.responses.clear()
 
+    def test_fallback_projection_accepts_only_explicitly_disabled_media(self):
+        response = {**self.base.response(), "authenticationOrigins": origin.AUTHENTICATION_ORIGINS}
+        controls = response["featureControls"]
+        self.enqueue(response={**response, "featureControls": {**controls, "INTEGRATION_COMMUNITY_MEDIA_ENABLED": False}})
+        observed = origin.observe(self.context, self.fixture.client, self.probe)
+        self.assertEqual(observed["featureControls"], controls)
+        for extra in ({"INTEGRATION_COMMUNITY_MEDIA_ENABLED": True}, {"INTEGRATION_COMMUNITY_MEDIA_ENABLED": 0},
+                      {"INTEGRATION_COMMUNITY_MEDIA_ENABLED": "false"}, {"UNKNOWN_FEATURE": False}):
+            with self.subTest(extra=extra):
+                self.enqueue(response={**response, "featureControls": {**controls, **extra}})
+                with self.assertRaisesRegex(ValueError, "P2_CANONICAL_WORKLOAD_BINDING_REFUSED"):
+                    origin.observe(self.context, self.fixture.client, self.probe)
+                self.fixture.responses.clear()
+
     def test_actual_source_handler_produces_the_owned_https_alias_workload_proof(self):
         # The child imports actual TS configuration/handler code. Only its Course
         # catalog dependency and the alias/provider metadata remain owned models.

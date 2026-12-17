@@ -71,6 +71,14 @@ def _alias(client, plan):
         "redirect": False, "deleted": False, "microfrontends": False}
 
 
+def _legacy_feature_controls(value):
+    # The writable Lightsail fallback exposes this additional control. The
+    # legacy staging proof keeps its original schema and requires media off.
+    if isinstance(value, dict) and value.get("INTEGRATION_COMMUNITY_MEDIA_ENABLED") is False:
+        return {key: enabled for key, enabled in value.items() if key != "INTEGRATION_COMMUNITY_MEDIA_ENABLED"}
+    return value
+
+
 def observe(context, client, probe=None, *, expected_profile=None):
     expected = migrate.profile_context(expected_profile)
     plan = native.identity(context, expected_profile=expected)
@@ -88,13 +96,14 @@ def observe(context, client, probe=None, *, expected_profile=None):
     project = vercel._project(client, PROJECT)
     challenge = secrets.token_hex(32)
     result = (probe or CanonicalBrowserProbeClient()).request(ORIGIN, private["secret"], frontend_probe._automation_bypass(project), challenge)
+    feature_controls = _legacy_feature_controls(result.get("featureControls"))
     demand(result.get("version") == 1 and result.get("status") == "FRONTEND_WORKLOAD_PROBE_PASS" and result.get("challenge") == challenge
         and result.get("environment") == "staging" and result.get("projectId") == PROJECT and result.get("sourceCommit") == plan["sourceCommit"]
         and result.get("contractPhase") == "p2" and result.get("gatewayOrigin") == private["gatewayOrigin"]
         and result.get("checks") == ["gateway-course-catalog-p2"]
         and isinstance(result.get("authenticationOrigins"), dict) and result["authenticationOrigins"] == AUTHENTICATION_ORIGINS
         and result["authenticationOrigins"].get("customerRedirectProxyEnabled") is False
-        and frontend_probe.valid_feature_controls(result.get("featureControls")) and result["featureControls"] == plan["featureControls"]
+        and frontend_probe.valid_feature_controls(feature_controls) and feature_controls == plan["featureControls"]
         and frontend_probe.valid_writer_admission_binding(result.get("writerAdmissionBinding")) and result["writerAdmissionBinding"] == plan["writerAdmissionBinding"],
         "P2_CANONICAL_WORKLOAD_BINDING_REFUSED")
     demand(_alias(client, plan) == alias
@@ -115,7 +124,7 @@ def _receipt(candidate, plan, result, alias, expected):
         "status": "P2_CANONICAL_BROWSER_ORIGIN_VERIFIED", "environment": "staging", "browserOrigin": ORIGIN,
         "projectId": PROJECT, "deploymentId": plan["deploymentId"], "deploymentUrl": plan["deploymentUrl"], "sourceCommit": plan["sourceCommit"],
         "releaseId": plan["actionId"], "configurationRecordSha256": plan["configurationRecordSha256"],
-        "featureControls": result["featureControls"], "writerAdmissionBinding": result["writerAdmissionBinding"],
+        "featureControls": plan["featureControls"], "writerAdmissionBinding": result["writerAdmissionBinding"],
         "authenticationOrigins": result["authenticationOrigins"],
         "aliasReadbackSha256": _digest(alias), "protectedWorkloadSha256": _digest(result), "aliasReadbacks": 2,
         "aliasRedirect": False, "workloadChallengeVerified": True, "tlsVerified": True, "probeExpiryExtended": False,
