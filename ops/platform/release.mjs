@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } fro
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertCompatibilityReviewRecord, compatibilityReviewFile } from "../../scripts/api-contract-compatibility-review.mjs";
-import { hasCandidateSourceApproval, validContractRevisions } from "./source-policy.mjs";
+import { hasCandidateSourceApproval, isGithubId, isRevision, SOURCE_REPOSITORIES, validContractRevisions } from "./source-policy.mjs";
 import { decodeQualificationTargetJson, parseQualificationTargetProfileRef, QualificationTargetProfileError,
   requireQualificationTargetProfile, resolveQualificationTargetProfile,
   STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
@@ -15,9 +15,37 @@ const REPOSITORIES = {
   community: "https://github.com/princessdardan/lash-her-community-api.git",
 };
 const ARTIFACTS = ["courseRuntime", "courseMigration", "communityRuntime", "communityMigration", "gateway", "frontendMigration"];
+const ARTIFACT_SOURCES = {
+  gateway: "frontend", frontendMigration: "frontend", courseRuntime: "course", courseMigration: "course",
+  communityRuntime: "community", communityMigration: "community",
+};
 
 const ownProfile = (value) => value && typeof value === "object" && Object.hasOwn(value, "qualificationTargetProfile");
 const digest = (value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value) && !/^sha256:0+$/u.test(value);
+
+function imageWorkflow(value) {
+  return value?.repository === SOURCE_REPOSITORIES.frontend && value.ref === "refs/heads/main" &&
+    isRevision(value.commit) && isGithubId(value.runId) && isGithubId(value.attempt);
+}
+
+function validImageProducer(value, name) {
+  const artifact = value.artifacts?.[name], producer = artifact?.producer, source = ARTIFACT_SOURCES[name];
+  const selected = value.sources?.[source]?.commit, workflow = value.buildWorkflow;
+  const historical = artifact?.reusedFrom;
+  if (!artifact || artifact.selectedSourceCommit !== selected || !isRevision(producer?.sourceCommit) ||
+      !imageWorkflow(producer.workflow) || !imageWorkflow(workflow) || workflow.commit !== value.sources?.frontend?.commit ||
+      artifact.platform !== "linux/amd64" || !digest(artifact.builderProvenanceSha256) || !digest(artifact.verificationSha256) ||
+      !["built", "reused"].includes(artifact.buildMode) ||
+      ((source === "frontend") && producer.workflow.commit !== producer.sourceCommit) ||
+      (name.endsWith("Migration") && producer.sourceCommit !== selected)) return false;
+  if (artifact.buildMode === "built") return historical === undefined && producer.sourceCommit === selected &&
+    Object.keys(workflow).every(key => producer.workflow[key] === workflow[key]) &&
+    (artifact.buildInputsSha256 === null || digest(artifact.buildInputsSha256));
+  return digest(artifact.buildInputsSha256) && digest(historical?.manifestSha256) && imageWorkflow(historical.workflow) &&
+    typeof historical.releaseId === "string" && /^p1-[1-9][0-9]*-[1-9][0-9]*$/u.test(historical.releaseId) &&
+    historical.releaseId === `p1-${historical.workflow.runId}-${historical.workflow.attempt}` &&
+    historical.workflow.runId !== workflow.runId;
+}
 
 function profiledCandidateCarriers(value) {
   return [value, value?.sourceApproval, value?.integration, ...Object.values(value?.sources ?? {}), value?.workload,
@@ -65,6 +93,9 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile) {
     require(typeof artifact?.image === "string" && /^(?:ghcr\.io\/princessdardan\/[a-z0-9-]+|prom\/(?:prometheus|node-exporter))@sha256:[0-9a-f]{64}$/u.test(artifact.image) && !/@sha256:0+$/u.test(artifact.image), `${name} immutable image required`);
     require(digest(artifact?.sbomSha256) && digest(artifact?.provenanceSha256), `${name} SBOM and verified provenance required`);
     require(artifact?.scan === "passed", `${name} dependency/image scan must pass`);
+    if (value.imageEvidenceVersion !== undefined || artifact?.producer !== undefined) {
+      require(value.imageEvidenceVersion === 1 && validImageProducer(value, name), `${name} immutable image producer required`);
+    }
   }
   require(value.artifacts?.courseRuntime?.image !== value.artifacts?.courseMigration?.image, "Course runtime and migration artifacts must differ");
   require(value.artifacts?.communityRuntime?.image !== value.artifacts?.communityMigration?.image, "Community runtime and migration artifacts must differ");

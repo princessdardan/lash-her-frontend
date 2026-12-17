@@ -27,6 +27,10 @@ on:
         description: Exact Community commit (40 lowercase hex characters)
         type: string
         required: true
+      full_rebuild:
+        description: Build every image and skip prior image selection
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -158,14 +162,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Start a clean frontend-migration publishing worker
+      - name: Select previously qualified immutable images
+        id: image-plan
         if: ${{ steps.source.outputs.build == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_IMAGE_REBUILD: ${{ inputs.full_rebuild }}
+        run: >-
+          node sources/lash-her-frontend/ops/platform/artifact-candidate.mjs --plan-images
+          "$RUNNER_TEMP/platform-evidence" "$GITHUB_WORKSPACE/sources"
+      - name: Start a clean frontend-migration publishing worker
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.frontend_migration_digest == '' }}
         id: publisher-frontend-migration
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
         with:
           use: false
       - name: Publish unqualified frontend-migration candidate
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.frontend_migration_digest == '' }}
         id: build-frontend-migration
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -190,7 +203,7 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
-          image-ref: ghcr.io/princessdardan/lash-her-platform-frontend-migration@${{ steps.build-frontend-migration.outputs.digest }}
+          image-ref: ghcr.io/princessdardan/lash-her-platform-frontend-migration@${{ steps.build-frontend-migration.outputs.digest || steps.image-plan.outputs.frontend_migration_digest }}
           format: json
           output: ${{ runner.temp }}/platform-evidence/frontend-migration-raw-scan.json
           exit-code: "0"
@@ -200,18 +213,20 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify patched frontend-migration runtime and enforce scan
         if: ${{ steps.source.outputs.build == 'true' }}
+        id: verify-frontend-migration
         run: |-
           reference_cache="$RUNNER_TEMP/platform-frontend-migration-reference-cache"
           cache_qualified=false
           trap 'if [[ $cache_qualified == false ]]; then rm -rf -- "$reference_cache"; fi' EXIT
           bash control/ops/platform/qualify-isolated-runtime.sh migration sources/lash-her-frontend "$SOURCE_COMMIT" "$reference_cache" \
             node sources/lash-her-frontend/ops/gateway/runtime/verify.mjs \
-            ghcr.io/princessdardan/lash-her-platform-frontend-migration@${{ steps.build-frontend-migration.outputs.digest }} \
+            ghcr.io/princessdardan/lash-her-platform-frontend-migration@${{ steps.build-frontend-migration.outputs.digest || steps.image-plan.outputs.frontend_migration_digest }} \
             "$RUNNER_TEMP/platform-evidence/frontend-migration-raw-scan.json" "$RUNNER_TEMP/platform-evidence/frontend-migration-runtime"
           cp "$RUNNER_TEMP/platform-evidence/frontend-migration-runtime/scan.json" "$RUNNER_TEMP/platform-evidence/frontend-migration-scan.json"
           cache_qualified=true
         env:
           P506_PUBLISHER_BUILDER: ${{ steps.publisher-frontend-migration.outputs.name }}
+          SHARED_NATIVE_CACHE_ROOT: ${{ steps.image-plan.outputs.reuse_enabled == 'true' && format('{0}/platform-native-reference-cache', runner.temp) || '' }}
           FRONTEND_RUNTIME_IMAGE: migration
           SOURCE_COMMIT: ${{ steps.source.outputs.frontend_revision }}
           TRIVY_USERNAME: ${{ github.actor }}
@@ -227,7 +242,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
       - name: Attest frontend-migration digest
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.frontend_migration_digest == '' }}
         id: attest-frontend-migration
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
@@ -237,8 +252,8 @@ jobs:
       - name: Exercise the exact frontend migration image and bind its schema baseline
         if: ${{ steps.source.outputs.build == 'true' }}
         env:
-          FRONTEND_MIGRATION_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
-          FRONTEND_MIGRATION_IMAGE_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
+          FRONTEND_MIGRATION_DIGEST: ${{ steps.build-frontend-migration.outputs.digest || steps.image-plan.outputs.frontend_migration_digest }}
+          FRONTEND_MIGRATION_IMAGE_DIGEST: ${{ steps.build-frontend-migration.outputs.digest || steps.image-plan.outputs.frontend_migration_digest }}
         run: |-
           image="ghcr.io/princessdardan/lash-her-platform-frontend-migration@$FRONTEND_MIGRATION_DIGEST"
           docker pull --platform linux/amd64 "$image"
@@ -271,13 +286,13 @@ jobs:
           node sources/lash-her-frontend/ops/platform/artifact-candidate.mjs --verify-frontend-rehearsal \
             "$RUNNER_TEMP/platform-evidence" "$GITHUB_WORKSPACE/sources"
       - name: Start a clean gateway publishing worker
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.gateway_digest == '' }}
         id: publisher-gateway
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
         with:
           use: false
       - name: Publish unqualified gateway candidate
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.gateway_digest == '' }}
         id: build-gateway
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -300,7 +315,7 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
-          image-ref: ghcr.io/princessdardan/lash-her-platform-gateway@${{ steps.build-gateway.outputs.digest }}
+          image-ref: ghcr.io/princessdardan/lash-her-platform-gateway@${{ steps.build-gateway.outputs.digest || steps.image-plan.outputs.gateway_digest }}
           format: json
           output: ${{ runner.temp }}/platform-evidence/gateway-raw-scan.json
           exit-code: "0"
@@ -310,16 +325,18 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify patched gateway runtime and enforce scan
         if: ${{ steps.source.outputs.build == 'true' }}
+        id: verify-gateway
         run: |-
           reference_cache="$RUNNER_TEMP/platform-gateway-reference-cache"
           trap 'rm -rf -- "$reference_cache"' EXIT
           bash control/ops/platform/qualify-isolated-runtime.sh gateway sources/lash-her-frontend "$SOURCE_COMMIT" "$reference_cache" \
             node sources/lash-her-frontend/ops/gateway/runtime/verify.mjs \
-            ghcr.io/princessdardan/lash-her-platform-gateway@${{ steps.build-gateway.outputs.digest }} \
+            ghcr.io/princessdardan/lash-her-platform-gateway@${{ steps.build-gateway.outputs.digest || steps.image-plan.outputs.gateway_digest }} \
             "$RUNNER_TEMP/platform-evidence/gateway-raw-scan.json" "$RUNNER_TEMP/platform-evidence/gateway-runtime"
           cp "$RUNNER_TEMP/platform-evidence/gateway-runtime/scan.json" "$RUNNER_TEMP/platform-evidence/gateway-scan.json"
         env:
           P506_PUBLISHER_BUILDER: ${{ steps.publisher-gateway.outputs.name }}
+          SHARED_NATIVE_CACHE_ROOT: ${{ steps.image-plan.outputs.reuse_enabled == 'true' && format('{0}/platform-native-reference-cache', runner.temp) || '' }}
           SOURCE_COMMIT: ${{ steps.source.outputs.frontend_revision }}
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -334,7 +351,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
       - name: Attest gateway digest
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.gateway_digest == '' }}
         id: attest-gateway
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
@@ -342,13 +359,13 @@ jobs:
           subject-digest: ${{ steps.build-gateway.outputs.digest }}
           push-to-registry: true
       - name: Start a clean course-runtime publishing worker
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.course_runtime_digest == '' }}
         id: publisher-course-runtime
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
         with:
           use: false
       - name: Publish unqualified course-runtime candidate
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.course_runtime_digest == '' }}
         id: build-course-runtime
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -364,7 +381,10 @@ jobs:
             org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
             com.lashher.source.repository=https://github.com/princessdardan/lash-her-course-api.git
             com.lashher.source.revision=${{ steps.source.outputs.course_revision }}
-          cache-from: type=local,src=${{ runner.temp }}/platform-frontend-migration-reference-cache
+          cache-from: |
+            ${{ steps.image-plan.outputs.frontend_migration_digest == '' && format('type=local,src={0}/platform-frontend-migration-reference-cache', runner.temp) || '' }}
+            ${{ steps.image-plan.outputs.frontend_migration_digest != '' && steps.verify-frontend-migration.outputs.node_reference_cache != '' && format('type=local,src={0}', steps.verify-frontend-migration.outputs.node_reference_cache) || '' }}
+            ${{ steps.image-plan.outputs.frontend_migration_digest != '' && steps.verify-frontend-migration.outputs.zlib_build_cache != '' && format('type=local,src={0}', steps.verify-frontend-migration.outputs.zlib_build_cache) || '' }}
           cache-to: type=local,dest=${{ runner.temp }}/platform-course-runtime-reference-cache,mode=max
           target: runtime
       - name: Discard the used frontend-migration build cache
@@ -375,7 +395,7 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
-          image-ref: ghcr.io/princessdardan/lash-her-platform-course-runtime@${{ steps.build-course-runtime.outputs.digest }}
+          image-ref: ghcr.io/princessdardan/lash-her-platform-course-runtime@${{ steps.build-course-runtime.outputs.digest || steps.image-plan.outputs.course_runtime_digest }}
           format: json
           output: ${{ runner.temp }}/platform-evidence/course-runtime-raw-scan.json
           exit-code: "0"
@@ -385,18 +405,20 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify patched course-runtime runtime and enforce scan
         if: ${{ steps.source.outputs.build == 'true' }}
+        id: verify-course-runtime
         run: |-
           reference_cache="$RUNNER_TEMP/platform-course-runtime-reference-cache"
           cache_qualified=false
           trap 'if [[ $cache_qualified == false ]]; then rm -rf -- "$reference_cache"; fi' EXIT
           bash control/ops/platform/qualify-isolated-runtime.sh api sources/lash-her-course-api "$SOURCE_COMMIT" "$reference_cache" \
             node sources/lash-her-course-api/ops/runtime/verify.mjs \
-            ghcr.io/princessdardan/lash-her-platform-course-runtime@${{ steps.build-course-runtime.outputs.digest }} \
+            ghcr.io/princessdardan/lash-her-platform-course-runtime@${{ steps.build-course-runtime.outputs.digest || steps.image-plan.outputs.course_runtime_digest }} \
             "$RUNNER_TEMP/platform-evidence/course-runtime-raw-scan.json" "$RUNNER_TEMP/platform-evidence/course-runtime-runtime"
           cp "$RUNNER_TEMP/platform-evidence/course-runtime-runtime/scan.json" "$RUNNER_TEMP/platform-evidence/course-runtime-scan.json"
           cache_qualified=true
         env:
           P506_PUBLISHER_BUILDER: ${{ steps.publisher-course-runtime.outputs.name }}
+          SHARED_NATIVE_CACHE_ROOT: ${{ steps.image-plan.outputs.reuse_enabled == 'true' && format('{0}/platform-native-reference-cache', runner.temp) || '' }}
           SOURCE_COMMIT: ${{ steps.source.outputs.course_revision }}
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -412,7 +434,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
       - name: Attest course-runtime digest
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.course_runtime_digest == '' }}
         id: attest-course-runtime
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
@@ -420,13 +442,13 @@ jobs:
           subject-digest: ${{ steps.build-course-runtime.outputs.digest }}
           push-to-registry: true
       - name: Start a clean course-migration publishing worker
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.course_migration_digest == '' }}
         id: publisher-course-migration
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
         with:
           use: false
       - name: Publish unqualified course-migration candidate
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.course_migration_digest == '' }}
         id: build-course-migration
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -442,7 +464,10 @@ jobs:
             org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
             com.lashher.source.repository=https://github.com/princessdardan/lash-her-course-api.git
             com.lashher.source.revision=${{ steps.source.outputs.course_revision }}
-          cache-from: type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache
+          cache-from: |
+            ${{ steps.image-plan.outputs.course_runtime_digest == '' && format('type=local,src={0}/platform-course-runtime-reference-cache', runner.temp) || '' }}
+            ${{ steps.image-plan.outputs.course_runtime_digest != '' && steps.verify-course-runtime.outputs.node_reference_cache != '' && format('type=local,src={0}', steps.verify-course-runtime.outputs.node_reference_cache) || '' }}
+            ${{ steps.image-plan.outputs.course_runtime_digest != '' && steps.verify-course-runtime.outputs.zlib_build_cache != '' && format('type=local,src={0}', steps.verify-course-runtime.outputs.zlib_build_cache) || '' }}
           cache-to: type=local,dest=${{ runner.temp }}/platform-course-migration-reference-cache,mode=max
           target: migration
       - name: Retain raw exact course-migration digest scan
@@ -450,7 +475,7 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
-          image-ref: ghcr.io/princessdardan/lash-her-platform-course-migration@${{ steps.build-course-migration.outputs.digest }}
+          image-ref: ghcr.io/princessdardan/lash-her-platform-course-migration@${{ steps.build-course-migration.outputs.digest || steps.image-plan.outputs.course_migration_digest }}
           format: json
           output: ${{ runner.temp }}/platform-evidence/course-migration-raw-scan.json
           exit-code: "0"
@@ -460,16 +485,18 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify patched course-migration runtime and enforce scan
         if: ${{ steps.source.outputs.build == 'true' }}
+        id: verify-course-migration
         run: |-
           reference_cache="$RUNNER_TEMP/platform-course-migration-reference-cache"
           trap 'rm -rf -- "$reference_cache"' EXIT
           bash control/ops/platform/qualify-isolated-runtime.sh api sources/lash-her-course-api "$SOURCE_COMMIT" "$reference_cache" \
             node sources/lash-her-course-api/ops/runtime/verify.mjs \
-            ghcr.io/princessdardan/lash-her-platform-course-migration@${{ steps.build-course-migration.outputs.digest }} \
+            ghcr.io/princessdardan/lash-her-platform-course-migration@${{ steps.build-course-migration.outputs.digest || steps.image-plan.outputs.course_migration_digest }} \
             "$RUNNER_TEMP/platform-evidence/course-migration-raw-scan.json" "$RUNNER_TEMP/platform-evidence/course-migration-runtime"
           cp "$RUNNER_TEMP/platform-evidence/course-migration-runtime/scan.json" "$RUNNER_TEMP/platform-evidence/course-migration-scan.json"
         env:
           P506_PUBLISHER_BUILDER: ${{ steps.publisher-course-migration.outputs.name }}
+          SHARED_NATIVE_CACHE_ROOT: ${{ steps.image-plan.outputs.reuse_enabled == 'true' && format('{0}/platform-native-reference-cache', runner.temp) || '' }}
           SOURCE_COMMIT: ${{ steps.source.outputs.course_revision }}
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -485,7 +512,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
       - name: Attest course-migration digest
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.course_migration_digest == '' }}
         id: attest-course-migration
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
@@ -493,13 +520,13 @@ jobs:
           subject-digest: ${{ steps.build-course-migration.outputs.digest }}
           push-to-registry: true
       - name: Start a clean community-runtime publishing worker
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.community_runtime_digest == '' }}
         id: publisher-community-runtime
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
         with:
           use: false
       - name: Publish unqualified community-runtime candidate
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.community_runtime_digest == '' }}
         id: build-community-runtime
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -515,7 +542,10 @@ jobs:
             org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
             com.lashher.source.repository=https://github.com/princessdardan/lash-her-community-api.git
             com.lashher.source.revision=${{ steps.source.outputs.community_revision }}
-          cache-from: type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache
+          cache-from: |
+            ${{ steps.image-plan.outputs.course_runtime_digest == '' && format('type=local,src={0}/platform-course-runtime-reference-cache', runner.temp) || '' }}
+            ${{ steps.image-plan.outputs.course_runtime_digest != '' && steps.verify-course-runtime.outputs.node_reference_cache != '' && format('type=local,src={0}', steps.verify-course-runtime.outputs.node_reference_cache) || '' }}
+            ${{ steps.image-plan.outputs.course_runtime_digest != '' && steps.verify-course-runtime.outputs.zlib_build_cache != '' && format('type=local,src={0}', steps.verify-course-runtime.outputs.zlib_build_cache) || '' }}
           cache-to: type=local,dest=${{ runner.temp }}/platform-community-runtime-reference-cache,mode=max
           target: runtime
       - name: Retain raw exact community-runtime digest scan
@@ -523,7 +553,7 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
-          image-ref: ghcr.io/princessdardan/lash-her-platform-community-runtime@${{ steps.build-community-runtime.outputs.digest }}
+          image-ref: ghcr.io/princessdardan/lash-her-platform-community-runtime@${{ steps.build-community-runtime.outputs.digest || steps.image-plan.outputs.community_runtime_digest }}
           format: json
           output: ${{ runner.temp }}/platform-evidence/community-runtime-raw-scan.json
           exit-code: "0"
@@ -533,6 +563,7 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify patched community-runtime runtime and enforce scan
         if: ${{ steps.source.outputs.build == 'true' }}
+        id: verify-community-runtime
         run: |-
           rm -rf -- "$RUNNER_TEMP/platform-course-runtime-reference-cache"
           reference_cache="$RUNNER_TEMP/platform-community-runtime-reference-cache"
@@ -540,12 +571,13 @@ jobs:
           trap 'if [[ $cache_qualified == false ]]; then rm -rf -- "$reference_cache"; fi' EXIT
           bash control/ops/platform/qualify-isolated-runtime.sh api sources/lash-her-community-api "$SOURCE_COMMIT" "$reference_cache" \
             node sources/lash-her-community-api/ops/runtime/verify.mjs \
-            ghcr.io/princessdardan/lash-her-platform-community-runtime@${{ steps.build-community-runtime.outputs.digest }} \
+            ghcr.io/princessdardan/lash-her-platform-community-runtime@${{ steps.build-community-runtime.outputs.digest || steps.image-plan.outputs.community_runtime_digest }} \
             "$RUNNER_TEMP/platform-evidence/community-runtime-raw-scan.json" "$RUNNER_TEMP/platform-evidence/community-runtime-runtime"
           cp "$RUNNER_TEMP/platform-evidence/community-runtime-runtime/scan.json" "$RUNNER_TEMP/platform-evidence/community-runtime-scan.json"
           cache_qualified=true
         env:
           P506_PUBLISHER_BUILDER: ${{ steps.publisher-community-runtime.outputs.name }}
+          SHARED_NATIVE_CACHE_ROOT: ${{ steps.image-plan.outputs.reuse_enabled == 'true' && format('{0}/platform-native-reference-cache', runner.temp) || '' }}
           SOURCE_COMMIT: ${{ steps.source.outputs.community_revision }}
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -561,7 +593,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
       - name: Attest community-runtime digest
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.community_runtime_digest == '' }}
         id: attest-community-runtime
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
@@ -569,13 +601,13 @@ jobs:
           subject-digest: ${{ steps.build-community-runtime.outputs.digest }}
           push-to-registry: true
       - name: Start a clean community-migration publishing worker
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.community_migration_digest == '' }}
         id: publisher-community-migration
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
         with:
           use: false
       - name: Publish unqualified community-migration candidate
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.community_migration_digest == '' }}
         id: build-community-migration
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -591,7 +623,10 @@ jobs:
             org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
             com.lashher.source.repository=https://github.com/princessdardan/lash-her-community-api.git
             com.lashher.source.revision=${{ steps.source.outputs.community_revision }}
-          cache-from: type=local,src=${{ runner.temp }}/platform-community-runtime-reference-cache
+          cache-from: |
+            ${{ steps.image-plan.outputs.community_runtime_digest == '' && format('type=local,src={0}/platform-community-runtime-reference-cache', runner.temp) || '' }}
+            ${{ steps.image-plan.outputs.community_runtime_digest != '' && steps.verify-community-runtime.outputs.node_reference_cache != '' && format('type=local,src={0}', steps.verify-community-runtime.outputs.node_reference_cache) || '' }}
+            ${{ steps.image-plan.outputs.community_runtime_digest != '' && steps.verify-community-runtime.outputs.zlib_build_cache != '' && format('type=local,src={0}', steps.verify-community-runtime.outputs.zlib_build_cache) || '' }}
           cache-to: type=local,dest=${{ runner.temp }}/platform-community-migration-reference-cache,mode=max
           target: migration
       - name: Retain raw exact community-migration digest scan
@@ -599,7 +634,7 @@ jobs:
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
-          image-ref: ghcr.io/princessdardan/lash-her-platform-community-migration@${{ steps.build-community-migration.outputs.digest }}
+          image-ref: ghcr.io/princessdardan/lash-her-platform-community-migration@${{ steps.build-community-migration.outputs.digest || steps.image-plan.outputs.community_migration_digest }}
           format: json
           output: ${{ runner.temp }}/platform-evidence/community-migration-raw-scan.json
           exit-code: "0"
@@ -609,17 +644,19 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       - name: Verify patched community-migration runtime and enforce scan
         if: ${{ steps.source.outputs.build == 'true' }}
+        id: verify-community-migration
         run: |-
           rm -rf -- "$RUNNER_TEMP/platform-community-runtime-reference-cache"
           reference_cache="$RUNNER_TEMP/platform-community-migration-reference-cache"
           trap 'rm -rf -- "$reference_cache"' EXIT
           bash control/ops/platform/qualify-isolated-runtime.sh api sources/lash-her-community-api "$SOURCE_COMMIT" "$reference_cache" \
             node sources/lash-her-community-api/ops/runtime/verify.mjs \
-            ghcr.io/princessdardan/lash-her-platform-community-migration@${{ steps.build-community-migration.outputs.digest }} \
+            ghcr.io/princessdardan/lash-her-platform-community-migration@${{ steps.build-community-migration.outputs.digest || steps.image-plan.outputs.community_migration_digest }} \
             "$RUNNER_TEMP/platform-evidence/community-migration-raw-scan.json" "$RUNNER_TEMP/platform-evidence/community-migration-runtime"
           cp "$RUNNER_TEMP/platform-evidence/community-migration-runtime/scan.json" "$RUNNER_TEMP/platform-evidence/community-migration-scan.json"
         env:
           P506_PUBLISHER_BUILDER: ${{ steps.publisher-community-migration.outputs.name }}
+          SHARED_NATIVE_CACHE_ROOT: ${{ steps.image-plan.outputs.reuse_enabled == 'true' && format('{0}/platform-native-reference-cache', runner.temp) || '' }}
           SOURCE_COMMIT: ${{ steps.source.outputs.community_revision }}
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -635,7 +672,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
       - name: Attest community-migration digest
-        if: ${{ steps.source.outputs.build == 'true' }}
+        if: ${{ steps.source.outputs.build == 'true' && steps.image-plan.outputs.community_migration_digest == '' }}
         id: attest-community-migration
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
@@ -646,17 +683,17 @@ jobs:
         if: ${{ steps.source.outputs.build == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          FRONTEND_MIGRATION_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
+          FRONTEND_MIGRATION_DIGEST: ${{ steps.build-frontend-migration.outputs.digest || steps.image-plan.outputs.frontend_migration_digest }}
           FRONTEND_MIGRATION_BUNDLE: ${{ steps.attest-frontend-migration.outputs.bundle-path }}
-          GATEWAY_DIGEST: ${{ steps.build-gateway.outputs.digest }}
+          GATEWAY_DIGEST: ${{ steps.build-gateway.outputs.digest || steps.image-plan.outputs.gateway_digest }}
           GATEWAY_BUNDLE: ${{ steps.attest-gateway.outputs.bundle-path }}
-          COURSE_RUNTIME_DIGEST: ${{ steps.build-course-runtime.outputs.digest }}
+          COURSE_RUNTIME_DIGEST: ${{ steps.build-course-runtime.outputs.digest || steps.image-plan.outputs.course_runtime_digest }}
           COURSE_RUNTIME_BUNDLE: ${{ steps.attest-course-runtime.outputs.bundle-path }}
-          COURSE_MIGRATION_DIGEST: ${{ steps.build-course-migration.outputs.digest }}
+          COURSE_MIGRATION_DIGEST: ${{ steps.build-course-migration.outputs.digest || steps.image-plan.outputs.course_migration_digest }}
           COURSE_MIGRATION_BUNDLE: ${{ steps.attest-course-migration.outputs.bundle-path }}
-          COMMUNITY_RUNTIME_DIGEST: ${{ steps.build-community-runtime.outputs.digest }}
+          COMMUNITY_RUNTIME_DIGEST: ${{ steps.build-community-runtime.outputs.digest || steps.image-plan.outputs.community_runtime_digest }}
           COMMUNITY_RUNTIME_BUNDLE: ${{ steps.attest-community-runtime.outputs.bundle-path }}
-          COMMUNITY_MIGRATION_DIGEST: ${{ steps.build-community-migration.outputs.digest }}
+          COMMUNITY_MIGRATION_DIGEST: ${{ steps.build-community-migration.outputs.digest || steps.image-plan.outputs.community_migration_digest }}
           COMMUNITY_MIGRATION_BUNDLE: ${{ steps.attest-community-migration.outputs.bundle-path }}
         run: node sources/lash-her-frontend/ops/platform/artifact-candidate.mjs "$RUNNER_TEMP/platform-evidence" "$GITHUB_WORKSPACE/sources"
       - name: Exercise the exact candidate images with isolated databases
@@ -713,7 +750,7 @@ jobs:
         if: ${{ steps.source.outputs.build == 'true' && steps.media-predecessor.outputs.image != '' }}
         working-directory: sources/lash-her-frontend
         env:
-          COMMUNITY_MEDIA_DIGEST: ${{ steps.build-community-runtime.outputs.digest }}
+          COMMUNITY_MEDIA_DIGEST: ${{ steps.build-community-runtime.outputs.digest || steps.image-plan.outputs.community_runtime_digest }}
           COMMUNITY_MEDIA_PREVIOUS_RUNTIME: ${{ steps.media-predecessor.outputs.image }}
           COMMUNITY_MEDIA_WORKER_USE_COMPOSE: "1"
           COMMUNITY_MEDIA_WORKER_POSTGRES_IMAGE: postgres:18.6-bookworm
@@ -795,6 +832,19 @@ jobs:
         with:
           name: platform-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/platform-evidence
+          if-no-files-found: error
+          retention-days: 10
+      - name: Prepare signed image reuse catalog
+        if: ${{ steps.source.outputs.build == 'true' }}
+        run: >-
+          node sources/lash-her-frontend/ops/platform/artifact-candidate.mjs --reuse-catalog
+          "$RUNNER_TEMP/platform-evidence"
+      - name: Retain signature bundles for future image selection
+        if: ${{ steps.source.outputs.build == 'true' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: platform-reuse-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/platform-evidence/image-reuse-catalog
           if-no-files-found: error
           retention-days: 10
       - name: Record successful source tuple

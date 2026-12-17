@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -14,15 +14,11 @@ import { privateTlsPolicies } from "./configuration.mjs";
 import { frontendMigrationArtifact } from "./frontend-migration.mjs";
 import { resolveQualificationTargetProfile, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
 import { verifyRecordedRuntime } from "../gateway/runtime/verify.mjs";
+import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactBuildInputs, artifactRepository, isArtifactDigest } from "./artifact-build-inputs.mjs";
+import { artifactCommand, assertAttestationRun, attestationArguments, catalogName, imagePlanOutputs, planReleaseArtifacts,
+  readArtifactEvidence, readReuseCatalog, reusableArtifactRecord, writeImageReuseCatalog } from "./artifact-reuse.mjs";
 
-export const ARTIFACT_COMPONENTS = Object.freeze([
-  { key: "gateway", env: "GATEWAY", source: "frontend", image: "lash-her-platform-gateway", local: "gateway" },
-  { key: "frontendMigration", env: "FRONTEND_MIGRATION", source: "frontend", image: "lash-her-platform-frontend-migration", local: "frontend-migration" },
-  { key: "courseRuntime", env: "COURSE_RUNTIME", source: "course", image: "lash-her-platform-course-runtime", local: "course-runtime" },
-  { key: "courseMigration", env: "COURSE_MIGRATION", source: "course", image: "lash-her-platform-course-migration", local: "course-migration" },
-  { key: "communityRuntime", env: "COMMUNITY_RUNTIME", source: "community", image: "lash-her-platform-community-runtime", local: "community-runtime" },
-  { key: "communityMigration", env: "COMMUNITY_MIGRATION", source: "community", image: "lash-her-platform-community-migration", local: "community-migration" },
-]);
+export { ARTIFACT_COMPONENTS };
 const hash = (value) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
 
 export function verifyFrontendSchemaSummary(summary, artifact, sourceCommit) {
@@ -136,6 +132,48 @@ function command(program, args) {
   return execFileSync(program, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
 
+function imageProvenanceCommands(image, workflow, bundle) {
+  const args = attestationArguments(`oci://${image}`, workflow);
+  return [
+    ["gh", [...args, "--bundle-from-oci"]],
+    ["gh", [...args, "--bundle", bundle]],
+    ["docker", ["buildx", "imagetools", "inspect", image, "--format", "{{json .Provenance}}"]],
+    ["docker", ["buildx", "imagetools", "inspect", image, "--format", "{{json .SBOM}}"]],
+  ];
+}
+
+function validateImageProvenance(outputs, bundleBytes, source, producer, previous) {
+  const [verification, localVerification, provenance, sbom] = outputs;
+  assertAttestationRun(verification, producer.workflow);
+  assertAttestationRun(localVerification, producer.workflow);
+  assertBuilderSource(JSON.parse(provenance), source.repository, producer.sourceCommit);
+  assertSbom(JSON.parse(sbom));
+  if (previous && (hash(bundleBytes) !== previous.provenanceSha256 || hash(provenance) !== previous.builderProvenanceSha256 ||
+      hash(sbom) !== previous.sbomSha256)) throw new Error("Historical immutable image evidence mismatch");
+}
+
+export function assertRegistryPlatform(bytes) {
+  const index = JSON.parse(bytes);
+  if (!Array.isArray(index?.manifests)) throw new Error("Immutable registry platform required");
+  const isAttestation = manifest => manifest.annotations?.["vnd.docker.reference.type"] === "attestation-manifest";
+  const images = index.manifests.filter(manifest => !isAttestation(manifest));
+  if (images?.length !== 1 || images[0].platform?.architecture !== "amd64" || images[0].platform?.os !== "linux" ||
+      !isArtifactDigest(images[0].digest) || index.manifests.filter(isAttestation).some(manifest =>
+        manifest.platform?.architecture !== "unknown" || manifest.platform?.os !== "unknown" ||
+        manifest.annotations?.["vnd.docker.reference.digest"] !== images[0].digest)) {
+    throw new Error("Immutable registry platform required");
+  }
+}
+
+async function verifyPriorImage(_component, source, record, bundle) {
+  const outputs = [];
+  for (const [program, args] of imageProvenanceCommands(record.image, record.producer.workflow, bundle)) {
+    outputs.push(await artifactCommand(program, args));
+  }
+  assertRegistryPlatform(await artifactCommand("docker", ["buildx", "imagetools", "inspect", "--raw", record.image]));
+  validateImageProvenance(outputs, readArtifactEvidence(bundle), source, record.producer, record);
+}
+
 // Source checkouts must be verified before running their repository-owned CLI.
 export function verifyArtifactRuntime(directory, sourceRoot, component, image) {
   const scan = JSON.parse(readFileSync(join(directory, `${component.local}-scan.json`), "utf8"));
@@ -195,6 +233,26 @@ function candidateSourceContext(proof, environment, sourceRoot) {
     COMMUNITY_REVISION: proof.sources?.community?.commit }, join(sourceRoot, "lash-her-frontend"), { historicalPhase1: proof.version === 3 });
 }
 
+function confirmSelectedReuse(reused, component, proof, runnerTemp, verifiedCatalogs) {
+  const { workflow, manifestSha256, releaseId } = reused.catalog;
+  const name = catalogName(workflow);
+  const directory = join(runnerTemp, "platform-reuse-inputs", name);
+  let signed = verifiedCatalogs.get(name);
+  if (!signed) {
+    signed = readReuseCatalog(directory, workflow, proof);
+    const args = attestationArguments(signed.file, workflow);
+    assertAttestationRun(command("gh", [...args, "--bundle", signed.bundle]), workflow);
+    if (hash(readArtifactEvidence(signed.file)) !== signed.sha256) throw new Error("Reuse catalog changed during verification");
+    verifiedCatalogs.set(name, signed);
+  }
+  const bundle = join(directory, `${component.local}-bundle.json`);
+  if (signed.sha256 !== manifestSha256 || signed.candidate.releaseId !== releaseId ||
+      !isDeepStrictEqual(signed.candidate.artifacts[component.key], reused.record) || reused.bundle !== bundle) {
+    throw new Error("Reused image must match its signed catalog");
+  }
+  return bundle;
+}
+
 // This produces a signed-build candidate, never an approved runtime release.
 export function collectArtifactCandidate(directory, sourceRoot, environment = process.env) {
   const proof = JSON.parse(readFileSync(join(directory, "source-checks.json"), "utf8"));
@@ -221,35 +279,45 @@ export function collectArtifactCandidate(directory, sourceRoot, environment = pr
     ...frontendSchemaReceipt(directory, proof, frontend, environment.FRONTEND_MIGRATION_DIGEST) };
   candidate.buildWorkflow = { repository: SOURCE_REPOSITORIES.frontend, commit: proof.workflowSha, ref: proof.workflowRef,
     runId: environment.GITHUB_RUN_ID, attempt: environment.GITHUB_RUN_ATTEMPT };
+  candidate.imageEvidenceVersion = 1;
+  const plan = JSON.parse(readArtifactEvidence(join(environment.RUNNER_TEMP, "platform-image-plan.json")));
+  const inputs = artifactBuildInputs(sourceRoot, proof);
+  if (plan.version !== 1 || plan.workflowSha !== proof.workflowSha || plan.runId !== proof.sourceApproval.runId ||
+      plan.runAttempt !== proof.sourceApproval.runAttempt || !isDeepStrictEqual(plan.inputs, inputs) ||
+      !isDeepStrictEqual(Object.keys(plan.reuse ?? {}).sort(), ARTIFACT_COMPONENTS.map(({ key }) => key).sort())) {
+    throw new Error("Image plan does not bind the current source proof");
+  }
+  const verifiedCatalogs = new Map();
   for (const component of ARTIFACT_COMPONENTS) {
     const digest = environment[`${component.env}_DIGEST`];
-    if (!/^sha256:[0-9a-f]{64}$/u.test(digest ?? "") || /^sha256:0+$/u.test(digest)) throw new Error("Immutable artifact digest required");
-    const image = `ghcr.io/princessdardan/${component.image}@${digest}`;
+    if (!isArtifactDigest(digest)) throw new Error("Immutable artifact digest required");
+    const image = `${artifactRepository(component)}@${digest}`;
+    const source = proof.sources[component.source], reused = plan.reuse[component.key], previous = reused?.record;
+    if (reused && (!reusableArtifactRecord(component, previous, inputs[component.key], source) || previous.image !== image ||
+        environment[`${component.env}_BUNDLE`])) throw new Error("Wrong reused artifact");
+    const producer = previous?.producer ?? { sourceCommit: source.commit, workflow: candidate.buildWorkflow };
     verifyArtifactRuntime(directory, sourceRoot, component, image);
-    const bundlePath = environment[`${component.env}_BUNDLE`];
+    const bundlePath = reused ? confirmSelectedReuse(reused, component, proof, environment.RUNNER_TEMP, verifiedCatalogs) :
+      environment[`${component.env}_BUNDLE`];
     if (!bundlePath || !environment.RUNNER_TEMP || !resolve(bundlePath).startsWith(`${resolve(environment.RUNNER_TEMP)}/`)) throw new Error("Runner-owned attestation bundle required");
-    const verifier = ["attestation", "verify", `oci://${image}`, "--repo", SOURCE_REPOSITORIES.frontend,
-      "--signer-workflow", `${SOURCE_REPOSITORIES.frontend}/.github/workflows/platform-artifacts.yml`,
-      "--signer-digest", proof.workflowSha, "--source-digest", proof.workflowSha, "--source-ref", proof.workflowRef,
-      "--deny-self-hosted-runners", "--format", "json"];
-    const verification = command("gh", [...verifier, "--bundle-from-oci"]);
-    const verified = JSON.parse(verification);
-    if (!Array.isArray(verified) || verified.length === 0) throw new Error("Verified attestation required");
-    const localVerification = command("gh", [...verifier, "--bundle", bundlePath]);
-    const verifiedLocal = JSON.parse(localVerification);
-    if (!Array.isArray(verifiedLocal) || verifiedLocal.length === 0) throw new Error("Preserved attestation must also verify");
-    const provenance = command("docker", ["buildx", "imagetools", "inspect", image, "--format", "{{json .Provenance}}"]);
-    const sbom = command("docker", ["buildx", "imagetools", "inspect", image, "--format", "{{json .SBOM}}"]);
-    assertBuilderSource(JSON.parse(provenance), proof.sources[component.source].repository, proof.sources[component.source].commit);
-    assertSbom(JSON.parse(sbom));
-    const bundle = readFileSync(bundlePath);
+    const outputs = imageProvenanceCommands(image, producer.workflow, bundlePath).map(([program, args]) => command(program, args));
+    assertRegistryPlatform(command("docker", ["buildx", "imagetools", "inspect", "--raw", image]));
+    const [verification, localVerification, provenance, sbom] = outputs;
+    const bundle = readArtifactEvidence(bundlePath);
+    validateImageProvenance(outputs, bundle, source, producer, previous);
     for (const [suffix, value] of [["verification.json", verification], ["bundle-verification.json", localVerification], ["buildkit-provenance.json", provenance], ["sbom.json", sbom], ["bundle.json", bundle]]) {
       writeFileSync(join(directory, `${component.local}-${suffix}`), value, { mode: 0o600, flag: "wx" });
     }
     candidate.artifacts[component.key] = { image, scan: "passed", sbomSha256: hash(sbom), provenanceSha256: hash(bundle),
-      builderProvenanceSha256: hash(provenance), verificationSha256: hash(verification), platform: "linux/amd64" };
+      builderProvenanceSha256: hash(provenance), verificationSha256: hash(verification), platform: ARTIFACT_PLATFORM,
+      buildInputsSha256: inputs[component.key], selectedSourceCommit: source.commit, producer,
+      buildMode: reused ? "reused" : "built", ...(reused ? { reusedFrom: reused.catalog } : {}) };
     // The test harness consumes these exact pulled bytes under local aliases.
-    command("docker", ["pull", image]);
+    command("docker", ["pull", "--platform", ARTIFACT_PLATFORM, image]);
+    const [loaded] = JSON.parse(command("docker", ["image", "inspect", image]));
+    if (loaded?.Os !== "linux" || loaded?.Architecture !== "amd64" || !loaded.RepoDigests?.includes(image) ||
+        loaded.Config?.Labels?.["com.lashher.source.repository"] !== source.repository ||
+        loaded.Config?.Labels?.["com.lashher.source.revision"] !== producer.sourceCommit) throw new Error("Immutable image producer labels required");
     command("docker", ["tag", image, `lash-her-${component.local}:p1-local`]);
     candidate.artifacts[component.key].localImageId = localImageId(command, image);
   }
@@ -305,7 +373,26 @@ export function bindStagingCandidateProfile(candidate, workflowRef) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (["--prepare-frontend-schema", "--verify-frontend-rehearsal"].includes(process.argv[2])) {
+    if (process.argv[2] === "--plan-images") {
+      if (process.argv.length !== 5) throw new Error("Usage");
+      const directory = resolve(process.argv[3]), sourceRoot = resolve(process.argv[4]);
+      const proof = JSON.parse(readArtifactEvidence(join(directory, "source-checks.json")));
+      assertCandidateSourceApproval(proof, candidateSourceContext(proof, process.env, sourceRoot), { requirePhase2: true });
+      verifySourceCheckouts(sourceRoot, proof.sources, { requirePhase2: true, reviewedRevisions: proof.phase2ContractRevisions });
+      const scratch = join(process.env.RUNNER_TEMP, "platform-reuse-inputs");
+      mkdirSync(scratch, { mode: 0o700 });
+      const plan = await planReleaseArtifacts({ proof, sourceRoot, directory: scratch, force: process.env.FORCE_IMAGE_REBUILD === "true",
+        api: githubSourceApi(process.env.GH_TOKEN), verifyImage: verifyPriorImage });
+      writeFileSync(join(process.env.RUNNER_TEMP, "platform-image-plan.json"), JSON.stringify(plan, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+      appendFileSync(process.env.GITHUB_OUTPUT, imagePlanOutputs(plan));
+      console.log(`Selected ${Object.values(plan.reuse).filter(Boolean).length} verified immutable images for reuse`);
+      process.exit(0);
+    } else if (process.argv[2] === "--reuse-catalog") {
+      if (process.argv.length !== 4) throw new Error("Usage");
+      const directory = resolve(process.argv[3]);
+      writeImageReuseCatalog(directory, join(directory, "manifest-bundle.json"));
+      process.exit(0);
+    } else if (["--prepare-frontend-schema", "--verify-frontend-rehearsal"].includes(process.argv[2])) {
       if (process.argv.length !== 5) throw new Error("Usage");
       const directory = resolve(process.argv[3]), sourceRoot = resolve(process.argv[4]);
       const proof = JSON.parse(readFileSync(join(directory, "source-checks.json"), "utf8"));

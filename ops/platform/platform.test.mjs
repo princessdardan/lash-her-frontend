@@ -235,6 +235,9 @@ test("candidate publication accepts only trusted automatic or operator events an
   assert.ok(!JSON.stringify(workflow).includes("create-github-app-token"));
   for (const step of steps.filter((step) => step.uses)) assert.match(step.uses, /@[0-9a-f]{40}$/u);
   const builds = steps.filter((step) => step.id?.startsWith("build-"));
+  const imagePlan = steps.find(step => step.id === "image-plan");
+  assert.ok(imagePlan && steps.indexOf(imagePlan) < steps.indexOf(builds[0]));
+  assert.equal(imagePlan.env.FORCE_IMAGE_REBUILD, "${{ inputs.full_rebuild }}");
   const crossContractIndex = steps.findIndex((step) => step.run?.includes("check-vendored-course-contract.mjs"));
   assert.ok(crossContractIndex < steps.indexOf(builds[0]));
   assert.match(steps[crossContractIndex].run, /--release/u);
@@ -248,13 +251,11 @@ test("candidate publication accepts only trusted automatic or operator events an
   for (const step of steps.slice(verifyIndex + 1)) assert.match(step.if, /steps\.source\.outputs\.build == 'true'/u);
   assert.equal(steps.at(-1).with.name, "${{ steps.source.outputs.tuple_artifact }}");
   assert.equal(builds.length, 6);
-  const seeds = {
-    "course-runtime": "type=local,src=${{ runner.temp }}/platform-frontend-migration-reference-cache",
-    gateway: "type=gha,scope=ci-platform-gateway",
-    "frontend-migration": "type=gha,scope=frontend-migration",
-    "course-migration": "type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache",
-    "community-runtime": "type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache",
-    "community-migration": "type=local,src=${{ runner.temp }}/platform-community-runtime-reference-cache",
+  const previousCache = {
+    "course-runtime": "frontend-migration",
+    "course-migration": "course-runtime",
+    "community-runtime": "course-runtime",
+    "community-migration": "community-runtime",
   };
   for (const build of builds) {
     assert.ok(steps.indexOf(build) > verifyIndex);
@@ -270,7 +271,18 @@ test("candidate publication accepts only trusted automatic or operator events an
     assert.ok(publisher.uses.startsWith("docker/setup-buildx-action@"));
     assert.equal(publisher.with.use, false);
     assert.equal(build.with.builder, "${{ steps.publisher-" + component + ".outputs.name }}");
-    assert.equal(build.with["cache-from"], seeds[component]);
+    const reuseOutput = "steps.image-plan.outputs." + component.replaceAll("-", "_") + "_digest";
+    assert.ok(build.if.includes(reuseOutput + " == ''"));
+    assert.equal(publisher.if, build.if);
+    const attest = steps.find(step => step.id === "attest-" + component);
+    assert.equal(attest.if, build.if);
+    assert.equal(attest.with["subject-digest"], "${{ steps.build-" + component + ".outputs.digest }}");
+    const seed = previousCache[component];
+    if (seed) {
+      assert.ok(build.with["cache-from"].includes("steps.verify-" + seed + ".outputs.node_reference_cache"));
+      assert.ok(build.with["cache-from"].includes("steps.verify-" + seed + ".outputs.zlib_build_cache"));
+      assert.ok(build.with["cache-from"].includes("type=local,src={0}/platform-" + seed + "-reference-cache"));
+    } else assert.match(build.with["cache-from"], /^type=gha,scope=/u);
     assert.equal(build.with.target, ({
       "course-runtime": "runtime",
       "course-migration": "migration",
@@ -300,6 +312,11 @@ test("candidate publication accepts only trusted automatic or operator events an
     assert.equal(scan.env.TRIVY_LIST_ALL_PKGS, "true");
     const index = steps.indexOf(scan), next = steps[index + 1], retain = steps[index + 2];
     const prefix = scan.with.output.split("/").at(-1).replace("-raw-scan.json", "");
+    const reuseOutput = "steps.image-plan.outputs." + prefix.replaceAll("-", "_") + "_digest";
+    assert.equal(scan.if, "${{ steps.source.outputs.build == 'true' }}");
+    assert.equal(next.if, scan.if);
+    assert.ok(scan.with["image-ref"].includes("steps.build-" + prefix + ".outputs.digest || " + reuseOutput));
+    assert.ok(next.env.SHARED_NATIVE_CACHE_ROOT.includes("steps.image-plan.outputs.reuse_enabled"));
     const source = prefix.startsWith("course-") ? "course" : prefix.startsWith("community-") ? "community" : "frontend";
     const checkout = "sources/lash-her-" + source + (source === "frontend" ? "" : "-api");
     const kind = prefix === "frontend-migration" ? "migration" : prefix === "gateway" ? "gateway" : "api";
@@ -334,7 +351,7 @@ test("candidate publication accepts only trusted automatic or operator events an
   }
   assert.ok(steps.some((step) => step.run?.includes("artifact-candidate.mjs --harness")));
   const collectors = steps.filter((step) => step.run?.includes("artifact-candidate.mjs"));
-  assert.equal(collectors.length, 4);
+  assert.equal(collectors.length, 6);
   for (const step of collectors) assert.match(step.run, /^node sources\/lash-her-frontend\/ops\/platform\/artifact-candidate\.mjs/mu);
   const schemaLookup = steps.findIndex(step => step.run?.includes("--prepare-frontend-schema"));
   const rehearsal = steps.findIndex(step => step.run?.includes("--verify-frontend-rehearsal"));
@@ -349,6 +366,9 @@ test("candidate publication accepts only trusted automatic or operator events an
   const finalCheckIndex = steps.findIndex((step) => step.run?.includes("source-checks.final.json"));
   const qualificationIndex = steps.findIndex((step) => step.run?.includes("artifact-candidate.mjs --harness"));
   assert.ok(harnessIndex > verifyIndex && finalCheckIndex > harnessIndex && qualificationIndex > finalCheckIndex);
+  const retainCatalog = steps.findIndex(step => step.with?.name?.startsWith("platform-reuse-"));
+  assert.ok(retainCatalog > steps.findIndex(step => step.name === "Verify manifest attestation") && retainCatalog < steps.length - 1);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.full_rebuild.default, false);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.source_branch.options, ["main"]);
   assert.equal(workflow.on.workflow_dispatch.inputs.source_branch.default, "main");
   assert.ok(job.if.includes("github.ref == 'refs/heads/main'") && job.if.includes("inputs.source_branch == 'main'"));
