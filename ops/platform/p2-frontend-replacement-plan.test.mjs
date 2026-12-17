@@ -135,8 +135,8 @@ test("replacement review accepts the published pending candidate while release v
   const published = bindStagingCandidateProfile({ ...original, version: 2, approval: { ...approval, releaseId },
     migrations, recovery, scheduler, staging,
     integration: { state: "passed", reportSha256: "sha256:" + "4".repeat(64), frontendMigrationRehearsalSha256: "sha256:" + "5".repeat(64) },
-    buildWorkflow: { repository: "princessdardan/lash-her-frontend", ref: "refs/heads/staging", commit: sourceCommit, runId: "1", attempt: "1" },
-  }, "refs/heads/staging");
+    buildWorkflow: { repository: "princessdardan/lash-her-frontend", ref: "refs/heads/main", commit: sourceCommit, runId: "1", attempt: "1" },
+  }, "refs/heads/main");
   function review(candidate) {
     const candidateSha256 = write(f.files.candidate, candidate);
     const reviewSha256 = write(f.files.review, { ...f.review, candidateSha256 });
@@ -151,7 +151,7 @@ test("replacement review accepts the published pending candidate while release v
   assert.equal(cli(options).status, 0);
   assert.ok(validatePlatformRelease(published, new Date(), profile).includes("Operator approval for this release and environment required"));
   for (const [name, change] of [
-    ["foreign workflow", value => { value.buildWorkflow.ref = "refs/heads/main"; }],
+    ["foreign workflow", value => { value.buildWorkflow.ref = "refs/heads/staging"; }],
     ["unmatched workflow run", value => { value.buildWorkflow.attempt = "2"; }],
     ["missing qualification digest", value => { delete value.integration.frontendMigrationRehearsalSha256; }],
     ["unqualified integration", value => { value.integration.state = "held"; }],

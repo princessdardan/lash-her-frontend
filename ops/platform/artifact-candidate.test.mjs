@@ -60,12 +60,12 @@ test("only a qualified staging P2 publication receives the fixed profile and kee
   const candidate = JSON.parse(readFileSync(new URL("./release.candidate.json", import.meta.url), "utf8"));
   candidate.contractPhase = "p2";
   candidate.sources.frontend.commit = "a".repeat(40);
-  candidate.buildWorkflow = { ref: "refs/heads/staging", commit: candidate.sources.frontend.commit };
+  candidate.buildWorkflow = { ref: "refs/heads/main", commit: candidate.sources.frontend.commit };
   candidate.sourceApproval = { runId: "9001" };
   candidate.integration = { state: "passed" };
   candidate.frontendMigration = { sqlArtifactSha256: "f".repeat(64) };
   const original = structuredClone(candidate);
-  const published = bindStagingCandidateProfile(candidate, "refs/heads/staging");
+  const published = bindStagingCandidateProfile(candidate, "refs/heads/main");
   assert.equal(published.version, 3);
   for (const carrier of [published, published.sourceApproval, published.integration, published.workload, published.approval,
     published.frontendMigration, ...Object.values(published.sources)]) assert.deepEqual(carrier.qualificationTargetProfile, profile);
@@ -73,20 +73,21 @@ test("only a qualified staging P2 publication receives the fixed profile and kee
   assert.equal(published.approval.state, "pending");
   assert.equal(published.approval.approvedAt, null);
   assert.deepEqual(candidate, original);
-  assert.equal(bindStagingCandidateProfile(candidate, "refs/heads/main"), candidate);
+  assert.equal(bindStagingCandidateProfile(candidate, "refs/heads/feature"), candidate);
   const legacy = { ...candidate, contractPhase: undefined };
-  assert.equal(bindStagingCandidateProfile(legacy, "refs/heads/staging"), legacy);
+  assert.equal(bindStagingCandidateProfile(legacy, "refs/heads/main"), legacy);
   for (const mutate of [
     (value) => { value.environment = "production"; },
     (value) => { value.workload.projectId = "prj_Foreign"; },
     (value) => { value.workload.environment = "preview"; },
     (value) => { value.buildWorkflow.commit = "b".repeat(40); },
+    (value) => { value.buildWorkflow.ref = "refs/heads/staging"; },
     (value) => { value.integration.state = "pending"; },
     (value) => { value.approval.state = "approved"; },
     (value) => { value.sources.course.qualificationTargetProfile = profile; },
   ]) {
     const changed = structuredClone(candidate); mutate(changed);
-    assert.throws(() => bindStagingCandidateProfile(changed, "refs/heads/staging"));
+    assert.throws(() => bindStagingCandidateProfile(changed, "refs/heads/main"));
   }
 });
 

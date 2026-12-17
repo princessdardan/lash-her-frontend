@@ -4,10 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       source_branch:
-        description: Frontend coordinator branch; private APIs release from main
+        description: All three repositories release from main
         type: choice
         options:
-          - staging
           - main
         default: main
         required: true
@@ -38,7 +37,7 @@ jobs:
       github.repository_id == '1114139712' &&
       github.repository_owner_id == '8996309' &&
       github.actor_id == '8996309' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')
+      github.ref == 'refs/heads/main' && inputs.source_branch == 'main'
     permissions:
       contents: read
       actions: read

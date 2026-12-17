@@ -27,7 +27,7 @@ export function assertSourceContext(context, { requirePhase2 = false } = {}) {
   const id = (value) => typeof value === "string" && /^[1-9][0-9]{0,19}$/u.test(value);
   if (context?.repository !== SOURCE_REPOSITORIES.frontend || context.repositoryId !== SOURCE_REPOSITORY_IDS.frontend ||
       context.ownerId !== SOURCE_OPERATOR_ID || context.actorId !== SOURCE_OPERATOR_ID || context.event !== "workflow_dispatch" ||
-      !["main", "staging"].includes(context.branch) || context.workflowRef !== `refs/heads/${context.branch}` ||
+      context.branch !== "main" || context.workflowRef !== `refs/heads/${context.branch}` ||
       !isRevision(context.workflowSha) || context.revisions?.frontend !== context.workflowSha ||
       !Object.keys(SOURCE_REPOSITORIES).every((name) => isRevision(context.revisions?.[name])) ||
       !id(context.runId) || !id(context.runAttempt) ||
@@ -42,9 +42,8 @@ export function assertSourceContext(context, { requirePhase2 = false } = {}) {
   }
 }
 
-// Private API releases use their existing main branch. Frontend staging is a
-// separate coordinator choice, not a reason to maintain extra API branches.
+// Staging and production share a source. The target is selected independently.
 export function sourceBranchFor(name, coordinatorBranch) {
-  if (!Object.hasOwn(SOURCE_REPOSITORIES, name) || !["main", "staging"].includes(coordinatorBranch)) throw new Error("Source branch selection refused");
-  return name === "frontend" ? coordinatorBranch : "main";
+  if (!Object.hasOwn(SOURCE_REPOSITORIES, name) || coordinatorBranch !== "main") throw new Error("Source branch selection refused");
+  return "main";
 }

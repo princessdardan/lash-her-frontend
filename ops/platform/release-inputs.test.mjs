@@ -89,18 +89,14 @@ test("source API failures are sanitized and newer failures cannot hide behind ol
   await assert.rejects(verifyReleaseInputs(f.options));
 });
 
-test("frontend staging coordinates private API main heads without extra API branches", async () => {
-  const f = sourceFixture();
-  f.context.branch = "staging"; f.context.workflowRef = "refs/heads/staging";
-  const repo = "/repos/princessdardan/lash-her-frontend";
-  f.responses.get(`${repo}/actions/runs/9001`).head_branch = "staging";
-  const head = f.responses.get(`${repo}/branches/main`); head.name = "staging";
-  f.responses.set(`${repo}/branches/staging`, head);
-  const history = f.responses.get(historyPath(f)); history.workflow_runs[0].head_branch = "staging";
-  f.responses.set(`${repo}/actions/workflows/ci.yml/runs?branch=staging&head_sha=${f.sha}&per_page=100`, history);
-  const proof = await verifyReleaseInputs(f.options);
-  assert.equal(proof.sources.frontend.branch, "staging");
-  assert.equal(proof.sources.course.branch, "main");
-  assert.equal(proof.sources.community.branch, "main");
-  assert.ok(!f.calls.some((path) => /lash-her-(?:course|community)-api\/branches\/staging/u.test(path)));
+test("only main can coordinate a candidate, including for protected staging", async () => {
+  const proof = await verifyReleaseInputs(sourceFixture().options);
+  for (const source of Object.values(proof.sources)) assert.equal(source.branch, "main");
+  for (const branch of ["staging", "codex/rehearsal"]) {
+    const f = sourceFixture();
+    f.context.branch = branch;
+    f.context.workflowRef = `refs/heads/${branch}`;
+    await assert.rejects(verifyReleaseInputs(f.options), /Canonical operator-dispatched/);
+    assert.equal(f.calls.length, 0);
+  }
 });

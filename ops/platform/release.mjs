@@ -109,7 +109,7 @@ export function validateStagingReplacementCandidate(value) {
   if (failures.length) return failures;
   const { buildWorkflow, sourceApproval, integration, approval, migrations, recovery, scheduler, staging } = value;
   if (value.contractPhase !== "p2" || buildWorkflow?.repository !== "princessdardan/lash-her-frontend" ||
-      buildWorkflow?.ref !== "refs/heads/staging" || buildWorkflow.commit !== value.sources.frontend.commit ||
+      buildWorkflow?.ref !== "refs/heads/main" || buildWorkflow.commit !== value.sources.frontend.commit ||
       buildWorkflow.runId !== sourceApproval.runId || buildWorkflow.attempt !== String(sourceApproval.runAttempt) ||
       integration?.state !== "passed" || !digest(integration.reportSha256) || !digest(integration.frontendMigrationRehearsalSha256)) {
     failures.push("Qualified staging candidate build required");

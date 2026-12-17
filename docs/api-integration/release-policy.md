@@ -2,6 +2,8 @@
 
 Accepted November 1, 2026 and updated November 20 for staging-first delivery. Dardan is the sole developer and operator. This policy supersedes the external signed source gate, separate external migration executor and October 29 Course bootstrap signing requirement. Earlier evidence remains historical.
 
+For new releases, use the [source publication workflow](../../ops/platform/source-gate.md) from `main` and pin the passing GitHub `main` revision of each repository. Build the frontend from the exact pinned Git revision with a clean checkout. Do not upload a development directory or substitute a branch tip. Retain the original sources and attestations of already deployed versions for rollback.
+
 Feature development uses the existing local and staging test paths. Use the normal CI, deployment and migration output directly. A standalone evidence packet, manually assembled manifest or additional receipt is unnecessary. Keep the previous deployable versions and settings available for rollback.
 
 ## Staging: review, release, verify
