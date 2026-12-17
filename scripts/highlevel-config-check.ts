@@ -1,24 +1,35 @@
 import { highlevel } from "../src/lib/highlevel/client";
-import { fieldIds, locationId, workflowId } from "../src/lib/highlevel/config";
+import {
+  crmSyncEnabled,
+  fieldIds,
+  locationId,
+  workflowId,
+} from "../src/lib/highlevel/config";
 import { closePrivateDbPool } from "../src/lib/private-db/client";
 import { HighLevelError, type Journey } from "../src/lib/highlevel/contract";
 import { runManualWriterAdmission } from "../src/lib/writer-admission/manual";
 
 async function main() {
   try {
+    const crmOnly = process.argv.includes("--crm-only");
     await runManualWriterAdmission(true, "new-work", async () => {
       const location = locationId();
-      // These apparent reads may rotate the same OAuth token. Await each call so
-      // no refresh/provider sibling can outlive a caught configuration failure.
+      // Even reads can rotate OAuth credentials. Finish each before starting the next.
       const fields = await highlevel<{ customFields: { id: string }[] }>(
         `/locations/${encodeURIComponent(location)}/customFields`,
       );
-      const workflows = await highlevel<{
-        workflows: { id: string; status: string }[];
-      }>(`/workflows/?locationId=${encodeURIComponent(location)}`);
-      const pipelines = await highlevel<{
-        pipelines: { id: string; stages: { id: string }[] }[];
-      }>(`/opportunities/pipelines?locationId=${encodeURIComponent(location)}`);
+      const workflows = crmOnly
+        ? { workflows: [] }
+        : await highlevel<{
+            workflows: { id: string; status: string }[];
+          }>(`/workflows/?locationId=${encodeURIComponent(location)}`);
+      const pipelines = crmOnly
+        ? { pipelines: [] }
+        : await highlevel<{
+            pipelines: { id: string; stages: { id: string }[] }[];
+          }>(
+            `/opportunities/pipelines?locationId=${encodeURIComponent(location)}`,
+          );
       if (
         !Array.isArray(fields.customFields) ||
         !Array.isArray(workflows.workflows) ||
@@ -31,38 +42,46 @@ async function main() {
       const missingFields = Object.entries(fieldIds())
         .filter(([, id]) => !configuredFields.has(id))
         .map(([key]) => key);
-      const workflowStatus = Object.fromEntries(
-        (
-          [
-            "welcome",
-            "inquiry",
-            "training",
-            "course",
-            "purchase",
-            "reactivation",
-          ] satisfies Journey[]
-        ).map((journey) => [
-          journey,
-          workflows.workflows.find(
-            (workflow) => workflow.id === workflowId(journey),
-          )?.status ?? "missing",
-        ]),
-      );
-      const missingPipelines = ["MARKETING", "TRAINING"].filter(
-        (kind) =>
-          !pipelines.pipelines
-            .find(
-              (pipeline) =>
-                pipeline.id === process.env[`HIGHLEVEL_${kind}_PIPELINE_ID`],
-            )
-            ?.stages.some(
-              (stage) => stage.id === process.env[`HIGHLEVEL_${kind}_STAGE_ID`],
-            ),
-      );
+      const workflowStatus = crmOnly
+        ? {}
+        : Object.fromEntries(
+            (
+              [
+                "welcome",
+                "inquiry",
+                "training",
+                "course",
+                "purchase",
+                "reactivation",
+              ] satisfies Journey[]
+            ).map((journey) => [
+              journey,
+              workflows.workflows.find(
+                (workflow) => workflow.id === workflowId(journey),
+              )?.status ?? "missing",
+            ]),
+          );
+      const missingPipelines = crmOnly
+        ? []
+        : ["MARKETING", "TRAINING"].filter(
+            (kind) =>
+              !pipelines.pipelines
+                .find(
+                  (pipeline) =>
+                    pipeline.id ===
+                    process.env[`HIGHLEVEL_${kind}_PIPELINE_ID`],
+                )
+                ?.stages.some(
+                  (stage) =>
+                    stage.id === process.env[`HIGHLEVEL_${kind}_STAGE_ID`],
+                ),
+          );
       console.info(
         JSON.stringify(
           {
             location,
+            mode: crmOnly ? "crm-only" : "full",
+            syncEnabled: crmSyncEnabled(),
             missingFields,
             missingPipelines,
             workflowStatus,

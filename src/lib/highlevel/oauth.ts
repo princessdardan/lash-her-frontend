@@ -5,10 +5,13 @@ import { getPrivateDb } from "@/lib/private-db/client";
 import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 import {
   callbackUrl,
+  authorizationUrl,
   HIGHLEVEL_ORIGIN,
   HIGHLEVEL_SCOPES,
   locationId,
   required,
+  agencyInstallationEnabled,
+  agencyCompanyId,
 } from "./config";
 import { decryptCredential, encryptCredential } from "./crypto";
 import { HighLevelError } from "./contract";
@@ -71,28 +74,20 @@ export async function createInstallation(
 ): Promise<{ url: string; state: string }> {
   locationId();
   const state = randomBytes(32).toString("base64url");
+  const url = authorizationUrl(state);
   const receipt = await getPrivateDb().execute<{ hash: string }>(
     sql`insert into highlevel_oauth_states (hash, actor_id, expires_at) values (${stateHash(state)}, ${actorId}::uuid, now() + interval '10 minutes') returning hash`,
   );
   if (receipt.rows.length !== 1 || receipt.rows[0].hash !== stateHash(state))
     markWriterOperationUncertain();
-  const url = new URL(
-    "https://marketplace.gohighlevel.com/oauth/chooselocation",
-  );
-  url.search = new URLSearchParams({
-    response_type: "code",
-    client_id: required("HIGHLEVEL_CLIENT_ID"),
-    redirect_uri: callbackUrl(),
-    scope: HIGHLEVEL_SCOPES.join(" "),
-    state,
-  }).toString();
   return { url: url.href, state };
 }
 
-async function exchange(
+export async function exchange(
   values: Record<string, string>,
+  request: typeof fetch = fetch,
 ): Promise<TokenResponse> {
-  const response = await fetch(`${HIGHLEVEL_ORIGIN}/oauth/token`, {
+  const response = await request(`${HIGHLEVEL_ORIGIN}/oauth/token`, {
     method: "POST",
     cache: "no-store",
     redirect: "error",
@@ -100,6 +95,7 @@ async function exchange(
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
+      Version: "v3",
     },
     body: new URLSearchParams({
       client_id: required("HIGHLEVEL_CLIENT_ID"),
@@ -110,7 +106,62 @@ async function exchange(
     }),
   });
   if (!response.ok) throw new HighLevelError(`oauth_http_${response.status}`);
-  return parseOAuthTokenResponse(await response.json(), locationId());
+  const raw: unknown = await response.json();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new HighLevelError("oauth_invalid_location_or_token");
+  const token = raw as Record<string, unknown>;
+  if (token.userType === "Company") {
+    // Agency installers receive a Company token under mandatory bulk install.
+    // Use it only for this one configured location; never store agency credentials.
+    if (
+      values.grant_type !== "authorization_code" ||
+      !agencyInstallationEnabled()
+    )
+      throw new HighLevelError("oauth_location_installation_required");
+    if (
+      token.companyId !== agencyCompanyId() ||
+      typeof token.access_token !== "string" ||
+      !token.access_token.trim()
+    )
+      throw new HighLevelError("oauth_invalid_company_or_token");
+    if (
+      typeof token.scope !== "string" ||
+      !token.scope.split(/[ ,]+/).includes("oauth.write")
+    )
+      throw new HighLevelError("oauth_missing_agency_exchange_scope");
+    const locationResponse = await request(
+      `${HIGHLEVEL_ORIGIN}/oauth/location-token`,
+      {
+        method: "POST",
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+          Version: "v3",
+          Authorization: `Bearer ${token.access_token}`,
+        },
+        body: new URLSearchParams({
+          companyId: agencyCompanyId(),
+          locationId: locationId(),
+        }),
+      },
+    );
+    if (!locationResponse.ok)
+      throw new HighLevelError(
+        `oauth_location_token_http_${locationResponse.status}`,
+      );
+    const location: unknown = await locationResponse.json();
+    if (!location || typeof location !== "object" || Array.isArray(location))
+      throw new HighLevelError("oauth_invalid_location_or_token");
+    // Only the dedicated location exchange may omit userType.
+    return parseOAuthTokenResponse(
+      { userType: "Location", ...location },
+      locationId(),
+    );
+  }
+  return parseOAuthTokenResponse(token, locationId());
 }
 
 export async function completeInstallation(
