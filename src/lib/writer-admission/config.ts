@@ -142,7 +142,11 @@ export function resolveWriterAdmissionConfiguration(
       },
       producerSha256: env.FRONTEND_WRITER_PRODUCER_SHA256,
       sourceSha: env.VERCEL_GIT_COMMIT_SHA,
-      ...(isP506 && { retryAdmissionLock: true as const }),
+      // The ledger retries only a rejected begin_operation (55P03), before
+      // effects. Keep the same operation ID, epoch and producer on each try.
+      ...((isP506 || relay?.qualification === "production") && {
+        retryAdmissionLock: true as const,
+      }),
       connection: {
         host: target.host,
         port: target.port,
