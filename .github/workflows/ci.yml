@@ -374,6 +374,18 @@ jobs:
             ${{ runner.temp }}/gateway-runtime/
           if-no-files-found: error
           retention-days: 10
+  application-scope:
+    runs-on: ubuntu-latest
+    outputs:
+      required: ${{ steps.scope.outputs.changed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          persist-credentials: false
+      - id: scope
+        run: node scripts/ci-image-inputs.mjs application
   quality-and-unit:
     runs-on: ubuntu-latest
     steps:
@@ -404,7 +416,7 @@ jobs:
         run: python3 ops/platform/host/frontend_transfer_test.py --pull
       - run: npx tsc --noEmit
       - run: npm run lint
-      - run: npm run test:unit
+      - run: npm run test:unit:scripts
       - run: npx drizzle-kit check
   database:
     runs-on: ubuntu-latest
@@ -946,10 +958,15 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PGPASSWORD: postgres
-      - name: Run private database tests
-        run: npm run test:unit:db
-      - name: Enforce critical source branch coverage
-        run: npm run test:coverage:critical
+      - name: Run both source suites once and enforce critical branch coverage
+        run: |
+          npx --no-install c8 --config scripts/critical-coverage.config.json bash -e -c '
+            env -u DATABASE_URL -u TEST_DATABASE_URL -u PRIVATE_DB_MIGRATION_TARGET -u PRIVATE_DB_MIGRATION_HOST \
+              -u NEXT_PUBLIC_SANITY_PROJECT_ID -u NEXT_PUBLIC_SANITY_DATASET -u NEXT_PUBLIC_SANITY_API_VERSION \
+              npm run test:unit:src
+            npm run test:unit:db
+          '
+          node scripts/verify-critical-source-coverage.mjs
   audit:
     runs-on: ubuntu-latest
     steps:
@@ -962,10 +979,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: npm run verify:security-forks
-      - run: npm run test:security-deps
+      # test:unit:scripts covers security dependencies and verifies installed forks.
       - run: npm run audit:ci
   build:
+    needs: application-scope
+    if: ${{ github.event_name != 'pull_request' || needs.application-scope.outputs.required != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -987,6 +1005,8 @@ jobs:
           NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
   browser-tests:
+    needs: application-scope
+    if: ${{ github.event_name != 'pull_request' || needs.application-scope.outputs.required != 'false' }}
     name: browser (${{ matrix.browser }})
     # The locked Playwright 1.59.1 distribution has no Ubuntu 26.04 browsers.
     runs-on: ubuntu-24.04
@@ -1088,6 +1108,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       [
+        application-scope,
         frontend-operator-migrations,
         gateway-and-platform,
         quality-and-unit,
@@ -1097,22 +1118,28 @@ jobs:
         browser-tests,
       ]
     if: ${{ !cancelled() }}
+    env:
+      EXPECTED_APP_RESULT: ${{ github.event_name == 'pull_request' && needs.application-scope.outputs.required == 'false' && 'skipped' || 'success' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
       - uses: actions/download-artifact@v4
+        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
         with:
           pattern: playwright-blob-*
           path: blob-report/
           merge-multiple: true
       - name: Merge browser reports
+        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
         run: npx playwright merge-reports --reporter=json,html blob-report/
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/playwright-results.json
@@ -1125,9 +1152,10 @@ jobs:
       # teardown removed the admin-operations scenarios
       # (scripts/verify-playwright-coverage.mjs).
       - name: Verify required browser coverage executed
+        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
         run: npm run test:browser:verify
       - name: Upload merged browser report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.EXPECTED_APP_RESULT == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
@@ -1140,10 +1168,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           test "$DEPENDENCIES_PASSED" = "true"
+          test "$BUILD_RESULT" = "$EXPECTED_APP_RESULT"
+          test "$BROWSER_RESULT" = "$EXPECTED_APP_RESULT"
           test "$MIGRATION_RESULT" = "$EXPECTED_PLATFORM_RESULT"
           test "$PLATFORM_RESULT" = "$EXPECTED_PLATFORM_RESULT"
         env:
-          DEPENDENCIES_PASSED: ${{ needs.audit.result == 'success' && needs.quality-and-unit.result == 'success' && needs.database.result == 'success' && needs.build.result == 'success' && needs.browser-tests.result == 'success' }}
+          DEPENDENCIES_PASSED: ${{ needs.audit.result == 'success' && needs.quality-and-unit.result == 'success' && needs.database.result == 'success' && needs.application-scope.result == 'success' }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          BROWSER_RESULT: ${{ needs.browser-tests.result }}
           EXPECTED_PLATFORM_RESULT: ${{ github.event_name == 'pull_request' && 'skipped' || 'success' }}
           MIGRATION_RESULT: ${{ needs.frontend-operator-migrations.result }}
           PLATFORM_RESULT: ${{ needs.gateway-and-platform.result }}
