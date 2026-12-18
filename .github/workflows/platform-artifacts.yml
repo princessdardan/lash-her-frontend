@@ -50,13 +50,18 @@ jobs:
               { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
             const body = await response.json().catch(() => ({}));
             const status = response.status;
-            const match = response.ok && body?.name === packageName && body?.visibility === "private" &&
-              body?.owner?.login === "princessdardan" && String(body.owner.id) === "8996309";
+            if (response.ok && packageName) {
+              const visibility = ["private", "public", "internal"].includes(body?.visibility) ? body.visibility : "unavailable";
+              const owner = body?.owner == null ? "unavailable" :
+                body.owner.login === "princessdardan" && String(body.owner.id) === "8996309" ? "matched" : "mismatch";
+              console.log(`${label} HTTP ${status}: visibility=${visibility}, owner=${owner}, nameMatches=${body?.name === packageName}, container=${body?.package_type === "container"}`);
+              return;
+            }
             const message = typeof body?.message === "string" ? body.message : "";
             const reason = /user context|user token|user access token|lacks a user|requires a user|does not have a user/iu.test(message)
               ? "user context required" : /not accessible by integration|permissions|scope/iu.test(message)
                 ? "integration or scope restriction" : "provider did not expose a recognized cause";
-            console.log(`${label} HTTP ${status} (${match ? "private identity matched" : reason})`);
+            console.log(`${label} HTTP ${status} (${reason})`);
           }
           try {
             await verifyPrivateApiPackages(process.env.GH_TOKEN, async (url, options) => {
