@@ -185,9 +185,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateQualifiedRuntimeScan } from ${JSON.stringify(new URL("../gateway/runtime/verify.mjs", import.meta.url).href)};
+import { readLibc6Lock, validateQualifiedRuntimeScan } from ${JSON.stringify(new URL("../gateway/runtime/verify.mjs", import.meta.url).href)};
 const hash = value => createHash('sha256').update(value).digest('hex');
-${verifyRecordedRuntime.toString().replace("ops/gateway/runtime/inputs.lock.json", "ops/runtime/inputs.lock.json")}
+${verifyRecordedRuntime.toString().replaceAll("ops/gateway/runtime", "ops/runtime")}
 assert.equal(process.argv.length, 7);
 assert.equal(process.argv[2], '--recorded');
 assert.equal(realpathSync(process.argv[6]), resolve(fileURLToPath(new URL('../../', import.meta.url))));

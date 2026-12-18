@@ -26,7 +26,7 @@ function completeEmptyPage(value, field, requirePagination) {
 export function vercelApi(settings, token, fetch) {
   if (!token) throw new Error("Protected Vercel automation credential required");
   return async (path, params = {}) => readBoundedJson(await fetch(
-    `https://api.vercel.com${path}?${new URLSearchParams({ teamId: settings.vercelTeamId, ...params })}`, {
+    `https://api.vercel.com${path}?${new URLSearchParams({ ...params, teamId: settings.vercelTeamId })}`, {
       signal: AbortSignal.timeout(10_000), redirect: "error", headers: { authorization: `Bearer ${token}` },
     }));
 }
@@ -106,15 +106,15 @@ async function assertApplication({ fetch, url, bypass, identity, deployment }) {
   }
 }
 
-export async function deployFrontend({ directory, settings, identity, token, bypass, clientKey, acceptanceKey, acceptanceSigning, cli, fresh,
+export async function deployFrontend({ directory, settings, identity, accessToken, bypass, clientKey, acceptanceKey, acceptanceSigning, cli, fresh,
   fetch = globalThis.fetch, execute = exec, checkBuild = assertNextBuild }) {
-  if (!token || !bypass || !clientKey || !cli?.startsWith("/")) throw new Error("Protected Vercel automation credentials required");
+  if (typeof accessToken !== "function" || !bypass || !clientKey || !cli?.startsWith("/")) throw new Error("Protected Vercel automation credentials required");
   if (identity.acceptance === true && (![acceptanceKey, acceptanceSigning?.learner, acceptanceSigning?.member]
     .every(key => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key)) ||
     new Set([acceptanceKey, acceptanceSigning.learner, acceptanceSigning.member]).size !== 3)) {
     throw new Error("Dedicated acceptance credentials required");
   }
-  await verifyVercelProject({ settings, token, fetch });
+  await verifyVercelProject({ settings, token: await accessToken(), fetch });
   const environment = { PATH: process.env.PATH, HOME: process.env.HOME, CI: "true", VERCEL_TELEMETRY_DISABLED: "1",
     VERCEL_ORG_ID: settings.vercelTeamId, VERCEL_PROJECT_ID: settings.vercelProjectId };
   try {
@@ -122,7 +122,8 @@ export async function deployFrontend({ directory, settings, identity, token, byp
   } catch { throw new Error("Synthetic Next.js build failed"); }
   checkBuild(directory);
   await fresh();
-  const api = await verifyVercelProject({ settings, token, fetch });
+  const token = await accessToken();
+  await verifyVercelProject({ settings, token, fetch });
   if (!(Date.parse(identity.expiresAt) > Date.now() + 300_000)) throw new Error("Ephemeral Vercel deployment deadline is too close");
   const startedAt = Date.now(), metadata = { ephemeralRelease: identity.releaseId, ephemeralLaunch: identity.launchNonce,
     candidateSha256: identity.candidateSha256, frontendCommit: identity.frontendCommit };
@@ -139,6 +140,7 @@ export async function deployFrontend({ directory, settings, identity, token, byp
   } catch { throw new Error("Synthetic Next.js deployment failed"); }
   const url = new URL(stdout.trim());
   if (url.href !== `https://${url.hostname}/` || !deploymentHost.test(url.hostname)) throw new Error("Unexpected Vercel deployment URL");
+  const api = vercelApi(settings, await accessToken(), fetch);
   const deployment = await api(`/v13/deployments/${url.hostname}`);
   assertDeployment(deployment, settings, identity, url.hostname, startedAt);
   await assertApplication({ fetch, url, bypass, identity, deployment });

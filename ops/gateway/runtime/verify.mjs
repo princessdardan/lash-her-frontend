@@ -9,7 +9,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const sha = value => /^[a-f0-9]{64}$/u.test(value ?? '');
 const runtime = dirname(fileURLToPath(import.meta.url));
 
-function readLibc6Lock(directory) {
+export function readLibc6Lock(directory) {
   const path = join(directory, "libc6-inputs.lock.json");
   if (!existsSync(path)) return undefined;
   const lock = JSON.parse(readFileSync(path));

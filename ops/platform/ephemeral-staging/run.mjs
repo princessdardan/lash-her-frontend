@@ -11,6 +11,7 @@ import { creationPlan, hash, isLaunchNonce, readSettings, RELEASE_LIFETIME, repo
 import { SOURCE_REPOSITORY_IDS } from "../source-policy.mjs";
 import { archiveFrontend } from "./frontend-build.mjs";
 import { deployFrontend, VercelProfileError, verifyVercelProject } from "./vercel.mjs";
+import { exchangeVercelToken } from "./vercel-oidc.mjs";
 import { nativeOperatorObject, nativeRecipient } from "./native-operator-custody.mjs";
 
 const sourceFiles = [
@@ -55,7 +56,8 @@ export async function run(mode, env) {
   if (env.EPHEMERAL_STAGING_CLEANUP_ENABLED !== "true") throw new Error("Independent ephemeral expiry must be enabled");
   if (mode === "check-vercel") {
     stagingInputs(env);
-    await verifyVercelProject({ settings: readSettings(env.EPHEMERAL_STAGING_SETTINGS), token: env.EPHEMERAL_VERCEL_TOKEN });
+    const settings = readSettings(env.EPHEMERAL_STAGING_SETTINGS);
+    await verifyVercelProject({ settings, token: await exchangeVercelToken({ settings, purpose: "deploy", env }) });
     return;
   }
   const inputs = stagingInputs(env);
@@ -146,7 +148,7 @@ export async function run(mode, env) {
     launchNonce: plan.launchNonce, acceptance, acceptanceFixture: receipt.acceptance };
   archiveFrontend(vercelDirectory, join(directory, "frontend.tar"), identity, settings);
   const deployment = await deployFrontend({ directory: vercelDirectory, settings, identity, fresh, clientKey, acceptanceKey, acceptanceSigning,
-    token: env.EPHEMERAL_VERCEL_TOKEN, bypass: env.EPHEMERAL_VERCEL_PROBE_BYPASS, cli: env.EPHEMERAL_VERCEL_CLI });
+    accessToken: () => exchangeVercelToken({ settings, purpose: "deploy", env }), bypass: env.EPHEMERAL_VERCEL_PROBE_BYPASS, cli: env.EPHEMERAL_VERCEL_CLI });
   process.stdout.write("Isolated Next.js deployment, course page and application-backed read verified\n");
   await fresh();
   writeFileSync(join(env.RUNNER_TEMP, "ephemeral-staging-receipt.json"), JSON.stringify({

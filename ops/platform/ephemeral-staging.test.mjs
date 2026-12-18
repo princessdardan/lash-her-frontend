@@ -12,6 +12,7 @@ import { checkCompose, composeOverride, startHost } from "./ephemeral-staging/ho
 import { handoffContext, openHandoff, sealHandoff } from "./ephemeral-staging/handoff.mjs";
 import { candidateArtifact, candidateEvent, creationPlan, readSettings, repository, resourceTypes, stackTags } from "./ephemeral-staging/policy.mjs";
 import { assertDeployment, deployFrontend, verifyVercelProject } from "./ephemeral-staging/vercel.mjs";
+import { exchangeVercelToken } from "./ephemeral-staging/vercel-oidc.mjs";
 import { run as runStaging } from "./ephemeral-staging/run.mjs";
 import { REQUIRED_SOURCE_JOBS, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
 import { VERCEL_PROJECT_BINDINGS } from "../../src/lib/env/application-environment.mjs";
@@ -457,12 +458,23 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
     ssoProtection: { deploymentType: "all_except_custom_domains" } };
   let fault;
   let projectInventory = [], sharedInventory = { data: [], pagination: { count: 0, next: null, prev: null } };
+  let exchanges = 0;
+  const operations = [];
   const opts = { directory: "/tmp/fixture", settings, identity, token: "mock-token", bypass: "mock-bypass",
+    accessToken: async () => { operations.push("exchange"); return `mock-token-${++exchanges}`; },
     clientKey: "mock-client-key", cli: "/tmp/mock-vercel", fresh: async () => {}, checkBuild: () => {},
     execute: async (_cli, args, options) => {
       assert.equal(options.env.VERCEL_ORG_ID, settings.vercelTeamId);
       assert.equal(options.env.VERCEL_PROJECT_ID, settings.vercelProjectId);
-      if (args[0] === "build") { assert.equal(options.env.EPHEMERAL_TLS_CLIENT_KEY, undefined); return {}; }
+
+      operations.push(args[0]);
+      if (args[0] === "build") {
+        for (const key of ["EPHEMERAL_TLS_CLIENT_KEY", "VERCEL_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]) {
+          assert.equal(options.env[key], undefined);
+        }
+        return {};
+      }
+      assert.equal(options.env.VERCEL_TOKEN, `mock-token-${exchanges}`);
       assert.ok(args.includes("--prebuilt") && args.includes("--prod") && args.includes("--skip-domain"));
       assert.equal(args[args.indexOf("--scope") + 1], "dardan-demiris-projects");
       assert.equal(options.env.EPHEMERAL_TLS_CLIENT_KEY, "mock-client-key");
@@ -500,6 +512,7 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
     },
   };
   assert.equal((await deployFrontend(opts)).url, `https://${deployment.url}`);
+  assert.deepEqual(operations, ["exchange", "build", "exchange", "deploy", "exchange"]);
   for (fault of ["anonymous", "probe-only", "wrong-app"]) await assert.rejects(deployFrontend(opts), /Anonymous|storefront|another release/u);
   for (fault of ["inherit", "shared", "no-protection", "wrong-oidc", "disabled-oidc", "git-linked", "other-project"]) {
     await assert.rejects(verifyVercelProject(opts), /inherited|protection/u);
@@ -530,5 +543,64 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
     { readySubstate: "ROLLING" }, { readySubstate: undefined }, { readySubstate: "PROMOTED" },
     { env: ["EPHEMERAL_TLS_CLIENT_KEY", "DATABASE_URL"] }]) {
     assert.throws(() => assertDeployment({ ...deployment, ...altered }, settings, identity, deployment.url, Date.now()), /unaliased/u);
+  }
+});
+
+
+test("Vercel workload identity exchanges only the exact workflow, environment and synthetic project", async () => {
+  const repo = "princessdardan/lash-her-frontend", sha = "1".repeat(40), ref = "refs/heads/main";
+  const workflow = `${repo}/.github/workflows/ephemeral-staging.yml@${ref}`;
+  const settings = { vercelTarget: "dedicated-synthetic", vercelTeamId: VERCEL_PROJECT_BINDINGS.teamId,
+    vercelTeamSlug: "dardan-demiris-projects", vercelProjectId: "prj_g0158c5rJJcTIkzxLefwE4oXBp6z", vercelProjectSlug: "lash-her-ephemeral-synthetic" };
+  const env = { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: repo, GITHUB_REPOSITORY_ID: "1114139712",
+    GITHUB_REPOSITORY_OWNER_ID: "8996309", GITHUB_EVENT_NAME: "workflow_run", GITHUB_REF: ref, GITHUB_WORKFLOW_REF: workflow,
+    GITHUB_SHA: sha, GITHUB_RUN_ID: "41", GITHUB_RUN_ATTEMPT: "1", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture-request-token",
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipeline.actions.githubusercontent.com/oidctoken?api-version=2.0" };
+  const now = 1_800_000_000_000;
+  const token = "fixture-vercel-token";
+  for (const [purpose, environment] of [["deploy", "ephemeral-staging-vercel"], ["acceptance", "ephemeral-staging-acceptance"]]) {
+    const claims = { iss: "https://token.actions.githubusercontent.com", aud: "https://github.com/princessdardan",
+      repository: repo, repository_id: "1114139712", repository_owner_id: "8996309", ref, workflow_ref: workflow,
+      environment, sub: `repo:${repo}:environment:${environment}`, sha, run_id: "41", run_attempt: "1", exp: now / 1000 + 180 };
+    const masked = [], calls = [];
+    const jwt = claims => "e30." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".fixture";
+    const fetcher = (localClaims, result = {}) => async (input, request) => {
+      const url = new URL(input);
+      calls.push(url.hostname);
+      assert.equal(request.redirect, "error");
+      if (url.hostname === "pipeline.actions.githubusercontent.com") {
+        assert.equal(url.searchParams.get("audience"), claims.aud);
+        assert.equal(url.searchParams.get("api-version"), "2.0");
+        assert.equal(request.headers.authorization, "Bearer fixture-request-token");
+        return Response.json({ value: jwt(localClaims) });
+      }
+      assert.equal(url.href, "https://api.vercel.com/login/oauth/token");
+      assert.equal(request.method, "POST");
+      assert.equal(request.body.get("client_id"), "cl_HYyOPBNtFMfHhaUn9L4QPfTZz6TP47bp");
+      assert.equal(request.body.get("team_id_or_slug"), settings.vercelTeamId);
+      assert.equal(request.body.get("subject_token"), jwt(localClaims));
+      return Response.json({ access_token: token, token_type: "Bearer", expires_in: 600, ...result });
+    };
+    const options = { env, settings, purpose, now: () => now, mask: value => masked.push(value), fetch: fetcher(claims) };
+    assert.equal(await exchangeVercelToken(options), token);
+    assert.deepEqual(calls.splice(0), ["pipeline.actions.githubusercontent.com", "api.vercel.com"]);
+    assert.deepEqual(masked.splice(0), [jwt(claims), token]);
+    for (const change of [{ aud: "wrong" }, { environment: "release-production" }, { sub: "repo:fork" }, { sha: "0".repeat(40) },
+      { workflow_ref: workflow.replace("main", "feature") }, { run_attempt: "2" }, { exp: now / 1000 }]) {
+      await assert.rejects(exchangeVercelToken({ ...options, fetch: fetcher({ ...claims, ...change }) }), /identity exchange refused/u);
+      assert.deepEqual(calls.splice(0), ["pipeline.actions.githubusercontent.com"]);
+      assert.deepEqual(masked, []);
+    }
+    for (const change of [{ expires_in: 1 }, { expires_in: 3600 }, { access_token: "fixture-token\n::error::bad" }, { token_type: "wrong" }]) {
+      await assert.rejects(exchangeVercelToken({ ...options, fetch: fetcher(claims, change) }), /identity exchange refused/u);
+      assert.deepEqual(calls.splice(0), ["pipeline.actions.githubusercontent.com", "api.vercel.com"]);
+      assert.deepEqual(masked.splice(0), [jwt(claims)]);
+    }
+    for (const invalid of [{ ...options, settings: { ...settings, vercelProjectId: VERCEL_PROJECT_BINDINGS.productionProjectId } },
+      { ...options, env: { ...env, GITHUB_EVENT_NAME: "pull_request" } },
+      { ...options, env: { ...env, ACTIONS_ID_TOKEN_REQUEST_URL: "https://malicious.example/oidctoken" } }]) {
+      await assert.rejects(exchangeVercelToken(invalid), /identity exchange refused/u);
+      assert.deepEqual(calls, []);
+    }
   }
 });

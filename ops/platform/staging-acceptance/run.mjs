@@ -6,6 +6,7 @@ import { downloadCandidate, recheckCandidate, selectCandidate, stagingInputs } f
 import { handoffContext, openHandoff } from "../ephemeral-staging/handoff.mjs";
 import { readSettings } from "../ephemeral-staging/policy.mjs";
 import { assertAnonymousDenied, assertDeployment, verifyVercelProject } from "../ephemeral-staging/vercel.mjs";
+import { exchangeVercelToken } from "../ephemeral-staging/vercel-oidc.mjs";
 import { acceptanceEvidence, ACCEPTANCE_MAX_AGE, assertCurrentRun, productionRequest, stagingAttestationArgs, validateStage,
   verifyApprovalEvidence, verifyNativeMigrationEvidence, verifyProductionProtection, verifyProductionRequest, verifyProductionReview,
   workflowFromEnvironment } from "./evidence.mjs";
@@ -101,7 +102,7 @@ async function run(mode, env) {
     }
     return;
   }
-  if (!env.EPHEMERAL_HANDOFF_KEY || !env.EPHEMERAL_VERCEL_TOKEN || !env.EPHEMERAL_VERCEL_PROBE_BYPASS ||
+  if (!env.EPHEMERAL_HANDOFF_KEY || !env.EPHEMERAL_VERCEL_PROBE_BYPASS ||
     !env.EPHEMERAL_SQUARE_SANDBOX_TOKEN || !env.EPHEMERAL_SQUARE_SANDBOX_LOCATION || !env.EPHEMERAL_SQUARE_SANDBOX_MERCHANT) {
     throw new Error("All protected staging providers are required");
   }
@@ -110,7 +111,7 @@ async function run(mode, env) {
   const settings = readSettings(env.EPHEMERAL_STAGING_SETTINGS);
   const identity = { ...stage, acceptance: true, frontendCommit: workflow.commit };
   const verifyDeployment = async () => {
-    const api = await verifyVercelProject({ settings, token: env.EPHEMERAL_VERCEL_TOKEN });
+    const api = await verifyVercelProject({ settings, token: await exchangeVercelToken({ settings, purpose: "acceptance", env }) });
     const deployment = await api(`/v13/deployments/${stage.deployment.id}`);
     if (deployment.id !== stage.deployment.id || deployment.ownerId !== stage.deployment.teamId ||
       deployment.projectId !== stage.deployment.projectId) throw new Error("Protected staging deployment identity changed");
@@ -119,7 +120,7 @@ async function run(mode, env) {
   };
   await verifyDeployment();
   const { chromium } = await import("playwright");
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG } });
   let browserProof;
   try {
     browserProof = await verifyBrowserAcceptance({ browser, stage, slug: host.receipt.slug, bypass: env.EPHEMERAL_VERCEL_PROBE_BYPASS,
