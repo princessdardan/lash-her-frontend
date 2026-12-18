@@ -33,6 +33,18 @@ export async function verifyCoordinatorRun(api, context) {
   if (head.name !== context.branch || head.commit?.sha !== context.workflowSha) throw new Error("Current coordinator head required");
 }
 
+// Main API pushes publish signed images. The registry bootstrap and the
+// mutually exclusive unprivileged PR build must both be skipped on that path.
+function qualifiedJobs(name, run, jobs) {
+  const skipped = name === "frontend" ? [] : ["private-registry-seed", "unprivileged-containers"];
+  if (name !== "frontend" && (run.event !== "push" || run.run_attempt !== 1)) return false;
+  const names = new Set(jobs.map(job => job.name));
+  return names.size === jobs.length &&
+    [...REQUIRED_SOURCE_JOBS[name], ...skipped].every(required => names.has(required)) &&
+    jobs.every(job => job.status === "completed" &&
+      job.conclusion === (skipped.includes(job.name) ? "skipped" : "success"));
+}
+
 // Exact revisions and current successful CI are required even when native
 // branch protections are unavailable. Record protection without requiring it.
 export async function inspectSourceRevisions({ branch, revisions, api }) {
@@ -56,8 +68,7 @@ export async function inspectSourceRevisions({ branch, revisions, api }) {
         !["push", "workflow_dispatch"].includes(run.event) || run.status !== "completed" || run.conclusion !== "success") throw new Error(`${name} current CI run must pass`);
     const jobs = await api(`/repos/${repository}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
     if (!Array.isArray(jobs.jobs) || jobs.total_count !== jobs.jobs.length || jobs.total_count > 100 ||
-        !REQUIRED_SOURCE_JOBS[name].every((required) => jobs.jobs.some((job) => job.name === required)) ||
-        !jobs.jobs.every((job) => job.status === "completed" && job.conclusion === "success")) throw new Error(`${name} required jobs must all pass`);
+        !qualifiedJobs(name, run, jobs.jobs)) throw new Error(`${name} required jobs must all pass`);
     const workflow = await api(`/repos/${repository}/contents/.github/workflows/ci.yml?ref=${sha}`);
     if (workflow.type !== "file" || workflow.encoding !== "base64" || !Number.isSafeInteger(workflow.size) || workflow.size < 1 || workflow.size > 262_144 || typeof workflow.content !== "string") throw new Error("Pinned CI workflow required");
     const encoded = workflow.content.replace(/\n/gu, ""), bytes = Buffer.from(encoded, "base64");

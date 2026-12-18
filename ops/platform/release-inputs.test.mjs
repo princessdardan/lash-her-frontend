@@ -100,3 +100,24 @@ test("only main can coordinate a candidate, including for protected staging", as
     assert.equal(f.calls.length, 0);
   }
 });
+
+test("private API releases require the trusted signed push and only the two inactive jobs may skip", async () => {
+  for (const service of ["course", "community"]) {
+    const repo = `lash-her-${service}-api`;
+    for (const mutate of [
+      jobs => { jobs.find(job => job.name === "trusted-containers").conclusion = "skipped"; },
+      jobs => { jobs.find(job => job.name === "attest-private-platform-images").conclusion = "failure"; },
+      jobs => { jobs.find(job => job.name === "private-registry-seed").conclusion = "success"; },
+      jobs => { jobs.find(job => job.name === "unprivileged-containers").name = "other"; },
+      jobs => { jobs.push(jobs[0]); },
+      jobs => { jobs.pop(); },
+      (_, run) => { run.event = "workflow_dispatch"; },
+    ]) {
+      const f = sourceFixture();
+      const listing = f.responses.get(`/repos/princessdardan/${repo}/actions/runs/100/attempts/1/jobs?per_page=100`);
+      mutate(listing.jobs, f.responses.get(historyPath(f, repo)).workflow_runs[0]);
+      listing.total_count = listing.jobs.length;
+      await assert.rejects(verifyReleaseInputs(f.options), /required jobs must all pass/);
+    }
+  }
+});

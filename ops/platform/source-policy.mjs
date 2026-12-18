@@ -8,8 +8,8 @@ export const SOURCE_OPERATOR_ID = "8996309";
 export const SOURCE_WORKFLOW = ".github/workflows/platform-artifacts.yml";
 export const REQUIRED_SOURCE_JOBS = Object.freeze({
   frontend: ["frontend-operator-migrations", "gateway-and-platform", "quality-and-unit", "database", "audit", "build", "browser", "browser (chromium)", "browser (firefox)", "browser (webkit)"],
-  course: ["quality", "postgres", "containers"],
-  community: ["quality", "postgres", "containers"],
+  course: ["quality", "postgres", "containers", "trusted-containers", "attest-private-platform-images"],
+  community: ["quality", "postgres", "containers", "trusted-containers", "attest-private-platform-images"],
 });
 export const isRevision = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value) && !/^0+$/u.test(value);
 

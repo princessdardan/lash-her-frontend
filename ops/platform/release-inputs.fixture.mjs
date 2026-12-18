@@ -20,8 +20,13 @@ export function sourceFixture({ revisions = undefined, contractManifestSha256 = 
     responses.set(`/repos/${repository}/actions/workflows/ci.yml/runs?branch=main&head_sha=${sourceSha}&per_page=100`, { total_count: 1, workflow_runs: [{ id: Number(ciRunId), run_number: 8, run_attempt: 1,
       path: ".github/workflows/ci.yml", head_sha: sourceSha, head_branch: "main", event: "push", status: "completed", conclusion: "success",
       repository: { full_name: repository, id: Number(repositoryId) }, head_repository: { full_name: repository, id: Number(repositoryId) } }] });
-    responses.set(`/repos/${repository}/actions/runs/${ciRunId}/attempts/1/jobs?per_page=100`, { total_count: REQUIRED_SOURCE_JOBS[name].length,
-      jobs: REQUIRED_SOURCE_JOBS[name].map((name) => ({ name, status: "completed", conclusion: "success" })) });
+    const jobs = REQUIRED_SOURCE_JOBS[name].map(name => ({ name, status: "completed", conclusion: "success" }));
+    if (name !== "frontend") {
+      for (const job of ["private-registry-seed", "unprivileged-containers"]) {
+        jobs.push({ name: job, status: "completed", conclusion: "skipped" });
+      }
+    }
+    responses.set(`/repos/${repository}/actions/runs/${ciRunId}/attempts/1/jobs?per_page=100`, { total_count: jobs.length, jobs });
     responses.set(`/repos/${repository}/contents/.github/workflows/ci.yml?ref=${sourceSha}`, { type: "file", encoding: "base64", size: workflow.length,
       content: workflow.toString("base64"), sha: "c".repeat(40) });
   }
