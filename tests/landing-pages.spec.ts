@@ -136,8 +136,8 @@ for (const [video, width, ratio] of [
   }) => {
     await page.setViewportSize({ width, height: 800 });
     await open(page, undefined, video);
-    const player = page.locator("mux-player");
-    await player.scrollIntoViewIfNeeded();
+    // The lazy player replaces its placeholder when it enters the viewport.
+    const player = page.locator("mux-player[playback-id]");
     await expect(player).toHaveAttribute("playback-id", "publicFixtureId");
     await expect(player).toHaveAttribute(
       "aria-label",
