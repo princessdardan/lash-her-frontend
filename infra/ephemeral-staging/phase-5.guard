@@ -42,4 +42,3 @@ rule restrict_permissions {
  %boundaries.Properties.PolicyDocument.Statement.*.Action.* IN ['s3:GetBucketVersioning','s3:GetBucketLocation']
  %roles.Properties.Policies.*.PolicyDocument.Statement.*.Action.* IN ['s3:GetBucketVersioning','s3:GetBucketLocation']
 }
-
