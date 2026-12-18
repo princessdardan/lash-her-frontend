@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { validateRuntimeEvidence, runtimeVex, verifyRecordedRuntime } from "../gateway/runtime/verify.mjs";
+import { validateRuntimeEvidence, runtimeVex, verifyRecordedRuntime, readLibc6Lock } from "../gateway/runtime/verify.mjs";
 import { assertSourceCheckout } from "./source-checkout.mjs";
 import { frontendRehearsalFixture } from "./frontend-rehearsal.fixture.mjs";
 import { STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE as profile } from "./qualification-target-profile.mjs";
@@ -195,6 +195,18 @@ verifyRecordedRuntime(...process.argv.slice(3));
 console.log('PATCHED_RUNTIME_RECORD_VERIFIED');
 `;
 
+function makeLibc6Fixture(lock, { observed, raw, sbom, libc6ProbeSha256 }) {
+  const purl = `pkg:deb/debian/libc6@${encodeURIComponent(lock.version)}?arch=amd64`;
+  observed.libc6Scope = { probeSha256: libc6ProbeSha256, status: "legacy-converters-absent",
+    packageStatus: `Package: libc6\nVersion: ${lock.version}\n` };
+  sbom.components.push({ name: "libc6", version: lock.version, purl });
+  raw.Results[0].Packages.push({ Name: "libc6", ID: `libc6@${lock.version}`, Identifier: { PURL: purl } });
+  const finding = { VulnerabilityID: "CVE-2026-146838", PkgName: "libc6",
+    InstalledVersion: lock.version, PkgIdentifier: { PURL: purl }, Severity: "HIGH" };
+  raw.Results[0].Vulnerabilities.push(finding);
+  return finding;
+}
+
 function runtimeFixture(component, run, apiSource = undefined) {
   const directory = mkdtempSync(join(tmpdir(), "artifact-api-runtime-"));
   const hash = value => createHash("sha256").update(value).digest("hex");
@@ -228,10 +240,25 @@ function runtimeFixture(component, run, apiSource = undefined) {
   const raw = { ArtifactName: image, Metadata: { ImageID: imageId, RepoDigests: [image], ImageConfig: { architecture: "amd64" },
     OS: { Family: "debian", Name: "13.7" } }, Results: [{ Packages: [{ Name: "zlib1g", ID: `zlib1g@${lock.packageVersion}`, Identifier: { PURL: purl } }], Vulnerabilities: [finding] }] };
   const sbom = { metadata: { component: { purl: product } }, components: [{ name: "zlib1g", version: lock.packageVersion, purl }] };
-  const binding = validateRuntimeEvidence({ lock, lockSha256: hash(lockBytes), build, observed, image: imageRecord, scan: raw, sbom });
-  const filtered = { ...raw, Results: [{ ExperimentalModifiedFindings: [{ Type: "vulnerability", Status: "fixed", Finding: structuredClone(finding) }] }] };
+  const apiRuntime = apiSource ? join(apiSource, "ops/runtime") : null;
+  const nodeLock = apiRuntime ? JSON.parse(readFileSync(join(apiRuntime, "node-inputs.lock.json"))) : undefined;
+  const nodeBuild = nodeLock ? { version: 1, inputs: nodeLock, nodeSha256: digest } : undefined;
+  if (nodeLock) {
+    observed.nodeRuntime = { evidence: nodeBuild, executableSha256: digest, nodeVersion: `v${nodeLock.nodeVersion}`,
+      opensslVersion: nodeLock.opensslVersion, zstdVersion: nodeLock.zstdVersion,
+      sharedOpenSSL: false, sharedZstd: false, quic: false };
+  }
+  const libc6Lock = apiRuntime ? readLibc6Lock(apiRuntime) : undefined;
+  const libc6ProbeSha256 = libc6Lock ? digest : undefined;
+  const scoped = libc6Lock ? makeLibc6Fixture(libc6Lock, { observed, raw, sbom, libc6ProbeSha256 }) : null;
+  const binding = validateRuntimeEvidence({ lock, lockSha256: hash(lockBytes), build, observed, image: imageRecord,
+    scan: raw, sbom, nodeLock, nodeBuild, libc6Lock, libc6ProbeSha256 });
+  const filtered = { ...raw, Results: [{ ExperimentalModifiedFindings: [
+    { Type: "vulnerability", Status: "fixed", Finding: structuredClone(finding) },
+    ...(scoped ? [{ Type: "vulnerability", Status: "not_affected", Finding: structuredClone(scoped) }] : []),
+  ] }] };
   const f = { directory: evidence, sourceRoot, sourceDirectory, image, raw, sbom, filtered, vex: runtimeVex(binding, lock),
-    record: { status: "PATCHED_RUNTIME_VERIFIED", image: imageRecord, build, observed, binding } };
+    record: { status: "PATCHED_RUNTIME_VERIFIED", image: imageRecord, build, observed, binding, nodeBuild, libc6ProbeSha256 } };
   const runtime = join(evidence, `${component.local}-runtime`);
   mkdirSync(runtime);
   f.retain = () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -118,6 +118,22 @@ test("the actual Course and Community Node stages share a verified cache while t
   f.run(next, f.missing, false, community, commit(community));
   assert.deepEqual(f.calls.slice(2).map(([, args]) => [args[5], args.includes("--cache-from"), args.includes("--cache-to")]),
     [["node-reference", true, false], ["zlib-build", false, true]]);
+
+  const fixtureSource = mkdtempSync(join(tmpdir(), "libc6-cache-invalidation-"));
+  t.after(() => rmSync(fixtureSource, { recursive: true, force: true }));
+  cpSync(join(course, "Dockerfile"), join(fixtureSource, "Dockerfile"));
+  mkdirSync(join(fixtureSource, "ops"));
+  cpSync(join(course, "ops/runtime"), join(fixtureSource, "ops/runtime"), { recursive: true });
+  const converter = join(fixtureSource, "ops/runtime/conversion-scope.c");
+  writeFileSync(converter, readFileSync(converter, "utf8") + "\n/* Changed fixture bytes. */\n");
+  const git = (...args) => execFileSync("git", args, { cwd: fixtureSource, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "source");
+  f.run(f.pending(), f.missing, false, fixtureSource, commit(fixtureSource));
+  const [, changedNode] = f.calls.at(-2);
+  assert.equal(changedNode[5], "node-reference");
+  assert.equal(changedNode.includes("--cache-from"), false);
 });
 
 test("public verifier reports matching-field digest pairs without printing arbitrary error contents", () => {
