@@ -3,11 +3,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository } from "./artifact-build-inputs.mjs";
-import { readArtifactEvidence } from "./artifact-reuse.mjs";
+import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository } from "../../ops/platform/artifact-build-inputs.mjs";
+import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { verifyFrontendImageIndexEvidence } from "./private-image-evidence.mjs";
-import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, SOURCE_REPOSITORIES } from "./source-policy.mjs";
+import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
 
 function execute(program, args, directory, token) {
   return execFileSync(program, args, { cwd: directory, timeout: 60_000, maxBuffer: 16_000_000, stdio: ["ignore", "pipe", "ignore"],

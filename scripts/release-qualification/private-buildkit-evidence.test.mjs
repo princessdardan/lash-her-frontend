@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artifactHash } from "./artifact-build-inputs.mjs";
+import { artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
 import { assertFrontendBuildkitSource, assertPrivateBuildkitSource, readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 
 const repository = "princessdardan/lash-her-course-api";

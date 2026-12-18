@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { artifactHash, sourceDirectory } from "./artifact-build-inputs.mjs";
-import { readArtifactEvidence } from "./artifact-reuse.mjs";
+import { artifactHash, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
+import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { assemblePrivateQualification } from "./private-candidate-qualification.mjs";
 import { checkMixedNamespaceRollback, validateOfflineTrustRoots, verifyOfflineHistoricalManifest,
   verifyOfflinePrivateManifest, verifyOfflinePrivateRollback } from "./private-image-evidence.mjs";
-import { githubSourceApi } from "./release-inputs.mjs";
+import { githubSourceApi } from "../../ops/platform/release-inputs.mjs";
 import { isGithubId, isRevision, PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
-  SOURCE_REPOSITORY_IDS } from "./source-policy.mjs";
+  SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 
 export function privateSigningContext(env) {
   const repository = SOURCE_REPOSITORIES.course, path = PRIVATE_QUALIFICATION_WORKFLOW, ref = "refs/heads/main";
@@ -42,6 +41,24 @@ function readTrust(config) {
   return trust;
 }
 
+export function privateSigningToolkitEntry(sourceRoot, runnerTemp, directory) {
+  const source = join(sourceDirectory(sourceRoot, "course"), "scripts/private-image-provenance");
+  const root = realpathSync(runnerTemp);
+  assert.equal(realpathSync(directory), join(root, "private-qualification-signer"), "Isolated signing-toolkit directory required");
+  for (const name of ["package.json", "package-lock.json"]) {
+    assert.deepEqual(readArtifactEvidence(join(directory, name)), readArtifactEvidence(join(source, name)), "Exact reviewed signing lock required");
+  }
+  const installed = join(root, "private-qualification-signer/node_modules/@actions/attest");
+  assert.equal(realpathSync(installed), installed);
+  const manifest = JSON.parse(readArtifactEvidence(join(installed, "package.json")));
+  const lock = JSON.parse(readArtifactEvidence(join(directory, "package-lock.json")));
+  assert.equal(manifest.version, lock.packages["node_modules/@actions/attest"].version);
+  assert.equal(manifest.exports?.["."]?.import, "./lib/index.js");
+  const entry = join(installed, "lib/index.js");
+  assert.equal(realpathSync(entry), entry);
+  return entry;
+}
+
 async function run() {
   const qualificationWorkflow = privateSigningContext(process.env);
   const [input, sourceRoot, evidence, output] = process.argv.slice(2);
@@ -66,10 +83,7 @@ async function run() {
   checkMixedNamespaceRollback(candidate, previous, compatibility, { currentHash: expectedHash, previousHash: config.predecessor.expectedHash });
   const compatibilityBytes = Buffer.from(JSON.stringify(compatibility, null, 2) + "\n");
   const compatibilityHash = artifactHash(compatibilityBytes);
-  const directory = sourceDirectory(sourceRoot, "course");
-  // The workflow installs the reviewed lock with npm ci --ignore-scripts.
-  const require = createRequire(join(directory, "scripts/private-image-provenance/package.json"));
-  const entry = require.resolve("@actions/attest");
+  const entry = privateSigningToolkitEntry(sourceRoot, process.env.RUNNER_TEMP, process.env.PRIVATE_QUALIFICATION_SIGNER_DEPS);
   const oidcNames = ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
   for (const name of oidcNames) {
     assert.ok(secretEnvironment[name]);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ARTIFACT_COMPONENTS, artifactHash } from "./artifact-build-inputs.mjs";
+import { ARTIFACT_COMPONENTS, artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
 import { privateBundleLayer, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
-import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "./source-policy.mjs";
+import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 
 const commit = "a".repeat(40), runId = "123", owner = { login: "princessdardan", id: 8996309 };
 const bytes = value => Buffer.from(JSON.stringify(value));

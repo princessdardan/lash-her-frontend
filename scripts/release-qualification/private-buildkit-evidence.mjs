@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { artifactHash, isArtifactDigest } from "./artifact-build-inputs.mjs";
-import { assertRegistryPlatform, assertSbom } from "./artifact-candidate.mjs";
-import { SOURCE_REPOSITORIES } from "./source-policy.mjs";
+import { artifactHash, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
+import { assertRegistryPlatform, assertSbom } from "../../ops/platform/artifact-candidate.mjs";
+import { SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
 
 const slsa = "https://slsa.dev/provenance/v1";
 const legacySlsa = "https://slsa.dev/provenance/v0.2";

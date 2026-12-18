@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ARTIFACT_COMPONENTS, artifactHash, isArtifactDigest } from "./artifact-build-inputs.mjs";
+import { ARTIFACT_COMPONENTS, artifactHash, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
 import { privateRegistryReader, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
-import { githubSourceApi, readBoundedJson } from "./release-inputs.mjs";
+import { githubSourceApi, readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 
 function readPinnedRoot(file, sha256) {
   const metadata = lstatSync(file);

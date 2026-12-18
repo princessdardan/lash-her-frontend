@@ -421,6 +421,7 @@ jobs:
         run: python3 ops/platform/host/frontend_transfer_test.py --pull
       - run: npx tsc --noEmit
       - run: npm run lint
+      - run: node --test scripts/release-qualification/*.test.mjs
       - run: npm run test:unit:scripts
       - run: npx drizzle-kit check
   database:

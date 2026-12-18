@@ -5,15 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactBuildInputs, artifactHash, artifactRepository,
-  isArtifactDigest, sourceDirectory } from "./artifact-build-inputs.mjs";
-import { assertBuilderSource, assertRegistryPlatform, assertSbom, qualifyHarness, verifyArtifactRuntime } from "./artifact-candidate.mjs";
+  isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
+import { assertBuilderSource, assertRegistryPlatform, assertSbom, qualifyHarness, verifyArtifactRuntime } from "../../ops/platform/artifact-candidate.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
-import { readArtifactEvidence } from "./artifact-reuse.mjs";
-import { decodeQualificationTargetJson } from "./qualification-target-profile.mjs";
-import { validateOfflineStagingCandidateEnvelope } from "./release.mjs";
-import { verifySourceCheckouts } from "./source-checkout.mjs";
+import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
+import { decodeQualificationTargetJson } from "../../ops/platform/qualification-target-profile.mjs";
+import { validateOfflineStagingCandidateEnvelope } from "../../ops/platform/release.mjs";
+import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
 import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
-  SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, validContractRevisions } from "./source-policy.mjs";
+  SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, validContractRevisions } from "../../ops/platform/source-policy.mjs";
 
 const issuer = "https://token.actions.githubusercontent.com";
 const predicate = "https://slsa.dev/provenance/v1";
@@ -335,7 +335,7 @@ export function checkMixedNamespaceRollback(current, previous, proof, { currentH
     }
     previousImages[key] = image;
   }
-  const checker = fileURLToPath(new URL("./host/offline_private_rollback.py", import.meta.url));
+  const checker = fileURLToPath(new URL("./offline_private_rollback.py", import.meta.url));
   const input = JSON.stringify({ current, previous: { releaseId: previous.releaseId, images: previousImages }, proof });
   const stdout = execFileSync("python3", ["-B", checker], { input, encoding: "utf8", timeout: 10_000,
     maxBuffer: 64_000, stdio: ["pipe", "pipe", "ignore"], env: { PATH: process.env.PATH } });

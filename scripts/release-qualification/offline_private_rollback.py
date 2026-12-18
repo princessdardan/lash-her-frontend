@@ -2,6 +2,9 @@
 import json
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ops" / "platform" / "host"))
 
 from staging_rollback import runtime, verify_compatibility_rounds
 

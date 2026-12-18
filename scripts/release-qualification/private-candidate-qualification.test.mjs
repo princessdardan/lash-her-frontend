@@ -4,11 +4,11 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
-import { inspectSourceRevisions } from "./release-inputs.mjs";
-import { sourceFixture } from "./release-inputs.fixture.mjs";
+import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
+import { sourceFixture } from "../../ops/platform/release-inputs.fixture.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
 import { qualificationDockerHost } from "./run-private-qualification.mjs";
-import { PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "./source-policy.mjs";
+import { PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 
 test("public-only source verification cannot request a private API", async () => {
   const f = sourceFixture();

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { ARTIFACT_COMPONENTS, artifactHash, isArtifactDigest } from "./artifact-build-inputs.mjs";
+import { ARTIFACT_COMPONENTS, artifactHash, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
-import { readBoundedJson } from "./release-inputs.mjs";
+import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS,
-  isGithubId, isRevision } from "./source-policy.mjs";
+  isGithubId, isRevision } from "../../ops/platform/source-policy.mjs";
 
 const main = "main";
 const owner = "princessdardan";

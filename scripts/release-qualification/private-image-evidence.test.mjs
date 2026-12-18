@@ -3,16 +3,16 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository } from "./artifact-build-inputs.mjs";
-import { bindStagingCandidateProfile } from "./artifact-candidate.mjs";
+import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository } from "../../ops/platform/artifact-build-inputs.mjs";
+import { bindStagingCandidateProfile } from "../../ops/platform/artifact-candidate.mjs";
 import { assertOfflineImageAttestation, checkMixedNamespaceRollback, offlineAttestationArguments,
   validateOfflineTrustRoots, validatePrivateImageManifest, verifyOfflinePrivateManifest, verifyOfflineHistoricalManifest } from "./private-image-evidence.mjs";
-import { validateStagingReplacementCandidate } from "./release.mjs";
+import { validateStagingReplacementCandidate } from "../../ops/platform/release.mjs";
 import { PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_WORKFLOW,
-  SOURCE_CI_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
+  SOURCE_CI_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "../../ops/platform/source-policy.mjs";
 
 function fixture() {
-  const candidate = JSON.parse(readFileSync(new URL("./release.candidate.json", import.meta.url), "utf8"));
+  const candidate = JSON.parse(readFileSync(new URL("../../ops/platform/release.candidate.json", import.meta.url), "utf8"));
   const refs = { frontend: "1".repeat(40), course: "2".repeat(40), community: "3".repeat(40) };
   candidate.releaseId = "p1-4310-1";
   candidate.sources = Object.fromEntries(Object.entries(refs).map(([service, commit], index) => [service, {

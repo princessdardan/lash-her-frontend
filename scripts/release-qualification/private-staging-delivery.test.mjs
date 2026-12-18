@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { artifactHash } from "./artifact-build-inputs.mjs";
+import { artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
 import { verifyPrivateOciLayout } from "./private-staging-delivery.mjs";
 
 const media = "application/vnd.oci.image";

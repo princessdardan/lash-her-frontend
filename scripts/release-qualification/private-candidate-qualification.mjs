@@ -2,20 +2,20 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactBuildInputs, artifactHash, artifactRepository,
-  isArtifactDigest, sourceDirectory } from "./artifact-build-inputs.mjs";
+  isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { bindFrontendSchemaEvidence, bindStagingCandidateProfile,
-  qualifyHarness, verifyArtifactRuntime } from "./artifact-candidate.mjs";
-import { readArtifactEvidence } from "./artifact-reuse.mjs";
-import { frontendMigrationArtifact } from "./frontend-migration.mjs";
+  qualifyHarness, verifyArtifactRuntime } from "../../ops/platform/artifact-candidate.mjs";
+import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
+import { frontendMigrationArtifact } from "../../ops/platform/frontend-migration.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { validateOfflineTrustRoots, validatePrivateImageManifest, verifyFrontendImageIndexEvidence,
   verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
 import { resolvePrivatePublisher } from "./private-registry-evidence.mjs";
-import { inspectSourceRevisions } from "./release-inputs.mjs";
-import { verifySourceCheckouts } from "./source-checkout.mjs";
+import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
+import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
 import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL,
-  PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "./source-policy.mjs";
-import { phase2ContractManifestBinding } from "./release.mjs";
+  PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
+import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 
 const main = "refs/heads/main";
 

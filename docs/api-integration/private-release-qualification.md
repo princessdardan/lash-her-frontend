@@ -1,6 +1,6 @@
 # Private release qualification
 
-The four API packages are private. Their owning main CI jobs publish and sign the two immutable OCI indexes per service. The API publisher and the frontend component publisher are separate. The latter handles only `lash-her-platform-gateway` and `lash-her-platform-frontend-migration` in the public frontend repository. The combined version 4 manifest, API schema reports, original Sigstore bundles, BuildKit records, and host delivery stay in private custody.
+The four API packages are private. Their owning main CI jobs publish and sign the two immutable OCI indexes per service. The API publisher and the frontend component publisher are separate. The latter handles only `lash-her-platform-gateway` and `lash-her-platform-frontend-migration` in the public frontend repository. The combined version 4 manifest, API schema reports, original Sigstore bundles, BuildKit records, and host delivery stay in private custody. The qualification tools live in `scripts/release-qualification/` outside the installed operator source bundle.
 
 ## Publication and readback
 

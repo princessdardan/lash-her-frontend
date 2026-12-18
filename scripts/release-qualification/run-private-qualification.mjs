@@ -3,17 +3,17 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, sourceDirectory } from "./artifact-build-inputs.mjs";
-import { readArtifactEvidence } from "./artifact-reuse.mjs";
+import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
+import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { collectFrontendReleaseEvidence } from "./collect-frontend-release-evidence.mjs";
 import { collectPrivateApiEvidence } from "./collect-private-api-evidence.mjs";
-import { phase2ContractManifestBinding } from "./release.mjs";
+import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
 import { validateOfflineTrustRoots, verifyFrontendImageIndexEvidence, verifyOfflineHistoricalManifest, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
 import { privateRegistryReader } from "./private-registry-evidence.mjs";
-import { githubSourceApi, readBoundedJson } from "./release-inputs.mjs";
+import { githubSourceApi, readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
-import { verifySourceCheckouts } from "./source-checkout.mjs";
+import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
 
 const recoveryPostgres = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6";
 
