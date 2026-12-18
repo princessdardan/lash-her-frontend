@@ -8,7 +8,8 @@ import { bindStagingCandidateProfile } from "./artifact-candidate.mjs";
 import { assertOfflineImageAttestation, checkMixedNamespaceRollback, offlineAttestationArguments,
   validateOfflineTrustRoots, validatePrivateImageManifest, verifyOfflinePrivateManifest, verifyOfflineHistoricalManifest } from "./private-image-evidence.mjs";
 import { validateStagingReplacementCandidate } from "./release.mjs";
-import { SOURCE_CI_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
+import { PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_WORKFLOW,
+  SOURCE_CI_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
 
 function fixture() {
   const candidate = JSON.parse(readFileSync(new URL("./release.candidate.json", import.meta.url), "utf8"));
@@ -89,6 +90,35 @@ test("the exact private manifest passes offline shape checks and remains refused
   delete current.imageEvidenceVersion;
   for (const artifact of Object.values(current.artifacts)) delete artifact.producer;
   assert.ok(validateStagingReplacementCandidate(current).some(message => message.includes("offline only")));
+});
+
+test("private assembly separates the exact frontend producer from the private release signer", () => {
+  const { current } = fixture();
+  current.qualificationWorkflow = { repository: SOURCE_REPOSITORIES.course, path: PRIVATE_QUALIFICATION_WORKFLOW,
+    ref: "refs/heads/main", commit: current.sources.course.commit, runId: "8362", attempt: "1" };
+  current.releaseId = "p1-8362-1";
+  current.approval.releaseId = current.releaseId;
+  current.sourceApproval = { mode: PRIVATE_QUALIFICATION_APPROVAL, operatorGithubUserId: "8996309", runId: "8362", runAttempt: 1,
+    verifiedAt: current.sourceApproval.verifiedAt, qualificationTargetProfile: current.sourceApproval.qualificationTargetProfile };
+  current.buildWorkflow.path = PRIVATE_FRONTEND_WORKFLOW;
+  for (const name of ["gateway", "frontendMigration"]) current.artifacts[name].producer.workflow = structuredClone(current.buildWorkflow);
+  assert.doesNotThrow(() => validatePrivateImageManifest(current));
+  assert.ok(validateStagingReplacementCandidate(current).length > 0);
+  for (const change of [x => { x.qualificationWorkflow.repository = SOURCE_REPOSITORIES.frontend; },
+    x => { x.qualificationWorkflow.commit = x.sources.community.commit; }, x => { x.qualificationWorkflow.attempt = "2"; },
+    x => { x.buildWorkflow.path = SOURCE_WORKFLOW; }, x => { x.sourceApproval.operatorGithubUserId = "42"; }]) {
+    const bad = structuredClone(current); change(bad); assert.throws(() => validatePrivateImageManifest(bad));
+  }
+
+  const workflow = current.qualificationWorkflow, digest = artifactHash("qualified candidate");
+  const options = { workflow, subjectName: "release.candidate.json", digest, privateRepository: true, qualification: true };
+  const results = verification(workflow, options.subjectName, digest);
+  const certificate = results[0].verificationResult.signature.certificate;
+  certificate.buildTrigger = "workflow_dispatch";
+  assert.doesNotThrow(() => assertOfflineImageAttestation(results, options));
+  assert.throws(() => assertOfflineImageAttestation(results, { ...options, qualification: false }));
+  certificate.buildTrigger = "push";
+  assert.throws(() => assertOfflineImageAttestation(results, options));
 });
 
 for (const [name, change] of Object.entries({

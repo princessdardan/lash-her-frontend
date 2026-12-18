@@ -7,11 +7,12 @@ import { fileURLToPath } from "node:url";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactBuildInputs, artifactHash, artifactRepository,
   isArtifactDigest, sourceDirectory } from "./artifact-build-inputs.mjs";
 import { assertBuilderSource, assertRegistryPlatform, assertSbom, qualifyHarness, verifyArtifactRuntime } from "./artifact-candidate.mjs";
+import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { readArtifactEvidence } from "./artifact-reuse.mjs";
 import { decodeQualificationTargetJson } from "./qualification-target-profile.mjs";
 import { validateOfflineStagingCandidateEnvelope } from "./release.mjs";
 import { verifySourceCheckouts } from "./source-checkout.mjs";
-import { isGithubId, isRevision, SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
+import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
   SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, validContractRevisions } from "./source-policy.mjs";
 
 const issuer = "https://token.actions.githubusercontent.com";
@@ -53,10 +54,13 @@ function workflowFor(candidate, component) {
 export function validatePrivateImageManifest(candidate) {
   assert.deepEqual(validateOfflineStagingCandidateEnvelope(candidate, profile), []);
   exactRoles(candidate.artifacts);
-  assert.deepEqual(candidate.buildWorkflow, { repository: SOURCE_REPOSITORIES.frontend, path: SOURCE_WORKFLOW, ref: githubMain,
-    commit: candidate.sources.frontend.commit, runId: candidate.sourceApproval.runId, attempt: String(candidate.sourceApproval.runAttempt) });
+  const qualification = candidate.qualificationWorkflow;
+  assert.deepEqual(candidate.buildWorkflow, { repository: SOURCE_REPOSITORIES.frontend, path: qualification ? PRIVATE_FRONTEND_WORKFLOW : SOURCE_WORKFLOW,
+    ref: githubMain, commit: candidate.sources.frontend.commit, runId: qualification ? candidate.buildWorkflow.runId : candidate.sourceApproval.runId,
+    attempt: qualification ? "1" : String(candidate.sourceApproval.runAttempt) });
   assert.ok(isGithubId(candidate.buildWorkflow.runId) && isGithubId(candidate.buildWorkflow.attempt));
-  assert.equal(candidate.releaseId, `p1-${candidate.buildWorkflow.runId}-${candidate.buildWorkflow.attempt}`);
+  const release = qualification ?? candidate.buildWorkflow;
+  assert.equal(candidate.releaseId, `p1-${release.runId}-${release.attempt}`);
   assert.equal(candidate.approval.state, "pending");
   assert.ok(validContractRevisions(candidate.phase2ContractRevisions));
   assert.ok(isArtifactDigest(candidate.runtime?.composeSha256));
@@ -99,11 +103,19 @@ function workflowIdentity(workflow) {
 }
 
 export function assertOfflineImageAttestation(entries, { workflow, subjectName, digest, privateRepository = false,
-  historical = false, pairedDigest }) {
+  historical = false, pairedDigest, qualification = false }) {
   assert.ok(isArtifactDigest(digest) && Array.isArray(entries) && entries.length === 1);
   const service = ARTIFACT_COMPONENTS.find(component => SOURCE_REPOSITORIES[component.source] === workflow.repository)?.source;
   assert.ok(service);
-  assert.equal(workflow.path, service === "frontend" ? SOURCE_WORKFLOW : SOURCE_CI_WORKFLOW);
+  if (qualification) {
+    assert.equal(service, "course");
+    assert.equal(workflow.path, PRIVATE_QUALIFICATION_WORKFLOW);
+    assert.ok(["release.candidate.json", "compatibility-proof.json"].includes(subjectName));
+    assert.equal(historical, false);
+  } else if (service === "frontend") {
+    assert.ok([SOURCE_WORKFLOW, PRIVATE_FRONTEND_WORKFLOW].includes(workflow.path));
+    if (historical) assert.equal(workflow.path, SOURCE_WORKFLOW);
+  } else assert.equal(workflow.path, SOURCE_CI_WORKFLOW);
   assert.equal(privateRepository, service !== "frontend");
   assert.equal(workflow.ref, githubMain);
   assert.ok(isRevision(workflow.commit) && isGithubId(workflow.runId) && isGithubId(workflow.attempt));
@@ -135,7 +147,8 @@ export function assertOfflineImageAttestation(entries, { workflow, subjectName, 
   assert.equal(certificate.sourceRepositoryRef, githubMain);
   assert.equal(certificate.runnerEnvironment, "github-hosted");
   assert.equal(certificate.sourceRepositoryVisibilityAtSigning, privateRepository ? "private" : "public");
-  if (privateRepository) assert.equal(certificate.buildTrigger, "push");
+  if (privateRepository) assert.equal(certificate.buildTrigger, qualification ? "workflow_dispatch" : "push");
+  else if (workflow.path === PRIVATE_FRONTEND_WORKFLOW) assert.equal(certificate.buildTrigger, "workflow_dispatch");
 }
 
 function privateBundle(bundleBytes) {
@@ -187,7 +200,34 @@ function checkOfflineAttestation(subject, bundle, options, trust) {
     const output = execFileSync("gh", offlineAttestationArguments(paths, options),
       { env, timeout: 20_000, maxBuffer: 2_000_000, stdio: ["ignore", "pipe", "ignore"] });
     assertOfflineImageAttestation(parse(output), options);
+    return output;
   } finally { rmSync(directory, { force: true, recursive: true }); }
+}
+
+export function verifyPrivateImageIndexEvidence({ component, workflow, index, bundle, digest, trust }) {
+  assert.ok(ARTIFACT_COMPONENTS.includes(component) && component.source !== "frontend");
+  assert.equal(workflow.repository, SOURCE_REPOSITORIES[component.source]);
+  assert.equal(artifactHash(index), digest);
+  assertRegistryPlatform(index);
+  const document = parse(index);
+  assert.equal(document.schemaVersion, 2);
+  assert.ok(["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"].includes(document.mediaType));
+  assert.ok(document.manifests.length === 2 && document.manifests.every(row => isArtifactDigest(row.digest)));
+  validatePinnedRoot(trust?.private);
+  return checkOfflineAttestation(index, bundle, { workflow, subjectName: qualifiedRepository(component), digest,
+    privateRepository: true }, trust);
+}
+
+export function verifyFrontendImageIndexEvidence({ component, workflow, index, bundle, digest, trust }) {
+  assert.ok(ARTIFACT_COMPONENTS.includes(component) && component.source === "frontend");
+  assert.equal(workflow.repository, SOURCE_REPOSITORIES.frontend);
+  assert.equal(workflow.path, PRIVATE_FRONTEND_WORKFLOW);
+  assertRegistryPlatform(index);
+  const document = parse(index);
+  assert.equal(document.schemaVersion, 2);
+  assert.ok(document.manifests.length === 2 && document.manifests.every(row => isArtifactDigest(row.digest)));
+  validatePinnedRoot(trust?.public);
+  return checkOfflineAttestation(index, bundle, { workflow, subjectName: qualifiedRepository(component), digest }, trust);
 }
 
 function verifyManifest(record, bundleFile, expectedHash, trust, historical = false, paired) {
@@ -199,7 +239,8 @@ function verifyManifest(record, bundleFile, expectedHash, trust, historical = fa
     for (const component of ARTIFACT_COMPONENTS) canonicalDigest(manifest.artifacts[component.key].image, artifactRepository(component));
     assert.equal(manifest.releaseId, `p1-${manifest.buildWorkflow.runId}-${manifest.buildWorkflow.attempt}`);
   } else validatePrivateImageManifest(manifest);
-  const workflow = { ...manifest.buildWorkflow, path: SOURCE_WORKFLOW };
+  const qualification = !historical && manifest.qualificationWorkflow;
+  const workflow = qualification || { ...manifest.buildWorkflow, path: SOURCE_WORKFLOW };
   let pairedDigest;
   if (paired !== undefined) {
     assert.ok(historical);
@@ -213,7 +254,8 @@ function verifyManifest(record, bundleFile, expectedHash, trust, historical = fa
     pairedDigest = paired.expectedHash;
   }
   checkOfflineAttestation(bytes, readArtifactEvidence(bundleFile),
-    { subjectName: "release.candidate.json", digest: expectedHash, workflow, historical, pairedDigest }, trust);
+    { subjectName: "release.candidate.json", digest: expectedHash, workflow, historical, pairedDigest,
+      qualification: Boolean(qualification), privateRepository: Boolean(qualification) }, trust);
   return manifest;
 }
 
@@ -250,8 +292,16 @@ export function verifyOfflinePrivateManifest({ file, bundle, expectedHash, trust
     const verification = readPinned(join(evidence, local + "-verification.json"), artifact.verificationSha256);
     const runtimeReceipt = parse(readPinned(join(evidence, local + "-runtime", "verification.json"), artifact.runtimeVerificationSha256));
     assert.equal(runtimeReceipt.image?.Id, artifact.localImageId, "Scan and harness must use the same image");
-    assertBuilderSource(parse(provenance), candidate.sources[service].repository, candidate.sources[service].commit);
-    assertSbom(parse(sbom));
+    if (service === "frontend" && !candidate.qualificationWorkflow) {
+      assertBuilderSource(parse(provenance), candidate.sources[service].repository, candidate.sources[service].commit);
+      assertSbom(parse(sbom));
+    } else {
+      const manifest = readArtifactEvidence(join(evidence, local + "-buildkit-manifest.json"));
+      const blobs = new Map([[artifactHash(provenance), provenance], [artifactHash(sbom), sbom]]);
+      readPrivateBuildkitEvidence(index, { repository: artifact.producer.workflow.repository,
+        commit: artifact.producer.sourceCommit, kind: service === "frontend" ? local : component.sourceBound ? "migration" : "runtime" },
+      () => manifest, digest => blobs.get(digest));
+    }
     assertOfflineImageAttestation(parse(verification), options);
     checkOfflineAttestation(index, bundle, options, trust);
     verifyArtifactRuntime(evidence, sourceRoot, component, artifact.image);
@@ -302,8 +352,10 @@ export function verifyOfflinePrivateRollback({ current, previous, compatibilityF
   const checked = verifyOfflinePrivateManifest({ ...current, trust });
   const predecessor = verifyOfflineHistoricalManifest({ ...previous, trust });
   const proofBytes = readPinned(compatibilityFile, compatibilityHash);
+  const qualification = checked.candidate.qualificationWorkflow;
   checkOfflineAttestation(proofBytes, readArtifactEvidence(compatibilityBundle), {
-    subjectName: "compatibility-proof.json", digest: compatibilityHash, workflow: checked.candidate.buildWorkflow,
+    subjectName: "compatibility-proof.json", digest: compatibilityHash, workflow: qualification ?? checked.candidate.buildWorkflow,
+    qualification: Boolean(qualification), privateRepository: Boolean(qualification),
   }, trust);
   const proof = parse(proofBytes);
   const rollbackImages = checkMixedNamespaceRollback(checked.candidate, predecessor, proof,

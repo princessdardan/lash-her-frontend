@@ -15,8 +15,11 @@ const { values: args } = parseArgs({ options: {
   "source-root": { type: "string" }, candidate: { type: "string" }, "rollback-candidate": { type: "string" },
   "docker-host": { type: "string" }, output: { type: "string" },
   "cached-only": { type: "boolean" },
+  "private-images": { type: "boolean" },
 } });
 const cachedOnly = args["cached-only"] === true;
+const privateImages = args["private-images"] === true;
+if (privateImages && !cachedOnly) throw new Error("Private compatibility requires a cached isolated runner");
 if (!["source-root", "candidate", "rollback-candidate", "docker-host", "output"].every(name => args[name]) ||
   !args["docker-host"]?.startsWith("unix://") || existsSync(args.output)) throw new Error("Explicit source/candidates/local socket and new receipt required");
 const root = resolve(args["source-root"]);
@@ -29,8 +32,13 @@ if (execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" })
 execFileSync("git", ["-C", root, "diff", "--quiet", "HEAD"]);
 const { privateTlsPolicies } = await import(join(root, "ops/platform/configuration.mjs"));
 const component = { gateway: "gateway", "course-runtime": "courseRuntime", "course-migration": "courseMigration", "community-runtime": "communityRuntime", "community-migration": "communityMigration" };
-for (const candidate of [selected, previous]) for (const key of Object.values(component)) {
-  if (!/^ghcr\.io\/princessdardan\/lash-her-platform-[a-z-]+@sha256:[a-f0-9]{64}$/u.test(candidate.images?.[key] ?? "")) throw new Error("Immutable reviewed images required");
+for (const candidate of [selected, previous]) for (const [name, key] of Object.entries(component)) {
+  const namespace = privateImages && candidate === selected && key !== "gateway" ? "private" : "platform";
+  const prefix = `ghcr.io/princessdardan/lash-her-${namespace}-${name}@sha256:`;
+  const reference = candidate.images?.[key];
+  if (typeof reference !== "string" || !reference.startsWith(prefix) || !/^(?!0+$)[a-f0-9]{64}$/u.test(reference.slice(prefix.length))) {
+    throw new Error("Immutable reviewed images required");
+  }
 }
 const postgresImage = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6";
 const runId = randomUUID();
@@ -286,6 +294,16 @@ try {
       run("docker", [...composeArgs.slice(2), "-f", join(directory, "gateway-daemon.yaml"), "up", "--pull", "never", "-d", "--no-deps", "gateway"]);
       await waitFor("replacement gateway daemon health", () => spawnSync("docker", [...composeArgs, "exec", "-T", "gateway", "node", "-e", "fetch('http://127.0.0.1:9100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], { env: environment, stdio: "ignore" }).status === 0);
     }
+    const stopReadyImages = privateImages ? services.map(service => {
+      const id = compose(["ps", "-q", service], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim();
+      const observed = JSON.parse(run("docker", ["inspect", "--format",
+        '{"containerId":{{json .Id}},"reference":{{json .Config.Image}},"running":{{json .State.Running}}}', id],
+      { stdio: ["ignore", "pipe", log] }).stdout);
+      const first = runningImages.find(value => value.service === service);
+      if (observed.running !== true || observed.reference !== first.reference ||
+        (service !== "gateway" && observed.containerId !== first.containerId)) throw new Error("Published terminal running set changed");
+      return { service, ...observed };
+    }) : runningImages;
     const beforeStop = Date.now();
     compose(["stop", "-t", "30", ...services]);
     const statuses = services.map((service) => {
@@ -293,13 +311,14 @@ try {
       const stopped = JSON.parse(run("docker", ["inspect", "--format",
         '{"reference":{{json .Config.Image}},"state":{{json .State}}}', id], { stdio: ["ignore", "pipe", log] }).stdout);
       const state = stopped.state;
-      const running = runningImages.find(instance => instance.service === service);
-      if (stopped.reference !== running.reference || (service !== "gateway" && id !== running.containerId))
+      const running = stopReadyImages.find(instance => instance.service === service);
+      if (stopped.reference !== running.reference || ((privateImages || service !== "gateway") && id !== running.containerId))
         throw new Error("Published stopping image differs from the reviewed round");
       return { service, containerId: id, reference: stopped.reference, running: state.Running, exitCode: state.ExitCode, oomKilled: state.OOMKilled,
         startedAt: state.StartedAt, finishedAt: state.FinishedAt };
     });
-    rounds.at(-1).gracefulStop = { durationMs: Date.now() - beforeStop, processes: statuses };
+    rounds.at(-1).gracefulStop = { durationMs: Date.now() - beforeStop, processes: statuses,
+      ...(privateImages ? { observedRunning: stopReadyImages } : {}) };
     const failed = statuses.filter((state) => state.running || state.exitCode !== 0 || state.oomKilled);
     if (failed.length) throw new Error(`Process failed graceful stop: ${failed.map((state) => state.service).join(",")}`);
   }

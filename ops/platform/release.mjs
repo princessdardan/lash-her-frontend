@@ -4,7 +4,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } fro
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertCompatibilityReviewRecord, compatibilityReviewFile } from "../../scripts/api-contract-compatibility-review.mjs";
-import { hasCandidateSourceApproval, isGithubId, isRevision, SOURCE_REPOSITORIES, validContractRevisions } from "./source-policy.mjs";
+import { hasCandidateSourceApproval, isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL,
+  PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, validContractRevisions } from "./source-policy.mjs";
 import { decodeQualificationTargetJson, parseQualificationTargetProfileRef, QualificationTargetProfileError,
   requireQualificationTargetProfile, resolveQualificationTargetProfile,
   STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
@@ -52,6 +53,15 @@ function profiledCandidateCarriers(value) {
     value?.approval, ...(value?.frontendMigration === undefined ? [] : [value.frontendMigration])];
 }
 
+function hasPrivateCandidateAuthority(value) {
+  const workflow = value.qualificationWorkflow, approval = value.sourceApproval;
+  return workflow?.repository === SOURCE_REPOSITORIES.course && workflow.path === PRIVATE_QUALIFICATION_WORKFLOW &&
+    workflow.ref === "refs/heads/main" && isRevision(workflow.commit) && workflow.commit === value.sources?.course?.commit &&
+    isGithubId(workflow.runId) && workflow.attempt === "1" && approval?.mode === PRIVATE_QUALIFICATION_APPROVAL &&
+    approval.operatorGithubUserId === SOURCE_OPERATOR_ID && approval.runId === workflow.runId && approval.runAttempt === 1 &&
+    value.buildWorkflow?.path === PRIVATE_FRONTEND_WORKFLOW;
+}
+
 function validatePlatformManifest(value, expectedQualificationTargetProfile, offlinePrivate = false) {
   const failures = [];
   const require = (condition, message) => { if (!condition) failures.push(message); };
@@ -84,7 +94,7 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile, off
       value.frontendMigration?.contractPhase === "p2" && value.frontendMigration.phase2ContractManifestSha256 === value.phase2ContractManifestSha256,
     "Phase 2 contract artifact binding required");
   }
-  require(hasCandidateSourceApproval(value) &&
+  require((offlinePrivate && Object.hasOwn(value, "qualificationWorkflow") ? hasPrivateCandidateAuthority(value) : hasCandidateSourceApproval(value)) &&
     typeof value.sourceApproval?.runId === "string" && /^[1-9][0-9]{0,19}$/u.test(value.sourceApproval.runId) &&
     Number.isSafeInteger(value.sourceApproval?.runAttempt) && value.sourceApproval.runAttempt > 0 &&
     Number.isFinite(Date.parse(value.sourceApproval?.verifiedAt)), "Operator dispatch and CI evidence required");
@@ -157,7 +167,8 @@ function validateQualifiedStagingCandidate(value, expectedProfile, offlinePrivat
   const { buildWorkflow, sourceApproval, integration, approval, migrations, recovery, scheduler, staging } = value;
   if (value.environment !== "staging" || value.contractPhase !== "p2" || buildWorkflow?.repository !== "princessdardan/lash-her-frontend" ||
       buildWorkflow?.ref !== "refs/heads/main" || buildWorkflow.commit !== value.sources.frontend.commit ||
-      buildWorkflow.runId !== sourceApproval.runId || buildWorkflow.attempt !== String(sourceApproval.runAttempt) ||
+      (!(offlinePrivate && Object.hasOwn(value, "qualificationWorkflow")) &&
+        (buildWorkflow.runId !== sourceApproval.runId || buildWorkflow.attempt !== String(sourceApproval.runAttempt))) ||
       integration?.state !== "passed" || !digest(integration.reportSha256) || !digest(integration.frontendMigrationRehearsalSha256)) {
     failures.push("Qualified staging candidate build required");
   }

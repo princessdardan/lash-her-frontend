@@ -40,10 +40,11 @@ export async function verifyCoordinatorRun(api, context) {
 
 // Exact revisions and current successful CI are required even when native
 // branch protections are unavailable. Record protection without requiring it.
-export async function inspectSourceRevisions({ branch, revisions, api, automatic = false }) {
-  if (branch !== "main" || !Object.keys(SOURCE_REPOSITORIES).every((name) => isRevision(revisions?.[name]))) throw new Error("Exact source revisions required");
+export async function inspectSourceRevisions({ branch, revisions, api, automatic = false, frontendOnly = false }) {
+  const repositories = frontendOnly ? [["frontend", SOURCE_REPOSITORIES.frontend]] : Object.entries(SOURCE_REPOSITORIES);
+  if (branch !== "main" || !repositories.every(([name]) => isRevision(revisions?.[name]))) throw new Error("Exact source revisions required");
   const sources = {};
-  for (const [name, repository] of Object.entries(SOURCE_REPOSITORIES)) {
+  for (const [name, repository] of repositories) {
     const sha = revisions[name], sourceBranch = sourceBranchFor(name, branch);
     const metadata = await api(`/repos/${repository}`);
     if (metadata.full_name !== repository || String(metadata.id) !== SOURCE_REPOSITORY_IDS[name] || String(metadata.owner?.id) !== SOURCE_OPERATOR_ID ||

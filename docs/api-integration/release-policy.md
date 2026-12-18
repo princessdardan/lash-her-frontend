@@ -70,7 +70,7 @@ The offline validator in `ops/platform/private-image-evidence.mjs` accepts only 
 
 The offline mixed-namespace rollback check verifies the signed historical predecessor with its original public references, then verifies the signed compatibility proof bound to both manifest digests. It uses the existing owned recovery checks and also requires the exact stopped container identities to match the running set in each round. Historical two-subject attestations require the original signed media pair. The offline check accepts the same gateway digest for both sides when the API runtime digests differ.
 
-Completing the migration requires an isolated private six-image qualification lane, verified read-only access for its workers and approved hosts, and a reviewed handoff to the staging and production consumers. That lane must produce the signed compatibility proof and rehearse staging and rollback before activation. The historical public workflow stays blocked for new API publication.
+The draft [private qualification runbook](private-release-qualification.md) describes the frontend-only producer, private proof and credential-free OCI delivery. Completing the migration requires an installed private qualification workflow, scoped package reads, a signed compatibility proof and an isolated staging rehearsal. The historical public workflow stays blocked for new API publication.
 
 ### Native libc runtime scope
 

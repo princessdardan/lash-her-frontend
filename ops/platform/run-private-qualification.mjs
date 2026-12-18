@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, sourceDirectory } from "./artifact-build-inputs.mjs";
+import { readArtifactEvidence } from "./artifact-reuse.mjs";
+import { collectFrontendReleaseEvidence } from "./collect-frontend-release-evidence.mjs";
+import { collectPrivateApiEvidence } from "./collect-private-api-evidence.mjs";
+import { phase2ContractManifestBinding } from "./release.mjs";
+import { verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
+import { validateOfflineTrustRoots, verifyFrontendImageIndexEvidence, verifyOfflineHistoricalManifest, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
+import { privateRegistryReader } from "./private-registry-evidence.mjs";
+import { githubSourceApi, readBoundedJson } from "./release-inputs.mjs";
+import { privateSigningContext } from "./sign-private-candidate.mjs";
+import { verifySourceCheckouts } from "./source-checkout.mjs";
+
+const recoveryPostgres = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6";
+
+export function qualificationDockerHost({ DOCKER_HOST: host, PRIVATE_QUALIFICATION_DOCKER_SOCKET: expected, RUNNER_TEMP: temp }) {
+  const normalize = value => value?.startsWith("unix:///") ? value.slice("unix://".length) : value;
+  const socket = normalize(host);
+  assert.ok(socket?.startsWith("/") && socket === normalize(expected));
+  const runner = realpathSync(temp);
+  assert.ok(realpathSync(socket).startsWith(`${runner}/qualification-docker/`) && lstatSync(socket).isSocket(),
+    "Isolated runner Docker socket required");
+  return `unix://${socket}`;
+}
+
+function cleanEnvironment(dockerConfig) {
+  const dockerHost = qualificationDockerHost(process.env);
+  const permitted = ["PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "LANG", "SYSTEMROOT", "CI"];
+  return { ...Object.fromEntries(permitted.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])),
+    DOCKER_CONFIG: dockerConfig, DOCKER_HOST: dockerHost, TRIVY_LIST_ALL_PKGS: "true", TRIVY_IMAGE_SRC: "docker" };
+}
+
+function run(program, args, cwd, env) {
+  return execFileSync(program, args, { cwd, env, timeout: 180 * 60_000, maxBuffer: 16_000_000, stdio: ["ignore", "pipe", "ignore"] });
+}
+
+function requireContainerd(frontend, env) {
+  const version = run("docker", ["version", "--format", "{{.Client.Version}}/{{.Server.Version}}"], frontend, env).toString("utf8").trim();
+  assert.equal(version, "29.4.0/29.4.0");
+  const driver = JSON.parse(run("docker", ["info", "--format", "{{json .DriverStatus}}"], frontend, env));
+  assert.ok(driver.some(([key, value]) => key === "driver-type" && value === "io.containerd.snapshotter.v1"), "Containerd image store required");
+}
+
+function publishedPackages(token) {
+  assert.ok(typeof token === "string" && token.length > 0);
+  return async name => readBoundedJson(await fetch(`https://api.github.com/users/princessdardan/packages/container/${name}`, {
+    redirect: "error", signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json", "x-github-api-version": "2026-03-10" },
+  }), 128_000);
+}
+
+function fileFor(evidence, name) { return join(evidence, name); }
+
+async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust }) {
+  const api = githubSourceApi(process.env.PRIVATE_QUALIFICATION_SOURCE_TOKEN);
+  const inputs = { api, revisions: config.revisions, frontendWorkflow: config.frontendWorkflow, qualificationWorkflow };
+  const authority = await verifyPrivateQualificationInputs(inputs);
+  const frontend = sourceDirectory(sourceRoot, "frontend");
+  const docker = cleanEnvironment(dockerConfig);
+  requireContainerd(frontend, docker);
+  const { phase2ContractRevisions } = phase2ContractManifestBinding(frontend, { requireReleased: true });
+  verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
+  mkdirSync(evidence, { mode: 0o700 });
+  const published = collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust,
+    publicAttestationToken: process.env.PRIVATE_QUALIFICATION_PUBLIC_ATTESTATION_TOKEN });
+  const registry = privateRegistryReader(realpathSync(dockerConfig));
+  for (const service of ["course", "community"]) {
+    const output = fileFor(evidence, `${service}-publication`);
+    const record = await collectPrivateApiEvidence({ service, commit: config.revisions[service], output, trust, api,
+      packageMetadata: publishedPackages(process.env.PRIVATE_QUALIFICATION_PACKAGES_READ_TOKEN), run: registry });
+    assert.deepEqual(record.authority.workflow, authority.producers[service]);
+    for (const component of ARTIFACT_COMPONENTS.filter(item => item.source === service)) {
+      const artifact = record.artifacts[component.key];
+      published[component.key] = artifact.image;
+      for (const [kind, digest] of Object.entries(artifact.files)) {
+        const name = `${component.local}-${kind}.json`;
+        assert.equal(artifactHash(readArtifactEvidence(join(output, name))), digest);
+        copyFileSync(join(output, name), fileFor(evidence, name));
+      }
+    }
+  }
+  assert.deepEqual(await verifyPrivateQualificationInputs(inputs), authority);
+  // Authenticate only the bounded index pulls. The raw Docker credential is
+  // absent when any checked-out application code, image or scan runs.
+  const previous = verifyOfflineHistoricalManifest({ ...config.predecessor, trust });
+  const predecessorRuntime = ["gateway", "courseRuntime", "communityRuntime"].map(key => previous.artifacts[key].image);
+  for (const image of [...new Set([...Object.values(published), ...predecessorRuntime, recoveryPostgres])]) run("docker", ["pull", "--platform", ARTIFACT_PLATFORM, image], frontend,
+    docker);
+  writeFileSync(fileFor(evidence, "verified-pulls.json"), JSON.stringify({ authority, images: published }) + "\n", { flag: "wx", mode: 0o600 });
+}
+
+function requireCachedImages({ config, evidence, frontend, env, qualificationWorkflow, sourceRoot, trust }) {
+  requireContainerd(frontend, env);
+  const { authority, images: selected } = JSON.parse(readArtifactEvidence(fileFor(evidence, "verified-pulls.json")));
+  assert.deepEqual(authority.qualificationWorkflow, qualificationWorkflow);
+  assert.deepEqual(authority.producers.frontend, config.frontendWorkflow);
+  assert.deepEqual(Object.fromEntries(Object.entries(authority.sources).map(([service, source]) => [service, source.commit])), config.revisions);
+  const { phase2ContractRevisions } = phase2ContractManifestBinding(frontend, { requireReleased: true });
+  verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
+  assert.deepEqual(Object.keys(selected).sort(), ARTIFACT_COMPONENTS.map(item => item.key).sort());
+  for (const component of ARTIFACT_COMPONENTS) {
+    const image = selected[component.key];
+    const { local, source } = component;
+    const publicImage = source === "frontend";
+    const repository = publicImage ? `lash-her-platform-${local}` : `lash-her-private-${local}`;
+    const index = readArtifactEvidence(fileFor(evidence, `${local}-index.json`));
+    const digest = artifactHash(index);
+    assert.equal(image, `ghcr.io/princessdardan/${repository}@${digest}`);
+    const verify = publicImage ? verifyFrontendImageIndexEvidence : verifyPrivateImageIndexEvidence;
+    const workflow = authority.producers[source];
+    assert.equal(workflow.commit, config.revisions[source]);
+    verify({ component, workflow, index, digest, trust, bundle: readArtifactEvidence(fileFor(evidence, `${local}-bundle.json`)) });
+    const [observed] = JSON.parse(run("docker", ["image", "inspect", image], frontend, env));
+    assert.ok(observed.RepoDigests?.includes(image) && observed.Os === "linux" && observed.Architecture === "amd64");
+  }
+  return selected;
+}
+
+function privateScans({ sourceRoot, evidence, emptyConfig, ...binding }) {
+  const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
+  const images = requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
+  for (const component of ARTIFACT_COMPONENTS) {
+    const local = component.local, image = images[component.key];
+    const raw = fileFor(evidence, `${local}-raw-scan.json`), output = fileFor(evidence, `${local}-runtime`);
+    run("trivy", ["image", "--image-src", "docker", "--format", "json", "--exit-code", "0", "--output", raw, image], frontend, env);
+    const root = sourceDirectory(sourceRoot, component.source);
+    const verify = join(root, component.source === "frontend" ? "ops/gateway/runtime/verify.mjs" : "ops/runtime/verify.mjs");
+    run(process.execPath, [verify, image, raw, output], root,
+      { ...env, ...(component.key === "frontendMigration" ? { FRONTEND_RUNTIME_IMAGE: "migration" } : {}) });
+    copyFileSync(join(output, "scan.json"), fileFor(evidence, `${local}-scan.json`));
+  }
+}
+
+function privateHarness({ sourceRoot, evidence, emptyConfig, ...binding }) {
+  const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
+  const images = requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
+  for (const { key, local } of ARTIFACT_COMPONENTS) {
+    run("docker", ["image", "tag", images[key], `lash-her-${local}:p1-local`], frontend, env);
+  }
+  const report = run(process.execPath, [join(frontend, "ops/platform/local-harness.mjs"), "--phase", "p2", "--docker-host", env.DOCKER_HOST], frontend, env);
+  writeFileSync(fileFor(evidence, "container-harness.json"), report, { mode: 0o600, flag: "wx" });
+
+  const testImage = `lash-her-frontend-migration:private-postgres18-${process.env.GITHUB_RUN_ID}`;
+  run("docker", ["build", "--builder", "default", "-f", "ops/platform/Dockerfile.frontend-migration-test",
+    "--build-arg", "MIGRATION_IMAGE=lash-her-frontend-migration:p1-local", "-t", testImage, "ops/platform"], frontend, env);
+  const paths = ["ops/platform", "ops/staging/first-release.json", "drizzle", "node_modules", "src", "scripts", "tsconfig.json",
+    "package.json", "contracts/api-integration/v1", "contracts/api-integration/p2-candidate", "contracts/api-integration/course-dispute-resolution.json",
+    ...["routes.json", "assessment-attempt.mjs", "lesson-resume-position.mjs", "staging-owner-authoring.mjs",
+      "staging-owner-authoring-fixture.json", "staging-review-community.mjs", "staging-review-notifications.mjs"].map(file => `ops/gateway/${file}`)];
+  const migration = run("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+    "--security-opt", "no-new-privileges", "--memory", "1g", "--pids-limit", "256", "--shm-size", "256m",
+    "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
+    "--env", `FRONTEND_MIGRATION_IMAGE_DIGEST=${images.frontendMigration.split("@")[1]}`,
+    ...paths.flatMap(path => ["--mount", `type=bind,src=${join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env);
+  const result = JSON.parse(migration);
+  assert.equal(result.status, "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS");
+  assert.equal(result.providerTouched, false);
+  writeFileSync(fileFor(evidence, "frontend-migration-rehearsal.json"), migration, { mode: 0o600, flag: "wx" });
+  const previous = verifyOfflineHistoricalManifest({ ...binding.config.predecessor, trust: binding.trust });
+  const selected = fileFor(evidence, "recovery-selected.json"), predecessor = fileFor(evidence, "recovery-predecessor.json");
+  writeFileSync(selected, JSON.stringify({ releaseId: `p1-${binding.qualificationWorkflow.runId}-1`, contractPhase: "p2",
+    sources: binding.config.revisions, images }), { flag: "wx", mode: 0o600 });
+  writeFileSync(predecessor, JSON.stringify({ releaseId: previous.releaseId, contractPhase: previous.contractPhase,
+    images: Object.fromEntries(Object.entries(previous.artifacts).map(([key, entry]) => [key, entry.image])) }), { flag: "wx", mode: 0o600 });
+  run(process.execPath, [join(frontend, "ops/platform/published-recovery-harness.mjs"), "--source-root", frontend,
+    "--docker-host", env.DOCKER_HOST, "--candidate", selected, "--rollback-candidate", predecessor,
+    "--output", fileFor(evidence, "private-harness-compatibility.json"), "--cached-only", "--private-images"], frontend, env);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    assert.equal(process.argv.length, 7);
+    const [phase, input, sourceRoot, evidence, dockerConfig] = process.argv.slice(2);
+    const qualificationWorkflow = privateSigningContext(process.env);
+    const config = JSON.parse(readArtifactEvidence(input));
+    const trust = Object.fromEntries(["public", "private"].map(kind => [kind,
+      { bytes: readArtifactEvidence(config.roots[kind].path), sha256: config.roots[kind].sha256 }]));
+    validateOfflineTrustRoots(trust);
+    if (phase === "collect-and-pull") {
+      await prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust });
+    } else {
+      assert.equal(readdirSync(dockerConfig).length, 0, "An empty Docker configuration is required for qualification execution");
+      const args = { sourceRoot, evidence, emptyConfig: dockerConfig, config, qualificationWorkflow, trust };
+      if (phase === "scan") privateScans(args);
+      else if (phase === "exercise") privateHarness(args);
+      else throw new Error("Unknown qualification step");
+    }
+    process.stdout.write(`Private qualification step passed (${phase})\n`);
+  } catch {
+    process.stderr.write("Private qualification step refused\n");
+    process.exitCode = 1;
+  }
+}

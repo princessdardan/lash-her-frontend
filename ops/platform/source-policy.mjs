@@ -7,6 +7,9 @@ export const SOURCE_REPOSITORY_IDS = Object.freeze({ frontend: "1114139712", cou
 export const SOURCE_OPERATOR_ID = "8996309";
 export const SOURCE_WORKFLOW = ".github/workflows/platform-artifacts.yml";
 export const SOURCE_CI_WORKFLOW = ".github/workflows/ci.yml";
+export const PRIVATE_QUALIFICATION_WORKFLOW = ".github/workflows/private-release-qualification.yml";
+export const PRIVATE_FRONTEND_WORKFLOW = ".github/workflows/frontend-release-images.yml";
+export const PRIVATE_QUALIFICATION_APPROVAL = "private-operator-dispatch";
 export const SOURCE_DISPATCH_TYPE = "source-ci-passed";
 export const REQUIRED_SOURCE_JOBS = Object.freeze({
   frontend: ["frontend-operator-migrations", "gateway-and-platform", "application-scope", "quality-and-unit", "database",

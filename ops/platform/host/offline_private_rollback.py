@@ -21,7 +21,18 @@ def require_stopped_identities(rows):
         return result
 
     for round_value in rows:
-        if identities(round_value["runningImages"]) != identities(round_value["gracefulStop"]["processes"]):
+        tested = identities(round_value["runningImages"])
+        observed = round_value["gracefulStop"].get("observedRunning")
+        if observed is not None:
+            running = identities(observed)
+            if (not all(record.get("running") is True for record in observed)
+                    or {(service, reference) for service, _, reference in tested}
+                    != {(service, reference) for service, _, reference in running}
+                    or {item for item in tested if item[0] != "gateway"} != {item for item in running if item[0] != "gateway"}):
+                raise ValueError("The observed terminal set must preserve the tested images and other running identities")
+        else:
+            running = tested
+        if running != identities(round_value["gracefulStop"]["processes"]):
             raise ValueError("The stopped identities must match the running set")
 
 
