@@ -102,3 +102,61 @@ test("producer checks the exact OCI descriptor chain, target and packaged Node r
   pack("amd64", { ...evidence, nodeSha256: "a".repeat(64) });
   assert.throws(() => inspectSharedNodeLayout(root, lock));
 });
+
+test("draft verification exercises the CI selector anonymously and requires the actual binary", t => {
+  const root = mkdtempSync(join(tmpdir(), "shared-node-context-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runtime = join(root, "ops/gateway/runtime");
+  const scripts = join(root, "scripts/release-qualification");
+  const bin = join(root, "bin");
+  for (const directory of [runtime, scripts, bin]) mkdirSync(directory, { recursive: true });
+  const localRecipe = join(root, "ops/gateway/Dockerfile");
+  copyFileSync(recipe, localRecipe);
+  const { files, lock, inputs } = nativeNodeInputs(recipe, here);
+  for (const file of [...files, "shared-node.mjs"]) copyFileSync(join(here, file), join(runtime, file));
+  const script = join(scripts, "check-shared-node-context.mjs");
+  copyFileSync(new URL("./check-shared-node-context.mjs", import.meta.url), script);
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const manifest = Buffer.from('{"test":"immutable test object"}');
+  const node = Buffer.from("synthetic Node");
+  const nodeSha256 = hash(node);
+  const image = "ghcr.io/princessdardan/lash-her-patched-node-runtime@sha256:" + hash(manifest);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const receipt = Buffer.from(JSON.stringify({ version: 1, platform: "linux/amd64", inputs, nodeSha256, image }));
+  writeFileSync(join(runtime, "shared-node-authority.pub"), publicKey.export({ type: "spki", format: "pem" }));
+  writeFileSync(join(runtime, "shared-node.pin.json"), JSON.stringify({ receipt: receipt.toString("base64"),
+    signature: sign(null, receipt, privateKey).toString("base64") }));
+  writeFileSync(join(bin, "manifest"), manifest);
+  writeFileSync(join(bin, "node"), node);
+  writeFileSync(join(bin, "node.json"), JSON.stringify({ version: 1, inputs: lock, nodeSha256 }));
+  writeFileSync(join(bin, "docker"), `#!/bin/bash
+set -euo pipefail
+case "$*" in
+  "context inspect") printf '%s' '[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]';;
+  "buildx imagetools inspect --raw ${image}") test ! -e "$DOCKER_CONFIG/config.json"; cat "$(/usr/bin/dirname "$0")/manifest";;
+  "buildx build "*)
+    test ! -e "$DOCKER_CONFIG/config.json"
+    output=
+    while (( $# )); do
+      case "$1" in
+        --build-context) test "$2" = "node-runtime=docker-image://${image}"; shift;;
+        --output) output=${"$"}{2#type=local,dest=}; shift;;
+      esac
+      shift
+    done
+    test -n "$output"
+    mkdir "$output"
+    cp "$(/usr/bin/dirname "$0")/node" "$(/usr/bin/dirname "$0")/node.json" "$output/"
+    ;;
+  *) exit 11;;
+esac
+`, { mode: 0o755 });
+  const run = () => execFileSync(process.execPath, [script, localRecipe],
+    { env: { PATH: bin + ":/usr/bin:/bin" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  assert.match(run(), /Using the signed shared Node image/u);
+  writeFileSync(join(bin, "node"), "substituted Node");
+  assert.throws(run);
+  writeFileSync(join(bin, "manifest"), "substituted manifest");
+  writeFileSync(join(bin, "node"), node);
+  assert.throws(run);
+});
