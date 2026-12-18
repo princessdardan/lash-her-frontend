@@ -75,6 +75,7 @@ export function createGateway(input, options = {}) {
   const counters = { requests: 0, rejected: 0, upstream_failures: 0 };
   const server = createServer({
     key: readFileSync(config.tlsKeyFile), cert: readFileSync(config.tlsCertFile),
+    ...(config.ephemeralClientCaFile ? { ca: readFileSync(config.ephemeralClientCaFile), requestCert: true, rejectUnauthorized: true } : {}),
     minVersion: "TLSv1.2", maxHeaderSize: 24 * 1024,
     headersTimeout: 5000, requestTimeout: 10_000, connectionsCheckingInterval: 1000,
   }, (req, res) => {
@@ -125,6 +126,9 @@ export function createGateway(input, options = {}) {
         names.add(name);
       }
       if (req.headers.host !== config.publicHost || (req.socket.servername && req.socket.servername !== config.publicHost.split(":")[0])) return refuse(421, "invalid_host");
+      if (config.ephemeralCourseSlug && (req.method !== "GET" || req.url !== `/course/v1/courses/${config.ephemeralCourseSlug}`)) {
+        return refuse(404, "route_not_allowed");
+      }
       const applicationSelection = req.headers[COMMUNITY_APPLICATION_HEADER];
       if (applicationSelection !== undefined && applicationSelection !== "1") return refuse(400, "invalid_route_selection");
       const communityApplication = applicationSelection === "1";

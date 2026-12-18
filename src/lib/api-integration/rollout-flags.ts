@@ -1,4 +1,5 @@
 import "server-only";
+import { ephemeralFrontend } from "@/lib/env/ephemeral-frontend.mjs";
 
 /** Each integration capability rolls out independently of the legacy site. */
 export const INTEGRATION_ROLLOUT_FLAGS = Object.freeze({
@@ -23,6 +24,7 @@ export class IntegrationFeatureDisabledError extends Error {
 }
 
 export function isIntegrationFeatureEnabled(feature: IntegrationFeature): boolean {
+  if (ephemeralFrontend) return feature === "courseReads";
   // Dynamic server-only reads avoid NEXT_PUBLIC/build-time flag inlining. An
   // unknown name or malformed value must never enable a capability.
   return Object.hasOwn(INTEGRATION_ROLLOUT_FLAGS, feature)

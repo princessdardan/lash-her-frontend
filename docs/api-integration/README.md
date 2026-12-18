@@ -14,7 +14,7 @@ Start with the [current checkpoint](current-state.md) for production and rollbac
 
 Older release packets describe their own deployment and time window. Do not replay a completed migration, switch, role handoff or approval. Confirm the current topology and writer before operating on a shared target.
 
-See the [automatic candidate setup](automatic-release-coordination-setup.md) for the GitHub settings and activation order for Phase 1.
+See the [automatic candidate setup](automatic-release-coordination-setup.md) for the GitHub settings and activation order for Phase 1 and [ephemeral staging](ephemeral-staging.md) for the disabled Phase 3 workflow and its synthetic test scope.
 
 ## Change and handoff discipline
 

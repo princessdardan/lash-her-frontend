@@ -17,6 +17,11 @@ export function matchRoute(method, target, communityApplication = false) {
 
 export function validateConfig(config) {
   if (config === null || typeof config !== "object") throw new Error("Gateway configuration required");
+  if ((config.ephemeralClientCaFile !== undefined || config.ephemeralCourseSlug !== undefined) && (config.appEnv !== "staging" ||
+    !/^\d{1,3}(?:\.\d{1,3}){3}$/u.test(config.publicHost ?? "") ||
+    typeof config.ephemeralClientCaFile !== "string" || !config.ephemeralClientCaFile.startsWith("/") ||
+    !/^fixture-[a-f0-9-]{36}$/u.test(config.ephemeralCourseSlug ?? "") || !config.admission ||
+    !/^p1-[1-9][0-9]*-[1-9][0-9]*$/u.test(config.admission.releaseId ?? ""))) throw new Error("Invalid ephemeral gateway client CA");
   if (config.maintenance !== undefined && typeof config.maintenance !== "boolean") throw new Error("Invalid gateway maintenance mode");
   if (config.admission !== undefined && (config.admission === null ||
       typeof config.admission.file !== "string" || !config.admission.file.startsWith("/") ||

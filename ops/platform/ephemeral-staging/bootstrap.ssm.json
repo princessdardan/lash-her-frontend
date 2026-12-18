@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Bootstrap only the dedicated Lash Her ephemeral staging AMI using a digest-bound S3 packet.",
+  "parameters": {
+    "Bucket": {"type": "String", "allowedPattern": "^lash-her-ephemeral-stage-[a-z0-9-]{6,34}$", "interpolationType": "ENV_VAR"},
+    "Account": {"type": "String", "allowedPattern": "^[0-9]{12}$", "interpolationType": "ENV_VAR"},
+    "Region": {"type": "String", "allowedPattern": "^(us|ca|eu|ap|sa|me|af|il|mx)-([a-z]+-)+[1-9][0-9]*$", "interpolationType": "ENV_VAR"},
+    "ReleaseId": {"type": "String", "allowedPattern": "^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$", "interpolationType": "ENV_VAR"},
+    "PacketSha256": {"type": "String", "allowedPattern": "^[a-f0-9]{64}$", "interpolationType": "ENV_VAR"}
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "BootstrapEphemeralHost",
+      "inputs": {
+        "timeoutSeconds": "1500",
+        "runCommand": [
+          "#!/bin/bash",
+          "set -euo pipefail",
+          "umask 077",
+          "export PATH=/usr/local/bin:/usr/bin:/bin AWS_PAGER= AWS_RETRY_MODE=standard",
+          "test -f /etc/lash-her/ephemeral-staging-ami-v1",
+          "systemctl is-active --quiet lash-her-expiry.timer",
+          "base=/var/lib/lash-her-ephemeral",
+          "mkdir -m 0700 \"$base\"",
+          "cd \"$base\"",
+          "aws --region \"$SSM_Region\" s3api get-object --expected-bucket-owner \"$SSM_Account\" --bucket \"$SSM_Bucket\" --key \"bootstrap/$SSM_ReleaseId/$SSM_PacketSha256.tar\" packet.tar >/dev/null",
+          "echo \"$SSM_PacketSha256  packet.tar\" | sha256sum --check --status",
+          "tar --extract --file packet.tar --no-same-owner",
+          "chmod 0644 source/ops/platform/harness/owned-image-migrate.mjs source/ops/platform/ephemeral-staging/frontend-fixture.mjs",
+          "exec node source/ops/platform/ephemeral-staging/host.mjs"
+        ]
+      }
+    }
+  ]
+}

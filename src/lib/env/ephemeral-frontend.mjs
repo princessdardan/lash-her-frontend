@@ -1,0 +1,31 @@
+import profile from "./ephemeral-frontend.json" with { type: "json" };
+
+const isIPv4 = value => typeof value === "string" && /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/u.test(value) &&
+  value.split(".").every(octet => Number(octet) <= 255);
+
+export function validateEphemeralFrontend(value) {
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 12 || value.version !== 1 ||
+    !/^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$/u.test(value.releaseId ?? "") ||
+    !/^[a-f0-9]{64}$/u.test(value.candidateSha256 ?? "") || !/^[a-f0-9]{32}$/u.test(value.launchNonce ?? "") ||
+    !/^[a-f0-9]{40}$/u.test(value.frontendCommit ?? "") || !isIPv4(value.gatewayIp) ||
+    !/^fixture-[a-f0-9-]{36}$/u.test(value.slug ?? "") ||
+    !/^team_[A-Za-z0-9]+$/u.test(value.teamId ?? "") || !/^prj_[A-Za-z0-9]+$/u.test(value.projectId ?? "") ||
+    ![value.ca, value.clientCert].every(pem => typeof pem === "string" && pem.length < 4096 &&
+      /^-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?$/u.test(pem)) ||
+    !Number.isFinite(Date.parse(value.expiresAt)) || new Date(value.expiresAt).toISOString() !== value.expiresAt) {
+    throw new Error("Invalid synthetic frontend release profile");
+  }
+  return Object.freeze(value);
+}
+
+export const ephemeralFrontend = validateEphemeralFrontend(profile);
+
+export function ephemeralVercelIdentity(env, value = ephemeralFrontend) {
+  return Boolean(value && env.VERCEL_ENV === "production" && env.VERCEL_PROJECT_ID === value.projectId &&
+    typeof env.VERCEL_DEPLOYMENT_ID === "string" && /^dpl_[A-Za-z0-9]+$/u.test(env.VERCEL_DEPLOYMENT_ID));
+}
+
+export function ephemeralFrontendActive(value = ephemeralFrontend, now = Date.now()) {
+  return Boolean(value && Date.parse(value.expiresAt) > now);
+}

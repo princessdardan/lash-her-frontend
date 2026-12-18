@@ -1,0 +1,155 @@
+name: Ephemeral staging
+
+on:
+  workflow_run:
+    workflows: [Platform artifact candidate]
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ephemeral-staging-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+env:
+  EPHEMERAL_STAGING_ENABLED: ${{ vars.EPHEMERAL_STAGING_ENABLED }}
+  EPHEMERAL_STAGING_CLEANUP_ENABLED: ${{ vars.EPHEMERAL_STAGING_CLEANUP_ENABLED }}
+
+jobs:
+  candidate:
+    if: >-
+      vars.EPHEMERAL_STAGING_ENABLED == 'true' &&
+      vars.EPHEMERAL_STAGING_CLEANUP_ENABLED == 'true' &&
+      github.repository == 'princessdardan/lash-her-frontend' && github.ref == 'refs/heads/main' &&
+      github.repository_id == '1114139712' &&
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.repository.id == 1114139712 &&
+      github.event.workflow_run.head_repository.id == 1114139712 &&
+      (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'repository_dispatch' ||
+        (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.actor.id == 8996309))
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ready: ${{ steps.verify.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.18.0
+      - name: Verify the exact qualified candidate
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
+        run: node ops/platform/ephemeral-staging/run.mjs preflight
+
+  vercel-profile:
+    if: needs.candidate.outputs.ready == 'true'
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ephemeral-staging-vercel
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.18.0
+      - name: Verify staging deployment isolation before provisioning
+        env:
+          EPHEMERAL_STAGING_SETTINGS: ${{ vars.EPHEMERAL_STAGING_SETTINGS }}
+          EPHEMERAL_VERCEL_TOKEN: ${{ secrets.EPHEMERAL_VERCEL_TOKEN }}
+        run: node ops/platform/ephemeral-staging/run.mjs check-vercel
+
+  host:
+    if: vars.EPHEMERAL_STAGING_CLEANUP_ENABLED == 'true'
+    needs: vercel-profile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: ephemeral-staging-host
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      id-token: write
+    env:
+      EPHEMERAL_STAGING_SETTINGS: ${{ vars.EPHEMERAL_STAGING_SETTINGS }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.18.0
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: arn:aws:iam::${{ fromJSON(vars.EPHEMERAL_STAGING_SETTINGS || '{}').account }}:role/lash-her-ephemeral-provision
+          aws-region: ${{ fromJSON(vars.EPHEMERAL_STAGING_SETTINGS || '{}').region }}
+          allowed-account-ids: ${{ fromJSON(vars.EPHEMERAL_STAGING_SETTINGS || '{}').account }}
+          role-session-name: ephemeral-host-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Reverify and bootstrap the dedicated release host
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
+          EPHEMERAL_HANDOFF_KEY: ${{ secrets.EPHEMERAL_HANDOFF_KEY }}
+        run: node ops/platform/ephemeral-staging/run.mjs provision
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ephemeral-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ephemeral-host/host.enc
+          if-no-files-found: error
+          retention-days: 1
+
+  vercel:
+    needs: host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: ephemeral-staging-vercel
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.18.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ephemeral-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ephemeral-host
+      - name: Install the pinned Vercel CLI for the isolated project
+        run: npm install --prefix "$RUNNER_TEMP/ephemeral-cli" --ignore-scripts --no-audit --no-fund vercel@50.39.0
+      - name: Build the pinned Next.js app and verify its protected deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
+          EPHEMERAL_STAGING_SETTINGS: ${{ vars.EPHEMERAL_STAGING_SETTINGS }}
+          EPHEMERAL_HANDOFF_KEY: ${{ secrets.EPHEMERAL_HANDOFF_KEY }}
+          EPHEMERAL_VERCEL_TOKEN: ${{ secrets.EPHEMERAL_VERCEL_TOKEN }}
+          EPHEMERAL_VERCEL_PROBE_BYPASS: ${{ secrets.EPHEMERAL_VERCEL_PROBE_BYPASS }}
+        run: |
+          export EPHEMERAL_VERCEL_CLI="$RUNNER_TEMP/ephemeral-cli/node_modules/.bin/vercel"
+          node ops/platform/ephemeral-staging/run.mjs deploy
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ephemeral-staging-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ephemeral-staging-receipt.json
+          if-no-files-found: error
+          retention-days: 3

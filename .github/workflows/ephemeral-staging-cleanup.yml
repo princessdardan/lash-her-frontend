@@ -1,0 +1,43 @@
+name: Expire ephemeral staging
+
+on:
+  schedule:
+    - cron: "17,47 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: ephemeral-staging-expiry
+  cancel-in-progress: false
+
+jobs:
+  expire:
+    if: >-
+      vars.EPHEMERAL_STAGING_CLEANUP_ENABLED == 'true' &&
+      github.repository_id == '1114139712' &&
+      github.repository == 'princessdardan/lash-her-frontend' && github.ref == 'refs/heads/main'
+    environment: ephemeral-staging-cleanup
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      EPHEMERAL_STAGING_CLEANUP_ENABLED: ${{ vars.EPHEMERAL_STAGING_CLEANUP_ENABLED }}
+      EPHEMERAL_STAGING_SETTINGS: ${{ vars.EPHEMERAL_STAGING_SETTINGS }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.18.0
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          role-to-assume: arn:aws:iam::${{ fromJSON(vars.EPHEMERAL_STAGING_SETTINGS || '{}').account }}:role/lash-her-ephemeral-cleanup
+          aws-region: ${{ fromJSON(vars.EPHEMERAL_STAGING_SETTINGS || '{}').region }}
+          allowed-account-ids: ${{ fromJSON(vars.EPHEMERAL_STAGING_SETTINGS || '{}').account }}
+          role-session-name: ephemeral-expiry-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Expire only owned release stacks with matching launch records
+        run: node ops/platform/ephemeral-staging/run.mjs cleanup
