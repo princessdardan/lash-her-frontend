@@ -79,6 +79,14 @@ export const landingPage = defineType({
       ],
     }),
     defineField({
+      name: "heroVideo",
+      title: "Hero Video (Mux)",
+      type: "mux.video",
+      group: "content",
+      description:
+        "Upload or select a public Mux video. When ready, it replaces the image below the introduction. You can use a portrait or landscape video.",
+    }),
+    defineField({
       name: "body",
       title: "Additional Details",
       type: "array",
