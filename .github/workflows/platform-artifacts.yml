@@ -155,6 +155,11 @@ jobs:
         run: >-
           node sources/lash-her-frontend/ops/platform/artifact-candidate.mjs --prepare-frontend-schema
           "$RUNNER_TEMP/platform-evidence" "$GITHUB_WORKSPACE/sources"
+      - name: Require private API packages before image publication
+        if: ${{ steps.source.outputs.build == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node sources/lash-her-frontend/ops/platform/artifact-candidate.mjs --verify-private-packages
       - name: Log in to coordinator-owned candidate registry
         if: ${{ steps.source.outputs.build == 'true' }}
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9

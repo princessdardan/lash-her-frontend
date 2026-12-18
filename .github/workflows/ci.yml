@@ -411,6 +411,11 @@ jobs:
           '
       - run: npm run test:staging-release
       - run: node --test scripts/ci-image-inputs.test.mjs
+      - name: Verify release controls with synthetic inputs on pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          node --test ops/platform/{artifact-candidate,platform,staging-acceptance,production-deployment,production-successor,compatibility-rehearsal,local-square-replay,ephemeral-staging}.test.mjs
+          python3 -m unittest discover -s ops/platform/host -p 'successor_*test.py'
       - name: Rehearse single-writer transfer on isolated PostgreSQL 18
         timeout-minutes: 5
         run: python3 ops/platform/host/frontend_transfer_test.py --pull

@@ -351,8 +351,13 @@ test("candidate publication accepts only trusted automatic or operator events an
   }
   assert.ok(steps.some((step) => step.run?.includes("artifact-candidate.mjs --harness")));
   const collectors = steps.filter((step) => step.run?.includes("artifact-candidate.mjs"));
-  assert.equal(collectors.length, 6);
+  assert.equal(collectors.length, 7);
   for (const step of collectors) assert.match(step.run, /^node sources\/lash-her-frontend\/ops\/platform\/artifact-candidate\.mjs/mu);
+  const registryVisibility = steps.findIndex(step => step.run?.endsWith("--verify-private-packages"));
+  assert.ok(registryVisibility >= 0 && registryVisibility < steps.indexOf(builds[0]));
+  assert.ok(registryVisibility < steps.findIndex(step => step.name === "Log in to coordinator-owned candidate registry"));
+  assert.equal(steps[registryVisibility].if, "${{ steps.source.outputs.build == 'true' }}");
+  assert.deepEqual(steps[registryVisibility].env, { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" });
   const schemaLookup = steps.findIndex(step => step.run?.includes("--prepare-frontend-schema"));
   const rehearsal = steps.findIndex(step => step.run?.includes("--verify-frontend-rehearsal"));
   assert.ok(schemaLookup < steps.indexOf(builds[0]));

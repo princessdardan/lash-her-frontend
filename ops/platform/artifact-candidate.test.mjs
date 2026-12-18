@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { assertBuilderSource, assertSbom, qualifyHarness, assertCandidateSourceApproval, bindStagingCandidateProfile,
   ARTIFACT_COMPONENTS, bindFrontendSchemaEvidence, hasFrontendCiSchemaSummary, verifyFrontendSchemaSummary,
-  verifyArtifactRuntime } from "./artifact-candidate.mjs";
+  verifyArtifactRuntime, verifyPrivateApiPackages } from "./artifact-candidate.mjs";
 import { verifyReleaseInputs } from "./release-inputs.mjs";
 import { sourceFixture } from "./release-inputs.fixture.mjs";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,6 +14,33 @@ import { validateRuntimeEvidence, runtimeVex, verifyRecordedRuntime } from "../g
 import { assertSourceCheckout } from "./source-checkout.mjs";
 import { frontendRehearsalFixture } from "./frontend-rehearsal.fixture.mjs";
 import { STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE as profile } from "./qualification-target-profile.mjs";
+
+test("publication requires exact private visibility for all four API packages", async () => {
+  const packages = ARTIFACT_COMPONENTS.filter(item => item.source !== "frontend").map(item => ({
+    name: item.image, package_type: "container", visibility: "private", owner: { login: "princessdardan", id: 8996309 },
+  }));
+  const query = (rows, status) => verifyPrivateApiPackages("synthetic-token", async (url, request) => {
+    assert.match(url, /^https:\/\/api\.github\.com\/users\/princessdardan\/packages\?package_type=container&visibility=private&per_page=100&page=1$/u);
+    assert.equal(request.headers.authorization, "Bearer synthetic-token");
+    assert.equal(request.redirect, "error");
+    return Response.json(rows, { status });
+  });
+  await query(packages, 200);
+  await assert.rejects(query(packages.slice(1), 200), /all four existing/iu);
+  await assert.rejects(query([{ ...packages[0], visibility: "public" }, ...packages.slice(1)], 200), /private API package/iu);
+  await assert.rejects(query([{ ...packages[0], owner: { ...packages[0].owner, id: 123 } }, ...packages.slice(1)], 200), /private API package/iu);
+  await assert.rejects(query([packages[0], ...packages], 200), /private API package/iu);
+  await assert.rejects(query([], 403));
+  await assert.rejects(verifyPrivateApiPackages("", () => assert.fail("unauthenticated read")));
+  const pages = [];
+  await verifyPrivateApiPackages("synthetic-token", async url => {
+    const page = new URL(url).searchParams.get("page");
+    pages.push(page);
+    return Response.json(page === "1" ? [...packages.slice(0, 1),
+      ...Array.from({ length: 99 }, (_, index) => ({ name: `unrelated-${index}` }))] : packages.slice(1));
+  });
+  assert.deepEqual(pages, ["1", "2"]);
+});
 
 test("frontend CI schema evidence must match source SQL, contracts and the full owned rehearsal", () => {
   const candidate = {}, summary = frontendRehearsalFixture(candidate), artifact = candidate.frontendMigration;
