@@ -1,4 +1,5 @@
 import routes from "./routes.json" with { type: "json" };
+import { validEphemeralAcceptance } from "./ephemeral-acceptance.mjs";
 
 export const COMMUNITY_APPLICATION_HEADER = "x-lash-community-application";
 
@@ -17,6 +18,7 @@ export function matchRoute(method, target, communityApplication = false) {
 
 export function validateConfig(config) {
   if (config === null || typeof config !== "object") throw new Error("Gateway configuration required");
+  if (!validEphemeralAcceptance(config)) throw new Error("Invalid ephemeral acceptance scope");
   if ((config.ephemeralClientCaFile !== undefined || config.ephemeralCourseSlug !== undefined) && (config.appEnv !== "staging" ||
     !/^\d{1,3}(?:\.\d{1,3}){3}$/u.test(config.publicHost ?? "") ||
     typeof config.ephemeralClientCaFile !== "string" || !config.ephemeralClientCaFile.startsWith("/") ||

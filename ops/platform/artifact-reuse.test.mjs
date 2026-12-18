@@ -51,7 +51,7 @@ function ownedSource(t) {
       for (const path of [SOURCE_WORKFLOW, "ops/platform/artifact-build-inputs.mjs", "ops/platform/artifact-reuse.mjs",
         "ops/platform/artifact-candidate.mjs", "ops/platform/qualify-isolated-runtime.sh",
         "ops/platform/prewarm-candidate-runtime.mjs", "ops/platform/release.mjs", "ops/platform/source-policy.mjs",
-        "ops/gateway/Dockerfile", "ops/gateway/.dockerignore",
+        "ops/gateway/Dockerfile", "ops/gateway/.dockerignore", "ops/gateway/ephemeral-acceptance.mjs",
         "ops/gateway/package-lock.json", "ops/platform/Dockerfile.frontend-migration",
         "ops/platform/frontend-migration-deps/package-lock.json"]) put(name, path, readFileSync(join(root, path)));
       put(name, "ops/gateway/routes.json", "{}\n");
@@ -83,6 +83,8 @@ test("build inputs ignore an unrelated frontend change while enforcing embedded 
   const mixed = f.inputs();
   assert.notEqual(mixed.gateway, editorial.gateway);
   assert.notEqual(mixed.frontendMigration, editorial.frontendMigration);
+  f.put("frontend", "ops/gateway/ephemeral-acceptance.mjs", "export {};\n"); f.commit("frontend");
+  assert.notEqual(f.inputs().gateway, mixed.gateway);
   f.put("frontend", "ops/gateway/Dockerfile", "FROM scratch\n"); f.commit("frontend");
   assert.equal(f.inputs().gateway, null);
 });

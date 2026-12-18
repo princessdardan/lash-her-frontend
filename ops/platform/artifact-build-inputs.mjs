@@ -57,7 +57,7 @@ const fingerprintPolicyFiles = [SOURCE_WORKFLOW, "ops/platform/artifact-build-in
 
 function recipe(component) {
   if (component.key === "gateway") return {
-    file: "ops/gateway/Dockerfile", sha: "38ea8b5cb52d1edac8a8c161163920696dae2078dc0bfbd875a961b4dcca4894",
+    file: "ops/gateway/Dockerfile", sha: "2a7a033bd8006b7358b651af1aae98753ecb8c4cda099bd3ecba6998412748ed",
     ignore: "ops/gateway/.dockerignore", inputs: ["ops/gateway"],
   };
   if (component.key === "frontendMigration") return {

@@ -24,6 +24,8 @@ export interface SquareCreatePaymentRequest {
   customer_id?: string;
   amount_money: SquareMoney;
   autocomplete?: boolean;
+  delay_action?: "CANCEL";
+  delay_duration?: string;
   verification_token?: string;
   reference_id?: string;
   note?: string;
@@ -150,6 +152,7 @@ export interface SquarePaymentsClientEnv {
   accessToken: string;
   locationId?: string;
   environment: "sandbox" | "production";
+  fetch?: typeof fetch;
 }
 
 export interface SquarePaymentsClient {
@@ -411,7 +414,7 @@ async function postSquare<TRequest, TResponse>(
   let response: Response;
 
   try {
-    response = await fetch(`${SQUARE_BASE_URLS[env.environment]}${path}`, {
+    response = await (env.fetch ?? fetch)(`${SQUARE_BASE_URLS[env.environment]}${path}`, {
       method: "POST",
       headers: {
         accept: "application/json",
@@ -461,7 +464,7 @@ async function postSquareWithStatus<TRequest, TResponse>(
   let response: Response;
 
   try {
-    response = await fetch(`${SQUARE_BASE_URLS[env.environment]}${path}`, {
+    response = await (env.fetch ?? fetch)(`${SQUARE_BASE_URLS[env.environment]}${path}`, {
       method: "POST",
       headers: {
         accept: "application/json",
@@ -519,7 +522,7 @@ async function getSquare<TResponse>(
   let response: Response;
 
   try {
-    response = await fetch(`${SQUARE_BASE_URLS[env.environment]}${path}`, {
+    response = await (env.fetch ?? fetch)(`${SQUARE_BASE_URLS[env.environment]}${path}`, {
       method: "GET",
       headers: {
         accept: "application/json",

@@ -3,9 +3,13 @@ import profile from "./ephemeral-frontend.json" with { type: "json" };
 const isIPv4 = value => typeof value === "string" && /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/u.test(value) &&
   value.split(".").every(octet => Number(octet) <= 255);
 
+const fixtureId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
+
 export function validateEphemeralFrontend(value) {
   if (value === null) return null;
-  if (!value || typeof value !== "object" || Object.keys(value).length !== 12 || value.version !== 1 ||
+  if (!value || typeof value !== "object" || Object.keys(value).length !== (Object.hasOwn(value, "acceptance") ? 13 : 12) ||
+    (Object.hasOwn(value, "acceptance") && (!value.acceptance || Object.keys(value.acceptance).length !== 2 ||
+      !fixtureId(value.acceptance.courseId) || !fixtureId(value.acceptance.userId))) || value.version !== 1 ||
     !/^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$/u.test(value.releaseId ?? "") ||
     !/^[a-f0-9]{64}$/u.test(value.candidateSha256 ?? "") || !/^[a-f0-9]{32}$/u.test(value.launchNonce ?? "") ||
     !/^[a-f0-9]{40}$/u.test(value.frontendCommit ?? "") || !isIPv4(value.gatewayIp) ||

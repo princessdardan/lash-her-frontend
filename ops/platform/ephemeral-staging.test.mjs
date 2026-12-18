@@ -310,12 +310,13 @@ test("real Compose config exposes only the gateway and refuses cross-database or
   assert.throws(() => checkCompose(config, images), /network/);
 });
 
-test("host prepares all six verified images and three isolated migrations before starting the gateway", t => {
+for (const acceptance of [false, true]) test(`host prepares all six verified images and three isolated migrations (acceptance=${acceptance})`, t => {
   if (spawnSync("docker", ["compose", "version"], { stdio: "ignore" }).status !== 0) return t.skip("Compose CLI unavailable");
   const value = candidate(), artifacts = Object.fromEntries(ARTIFACT_COMPONENTS.map(({ key, source }) => [key, {
     image: value.artifacts[key].image, source: revisions[source], sourceRepository: `https://github.com/${SOURCE_REPOSITORIES[source]}.git`,
   }]));
-  const input = { ...cloudFixture().plan, frontendCommit: revisions.frontend, artifacts, gatewayIp: "192.0.2.1", settings,
+  const input = { ...cloudFixture().plan, frontendCommit: revisions.frontend, artifacts, gatewayIp: "192.0.2.1", settings, acceptance,
+    ...(acceptance ? { acceptanceSigning: { learner: "1".repeat(64), member: "2".repeat(64) } } : {}),
     clientRequest: "-----BEGIN CERTIFICATE REQUEST-----\nYQ==\n-----END CERTIFICATE REQUEST-----\n" };
   const base = dir(t), calls = [], owners = [];
   mkdirSync(join(base, "source/ops/platform/harness"), { recursive: true });
@@ -357,6 +358,11 @@ test("host prepares all six verified images and three isolated migrations before
       return execFileSync("docker", args, { ...options, env: { ...options.env, HOME: process.env.HOME }, encoding: "utf8" });
     }
     if (args.includes("up")) calls.push(["up", args.includes("gateway") ? "gateway" : "databases"]);
+    if (args.includes("psql")) {
+      if (args.at(-1).startsWith("INSERT INTO users")) calls.push(["seed", "learner"]);
+      if (args.at(-1).startsWith("INSERT INTO community_spaces")) calls.push(["seed", "space"]);
+    }
+    if (args.at(-2) === "-e" && args.at(-1).includes("/ready")) calls.push(["ready", args.at(-4)]);
     return "";
   };
   const options = { execute, setOwner: (...args) => owners.push(args) };
@@ -365,14 +371,30 @@ test("host prepares all six verified images and three isolated migrations before
   try { receipt = startHost(base, input, options); }
   finally { process.umask(umask); }
   assert.equal(receipt.gatewayIp, input.gatewayIp);
-  assert.equal(owners.length, 3);
-  assert.ok(owners.every(([, uid, gid]) => uid === 65532 && gid === 65532));
-  assert.equal(statSync(join(base, "state", "gateway.json")).mode & 0o777, 0o644);
+  assert.equal(owners.length, acceptance ? 4 : 3);
+  assert.ok(owners.slice(0, 3).every(([, uid, gid]) => uid === 65532 && gid === 65532));
+  const config = join(base, "state", "gateway.json");
+  assert.equal(statSync(config).mode & 0o777, acceptance ? 0o640 : 0o644);
   assert.equal(statSync(join(base, "state", "tls", "gateway", "cert.pem")).mode & 0o777, 0o644);
   assert.equal(statSync(join(base, "state", "admission")).mode & 0o777, 0o755);
   assert.equal(statSync(join(base, "state", "course-api.env")).mode & 0o777, 0o600);
-  assert.deepEqual(calls, [...Object.values(artifacts).map(artifact => ["inspect", artifact.image]),
-    ["up", "databases"], ["migrate", "course"], ["migrate", "community"], ["migrate", "frontend"], ["up", "gateway"]]);
+  const expectedWorkers = ["course-publisher", "course-snapshot", "course-media", "course-export-cleanup", "community-worker"];
+  const beforeReady = [...Object.values(artifacts).map(artifact => ["inspect", artifact.image]),
+    ["up", "databases"], ["migrate", "course"], ["migrate", "community"], ["migrate", "frontend"]];
+  if (acceptance) {
+    assert.deepEqual(owners[3], [config, 0, 65532]);
+    assert.deepEqual(receipt.acceptance.workers, expectedWorkers);
+    assert.equal(receipt.acceptance.migrations.community.image, artifacts.communityMigration.image);
+    const scope = JSON.parse(readFileSync(config, "utf8")).ephemeralAcceptance;
+    assert.equal(scope.courseId, receipt.acceptance.courseId);
+    assert.match(readFileSync(join(base, "state", "community-api.env"), "utf8"), new RegExp(scope.memberKey, "u"));
+    assert.ok(!JSON.stringify(receipt).includes(scope.memberKey));
+    beforeReady.push(["seed", "learner"], ["seed", "space"]);
+  } else {
+    assert.equal(receipt.acceptance, undefined);
+    assert.equal(JSON.parse(readFileSync(config, "utf8")).ephemeralAcceptance, undefined);
+  }
+  assert.deepEqual(calls, [...beforeReady, ["up", "gateway"], ...(acceptance ? expectedWorkers.map(worker => ["ready", worker]) : [])]);
   assert.throws(() => startHost(base, input, options), /EEXIST/);
 });
 

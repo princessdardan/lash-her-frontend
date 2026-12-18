@@ -6,6 +6,7 @@ import { assertNextBuild } from "./frontend-build.mjs";
 const exec = promisify(execFile);
 const deploymentHost = /^[a-z0-9-]+\.vercel\.app$/u;
 const protectedUrls = new Set(["all", "all_except_custom_domains", "prod_deployment_urls_and_all_previews"]);
+const acceptanceEnv = ["EPHEMERAL_ACCEPTANCE_KEY", "EPHEMERAL_ACCEPTANCE_SIGNING"];
 export class VercelProfileError extends Error {}
 
 function completeEmptyPage(value, field, requirePagination) {
@@ -19,7 +20,7 @@ function completeEmptyPage(value, field, requirePagination) {
     page.count === 0 && page.next === null && page.prev == null;
 }
 
-function vercelApi(settings, token, fetch) {
+export function vercelApi(settings, token, fetch) {
   if (!token) throw new Error("Protected Vercel automation credential required");
   return async (path, params = {}) => readBoundedJson(await fetch(
     `https://api.vercel.com${path}?${new URLSearchParams({ teamId: settings.vercelTeamId, ...params })}`, {
@@ -63,7 +64,9 @@ export function assertDeployment(deployment, settings, identity, host, startedAt
     !Array.isArray(deployment.alias) || deployment.alias.length !== 0 || deployment.aliasAssigned !== false ||
     (deployment.userAliases?.length ?? 0) !== 0 ||
     !Array.isArray(deployment.env) || !deployment.env.includes("EPHEMERAL_TLS_CLIENT_KEY") ||
-    deployment.env.some(name => !/^(?:EPHEMERAL_TLS_CLIENT_KEY|NODE_ENV|(?:NEXT_PUBLIC_)?VERCEL(?:_[A-Z0-9_]+)?)$/u.test(name)) ||
+    acceptanceEnv.some(name => deployment.env.includes(name) !== (identity.acceptance === true)) ||
+    deployment.env.some(name => !acceptanceEnv.includes(name) &&
+      !/^(?:EPHEMERAL_TLS_CLIENT_KEY|NODE_ENV|(?:NEXT_PUBLIC_)?VERCEL(?:_[A-Z0-9_]+)?)$/u.test(name)) ||
     !Number.isSafeInteger(deployment.createdAt) || deployment.createdAt < startedAt - 30_000 ||
     deployment.createdAt > Date.now() + 30_000 ||
     deployment.meta?.ephemeralRelease !== identity.releaseId || deployment.meta?.ephemeralLaunch !== identity.launchNonce ||
@@ -72,14 +75,18 @@ export function assertDeployment(deployment, settings, identity, host, startedAt
   }
 }
 
-async function assertApplication({ fetch, url, bypass, identity, deployment }) {
-  const get = (path, protect = true) => fetch(new URL(path, url), {
-    signal: AbortSignal.timeout(30_000), redirect: "error",
-    ...(protect ? { headers: { "x-vercel-protection-bypass": bypass } } : {}),
-  });
-  const anonymous = await get("/", false);
+export async function assertAnonymousDenied(url, fetch = globalThis.fetch) {
+  if (!/^https:\/\/[a-z0-9-]+\.vercel\.app$/u.test(url)) throw new Error("Exact protected deployment URL required");
+  const anonymous = await fetch(new URL("/", url), { signal: AbortSignal.timeout(15_000), redirect: "error" });
   await anonymous.body?.cancel();
   if (![401, 403].includes(anonymous.status)) throw new Error("Anonymous deployment URL was not rejected");
+}
+
+async function assertApplication({ fetch, url, bypass, identity, deployment }) {
+  await assertAnonymousDenied(url.origin, fetch);
+  const get = path => fetch(new URL(path, url), {
+    signal: AbortSignal.timeout(30_000), redirect: "error", headers: { "x-vercel-protection-bypass": bypass },
+  });
   const home = await get("/");
   if (!home.ok || !(await home.text()).includes("Skip to main content")) throw new Error("Next.js storefront did not render");
   const course = await get(`/courses/${identity.slug}`);
@@ -95,9 +102,14 @@ async function assertApplication({ fetch, url, bypass, identity, deployment }) {
   }
 }
 
-export async function deployFrontend({ directory, settings, identity, token, bypass, clientKey, cli, fresh,
+export async function deployFrontend({ directory, settings, identity, token, bypass, clientKey, acceptanceKey, acceptanceSigning, cli, fresh,
   fetch = globalThis.fetch, execute = exec, checkBuild = assertNextBuild }) {
   if (!token || !bypass || !clientKey || !cli?.startsWith("/")) throw new Error("Protected Vercel automation credentials required");
+  if (identity.acceptance === true && (![acceptanceKey, acceptanceSigning?.learner, acceptanceSigning?.member]
+    .every(key => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key)) ||
+    new Set([acceptanceKey, acceptanceSigning.learner, acceptanceSigning.member]).size !== 3)) {
+    throw new Error("Dedicated acceptance credentials required");
+  }
   await verifyVercelProject({ settings, token, fetch });
   const environment = { PATH: process.env.PATH, HOME: process.env.HOME, CI: "true", VERCEL_TELEMETRY_DISABLED: "1",
     VERCEL_ORG_ID: settings.vercelTeamId, VERCEL_PROJECT_ID: settings.vercelProjectId };
@@ -114,8 +126,11 @@ export async function deployFrontend({ directory, settings, identity, token, byp
   try {
     ({ stdout } = await execute(cli, ["deploy", "--prebuilt", "--prod", "--skip-domain", "--yes",
       "--scope", settings.vercelTeamSlug, "--regions", settings.vercelFunctionRegion, "--env", "EPHEMERAL_TLS_CLIENT_KEY",
+      ...(identity.acceptance === true ? acceptanceEnv.flatMap(name => ["--env", name]) : []),
       ...Object.entries(metadata).flatMap(([key, value]) => ["--meta", `${key}=${value}`])], {
-      cwd: directory, timeout: 300_000, maxBuffer: 1_000_000, env: { ...environment, VERCEL_TOKEN: token, EPHEMERAL_TLS_CLIENT_KEY: clientKey },
+      cwd: directory, timeout: 300_000, maxBuffer: 1_000_000, env: { ...environment, VERCEL_TOKEN: token, EPHEMERAL_TLS_CLIENT_KEY: clientKey,
+        ...(identity.acceptance === true ? { EPHEMERAL_ACCEPTANCE_KEY: acceptanceKey,
+          EPHEMERAL_ACCEPTANCE_SIGNING: JSON.stringify(acceptanceSigning) } : {}) },
     }));
   } catch { throw new Error("Synthetic Next.js deployment failed"); }
   const url = new URL(stdout.trim());

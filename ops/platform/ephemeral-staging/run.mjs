@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createPrivateKey, X509Certificate } from "node:crypto";
+import { createPrivateKey, randomBytes, X509Certificate } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -62,6 +62,7 @@ export async function run(mode, env) {
   }
   if (!selected) throw new Error("Candidate evidence no longer available");
   const { candidate, candidateSha256, workflow } = selected;
+  const acceptance = env.EPHEMERAL_STAGING_ACCEPTANCE_ENABLED === "true";
   if (candidate.runtime?.composeSha256 !== `sha256:${hash(exactSource(workflow.commit, "ops/platform/compose.yaml"))}`) {
     throw new Error("Compose source differs from the signed candidate");
   }
@@ -84,7 +85,8 @@ export async function run(mode, env) {
     writeFileSync(template, templateBytes, { mode: 0o600, flag: "wx" });
     const host = await createEphemeralStack({ aws, settings, plan: expected, template, directory, fresh });
     process.stdout.write("Owned release stack created\n");
-    const packet = makePacket(directory, { ...expected, frontendCommit: workflow.commit, gatewayIp: host.gatewayIp, clientRequest,
+    const acceptanceSigning = acceptance ? { learner: randomBytes(32).toString("hex"), member: randomBytes(32).toString("hex") } : undefined;
+    const packet = makePacket(directory, { ...expected, frontendCommit: workflow.commit, gatewayIp: host.gatewayIp, clientRequest, acceptance, acceptanceSigning,
       settings: publicVercelSettings, artifacts: Object.fromEntries(ARTIFACT_COMPONENTS.map(({ key, source }) => [key, {
         image: candidate.artifacts[key].image, source: candidate.artifacts[key].producer.sourceCommit,
         sourceRepository: candidate.sources[source].repository,
@@ -96,29 +98,35 @@ export async function run(mode, env) {
     process.stdout.write("Pinned workloads bootstrapped with synthetic data\n");
     await fresh();
     mkdirSync(join(env.RUNNER_TEMP, "ephemeral-host"), { mode: 0o700 });
-    writeFileSync(handoff, sealHandoff({ plan: expected, receipt, clientKey }, key, context), { mode: 0o600, flag: "wx" });
+    if (acceptance && !receipt.acceptance) throw new Error("Owned migration and worker evidence missing");
+    const acceptanceKey = acceptance ? randomBytes(32).toString("hex") : undefined;
+    writeFileSync(handoff, sealHandoff({ plan: expected, receipt, clientKey, acceptanceKey, acceptanceSigning }, key, context), { mode: 0o600, flag: "wx" });
     return;
   }
-  const { plan, receipt, clientKey } = openHandoff(readFileSync(handoff), key, context);
+  const { plan, receipt, clientKey, acceptanceKey, acceptanceSigning } = openHandoff(readFileSync(handoff), key, context);
   const timeRemaining = Date.parse(plan?.expiresAt) - Date.now();
   if (!(timeRemaining > 5 * 60_000 && timeRemaining < RELEASE_LIFETIME) || !isLaunchNonce(plan?.launchNonce) ||
     ["releaseId", "candidateSha256", "templateSha256"].some(key => plan[key] !== expected[key]) ||
     receipt?.releaseId !== expected.releaseId || receipt?.candidateSha256 !== candidateSha256) {
     throw new Error("Exact current ephemeral host handoff required");
   }
+  if (acceptance !== Boolean(receipt.acceptance) ||
+    acceptance !== /^[a-f0-9]{64}$/u.test(acceptanceKey ?? "")) throw new Error("Ephemeral acceptance launch scope differs");
   await fresh();
   const vercelDirectory = join(directory, "vercel");
   const identity = { ...receipt, ...publicVercelSettings, frontendCommit: workflow.commit, expiresAt: plan.expiresAt,
-    launchNonce: plan.launchNonce };
+    launchNonce: plan.launchNonce, acceptance, acceptanceFixture: receipt.acceptance };
   archiveFrontend(vercelDirectory, join(directory, "frontend.tar"), identity, settings);
-  const deployment = await deployFrontend({ directory: vercelDirectory, settings, identity, fresh, clientKey,
+  const deployment = await deployFrontend({ directory: vercelDirectory, settings, identity, fresh, clientKey, acceptanceKey, acceptanceSigning,
     token: env.EPHEMERAL_VERCEL_TOKEN, bypass: env.EPHEMERAL_VERCEL_PROBE_BYPASS, cli: env.EPHEMERAL_VERCEL_CLI });
   process.stdout.write("Isolated Next.js deployment, course page and application-backed read verified\n");
   await fresh();
   writeFileSync(join(env.RUNNER_TEMP, "ephemeral-staging-receipt.json"), JSON.stringify({
-    version: 2, profile: "ephemeral-staging-synthetic", state: "passed", releaseId: plan.releaseId, launchNonce: plan.launchNonce,
+    version: acceptance ? 3 : 2, profile: "ephemeral-staging-synthetic", state: "passed", releaseId: plan.releaseId, launchNonce: plan.launchNonce,
     candidateSha256: plan.candidateSha256, templateSha256: plan.templateSha256, expiresAt: plan.expiresAt,
     candidateRun: workflow, deployment,
+    ...(acceptance ? { verifiedAt: new Date().toISOString(), stagingRun: { repository, commit: env.GITHUB_SHA,
+      ref: env.GITHUB_REF, runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT }, hostChecks: receipt.acceptance } : {}),
   }) + "\n", { mode: 0o600, flag: "wx" });
 }
 

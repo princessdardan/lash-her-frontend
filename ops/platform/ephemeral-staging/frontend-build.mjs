@@ -8,7 +8,9 @@ export function writeFrontendProfile(directory, identity, settings) {
   const profile = validateEphemeralFrontend({ version: 1, releaseId: identity.releaseId, launchNonce: identity.launchNonce,
     candidateSha256: identity.candidateSha256, frontendCommit: identity.frontendCommit, expiresAt: identity.expiresAt,
     gatewayIp: identity.gatewayIp, slug: identity.slug, ca: identity.ca, clientCert: identity.clientCert,
-    teamId: settings.vercelTeamId, projectId: settings.vercelProjectId });
+    teamId: settings.vercelTeamId, projectId: settings.vercelProjectId,
+    ...(identity.acceptance === true ? { acceptance: { courseId: identity.acceptanceFixture.courseId,
+      userId: identity.acceptanceFixture.userId } } : {}) });
   const write = (file, data) => writeFileSync(join(directory, file), JSON.stringify(data) + "\n", { mode: 0o600 });
   write("src/lib/env/ephemeral-frontend.json", profile);
   writeFileSync(join(directory, "src/proxy.ts"), readFileSync(join(directory, "ops/platform/ephemeral-staging/next-proxy.ts")));

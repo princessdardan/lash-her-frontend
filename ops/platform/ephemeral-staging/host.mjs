@@ -10,6 +10,7 @@ import { courseHarnessAuth, disabledCourseWorkerEnvironment, phase2Workers } fro
 const platforms = ["course", "community", "frontend"];
 const workers = ["course-api", "course-publisher", "course-snapshot", ...phase2Workers, "community-api", "community-worker"];
 const liveServices = ["gateway", "course-tls", "community-tls", ...workers];
+const acceptanceWorkers = ["course-publisher", "course-snapshot", ...phase2Workers, "community-worker"];
 export const imageVariables = {
   gateway: "GATEWAY_IMAGE", courseRuntime: "COURSE_RUNTIME_IMAGE", courseMigration: "COURSE_MIGRATION_IMAGE",
   communityRuntime: "COMMUNITY_RUNTIME_IMAGE", communityMigration: "COMMUNITY_MIGRATION_IMAGE", frontendMigration: "FRONTEND_MIGRATION_IMAGE",
@@ -70,12 +71,16 @@ function run(command, args, options = {}) {
 }
 
 export function startHost(base, input, { execute = run, setOwner = chownSync } = {}) {
-  const { releaseId, candidateSha256, gatewayIp, expiresAt, settings, artifacts, frontendCommit, clientRequest } = input;
+  const { releaseId, launchNonce, candidateSha256, gatewayIp, expiresAt, settings, artifacts, frontendCommit, clientRequest } = input;
+  const acceptance = input.acceptance === true;
+  const signing = input.acceptanceSigning;
   const images = Object.fromEntries(Object.entries(artifacts).map(([key, artifact]) => [key, artifact.image]));
   if (!/^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$/u.test(releaseId) || !/^[a-f0-9]{64}$/u.test(candidateSha256) ||
     !/^[a-f0-9]{40}$/u.test(frontendCommit) || !isIPv4(gatewayIp) || !(Date.parse(expiresAt) > Date.now() + 120_000) ||
     typeof clientRequest !== "string" || !/^-----BEGIN CERTIFICATE REQUEST-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE REQUEST-----\n?$/u.test(clientRequest) ||
-    clientRequest.length > 4096 ||
+    clientRequest.length > 4096 || (acceptance && (!/^[a-f0-9]{32}$/u.test(launchNonce ?? "") ||
+      ![signing?.learner, signing?.member].every(key => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key)) ||
+      signing.learner === signing.member)) ||
     Object.keys(images).length !== Object.keys(imageVariables).length ||
     !Object.keys(imageVariables).every(key => imagePattern.test(images[key]) &&
       /^[a-f0-9]{40}$/u.test(artifacts[key].source) &&
@@ -128,12 +133,16 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   openssl("x509", "-req", "-in", "tls/client.csr", "-CA", "tls/ca.pem", "-CAkey", "tls/ca-key.pem", "-CAcreateserial",
     "-days", "1", "-out", "tls/client.pem", "-extfile", "tls/client.ext");
   const { vercelTeamSlug: team, vercelProjectSlug: vercelProject, vercelTeamId: ownerId, vercelProjectId: projectId } = settings;
+  const courseId = randomUUID(), userId = randomUUID();
+  const learnerKey = acceptance ? signing.learner : secret(), memberKey = signing?.member;
   write("gateway.json", { issuer: `https://oidc.vercel.com/${team}`, audience: `https://vercel.com/${team}`,
     subject: `owner:${team}:project:${vercelProject}:environment:production`, ownerId, projectId, environment: "production",
     appEnv: "staging", publicHost: gatewayIp, courseOrigin: "https://course-tls:8443", communityOrigin: "https://community-tls:8443",
     tlsKeyFile: "/tls/key.pem", tlsCertFile: "/tls/cert.pem", upstreamCaFile: "/tls/ca.pem", ephemeralClientCaFile: "/tls/client-ca.pem",
     ephemeralCourseSlug: slug,
-    admission: { file: "/admission/state.json", releaseId, candidateSha256 } });
+    ...(acceptance ? { ephemeralAcceptance: { courseId, userId, learnerKey, memberKey, expiresAt, launchNonce } } : {}),
+    admission: { file: "/admission/state.json", releaseId, candidateSha256 } }, acceptance ? 0o640 : 0o644);
+  if (acceptance) setOwner(join(directory, "gateway.json"), 0, 65532);
   write("admission/state.json", { version: 1, environment: "staging", releaseId, candidateSha256,
     actionId: "ephemeral-synthetic-read-only", newWork: false, recovery: false });
   const policies = privateTlsPolicies();
@@ -146,14 +155,15 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   const publisher = secret(), reader = secret();
   const muxKey = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" },
     publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey;
-  envFile("course-api.env", { ...dbEnv("course"), ...courseHarnessAuth("p2", { frontendSecret: secret(), adminSecret: secret(), learnerSecret: secret() }),
+  envFile("course-api.env", { ...dbEnv("course"), ...courseHarnessAuth("p2", { frontendSecret: secret(), adminSecret: secret(), learnerSecret: learnerKey }),
     COURSE_COMMUNITY_READ_JWT_CURRENT_SECRET: reader, MUX_ENVIRONMENT_ID: "owned-fixture", MUX_CORS_ORIGIN: `https://${gatewayIp}`,
     MUX_TOKEN_ID: "isolated-fixture", MUX_TOKEN_SECRET: secret(), MUX_WEBHOOK_SECRET: secret(),
     MUX_SIGNING_KEY_ID: "isolated-fixture", MUX_SIGNING_PRIVATE_KEY: Buffer.from(muxKey).toString("base64") });
   envFile("course-publisher.env", { ...dbEnv("course"), COMMUNITY_ENROLLMENT_PUBLISHER_JWT_CURRENT_SECRET: publisher });
   envFile("course-snapshot.env", dbEnv("course"));
   for (const name of phase2Workers) envFile(`${name}.env`, disabledCourseWorkerEnvironment(database("course", "runtime"), name));
-  envFile("community-api.env", { ...dbEnv("community"), COURSE_PUBLISHER_JWT_CURRENT_SECRET: publisher, COMMUNITY_READER_JWT_CURRENT_SECRET: reader });
+  envFile("community-api.env", { ...dbEnv("community"), COURSE_PUBLISHER_JWT_CURRENT_SECRET: publisher, COMMUNITY_READER_JWT_CURRENT_SECRET: reader,
+    ...(acceptance ? { COMMUNITY_MEMBER_JWT_CURRENT_SECRET: memberKey } : {}) });
   envFile("community-worker.env", { ...dbEnv("community"), COMMUNITY_READER_JWT_CURRENT_SECRET: reader });
   checkCompose(JSON.parse(compose("config", "--format", "json")), images);
   for (const { image, source, sourceRepository } of Object.values(artifacts)) {
@@ -167,6 +177,7 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   compose("up", "--pull", "never", "-d", "--wait", "--wait-timeout", "130", ...platforms.map(name => `${name}-db`));
   const sql = (name, statement) => compose("exec", "-T", `${name}-db`, "psql", "-U", "postgres", "-d", databaseName(name),
     "-v", "ON_ERROR_STOP=1", "-Atc", statement);
+  const migrations = {};
   for (const [name, component] of [["course", "courseMigration"], ["community", "communityMigration"], ["frontend", "frontendMigration"]]) {
     const migrationEnv = `${name}-migration.env`;
     envFile(migrationEnv, { NODE_ENV: "test", OWNED_RECOVERY_FIXTURE: "1", TEST_DATABASE_URL: database(name, "admin"),
@@ -177,24 +188,36 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
       "--mount", `type=bind,source=${join(archive, script)},target=/app/fixture.mjs,readonly`, images[component], "node", "/app/fixture.mjs"], { env }));
     if (result.status !== "OWNED_PUBLISHED_SQL_APPLIED_ONCE" || result.database !== databaseName(name) ||
       !Number.isSafeInteger(result.applied) || result.applied < 1) throw new Error("Synthetic migration receipt refused");
+    migrations[name] = { image: images[component], applied: result.applied };
     if (name !== "frontend") sql(name, `CREATE ROLE fixture_runtime LOGIN PASSWORD '${passwords[name].runtime}';
       REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO fixture_runtime;
       GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO fixture_runtime;
       GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO fixture_runtime;`);
   }
-  sql("course", `INSERT INTO courses(id,slug,title,status,price_cents,currency) VALUES('${randomUUID()}','${slug}','Ephemeral course ${releaseId}','published',0,'CAD');`);
+  sql("course", `INSERT INTO courses(id,slug,title,status,price_cents,currency) VALUES('${courseId}','${slug}','Ephemeral course ${releaseId}','published',0,'CAD');`);
+  if (acceptance) {
+    sql("course", `INSERT INTO users(id) VALUES('${userId}');`);
+    sql("community", `INSERT INTO community_spaces(course_id,title) VALUES('${courseId}','Ephemeral community ${releaseId}');`);
+  }
   for (const name of ["frontend", "community"]) {
     sql(name, `CREATE SCHEMA ephemeral_fixture; CREATE TABLE ephemeral_fixture.release(id text PRIMARY KEY);
       INSERT INTO ephemeral_fixture.release VALUES ('${releaseId}');`);
   }
   try {
     compose("up", "--pull", "never", "-d", "--wait", "--wait-timeout", "160", ...liveServices);
+    if (acceptance) {
+      for (const service of acceptanceWorkers) {
+        compose("exec", "-T", service, "node", "-e",
+          "fetch('http://127.0.0.1:'+process.env.PORT+'/ready',{signal:AbortSignal.timeout(3000)}).then(r=>{if(!r.ok)process.exitCode=1},()=>{process.exitCode=1})");
+      }
+    }
   } catch (error) {
     compose("stop", ...liveServices);
     throw error;
   }
   return { releaseId, candidateSha256, gatewayIp, slug, ca: readFileSync(join(directory, "tls/ca.pem"), "utf8"),
-    clientCert: readFileSync(join(directory, "tls/client.pem"), "utf8") };
+    clientCert: readFileSync(join(directory, "tls/client.pem"), "utf8"),
+    ...(acceptance ? { acceptance: { courseId, userId, migrations, workers: acceptanceWorkers } } : {}) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

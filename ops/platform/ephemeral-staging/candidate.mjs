@@ -7,13 +7,13 @@ import { validateStagingReplacementCandidate } from "../release.mjs";
 import { MAX_CANDIDATE_AGE, candidateArtifact, candidateEvent, candidateRun, hash, repositoryPath } from "./policy.mjs";
 import { AUTOMATIC_SOURCE_APPROVAL_MODE, isAutomaticSourceEvent, SOURCE_APPROVAL_MODE, SOURCE_REPOSITORIES } from "../source-policy.mjs";
 
-export async function recheckCandidate(api, event, commit, candidate) {
+export async function recheckCandidate(api, event, commit, candidate, maxAge = MAX_CANDIDATE_AGE) {
   const workflow = candidateEvent(event, commit);
   const run = await api(`${repositoryPath}/actions/runs/${workflow.runId}`);
   candidateRun(run, commit, workflow);
   if (run.event !== event.workflow_run.event) throw new Error("Candidate trigger differs from the canonical run");
   const ended = Date.parse(run.updated_at);
-  if (!Number.isFinite(ended) || ended > Date.now() || Date.now() - ended > MAX_CANDIDATE_AGE) {
+  if (!Number.isFinite(ended) || ended > Date.now() || Date.now() - ended > maxAge) {
     throw new Error("Recent candidate run required");
   }
   if (!candidate) return workflow;
@@ -34,8 +34,8 @@ export async function recheckCandidate(api, event, commit, candidate) {
   return workflow;
 }
 
-export async function selectCandidate({ api, event, commit, directory, download, execute = artifactCommand }) {
-  const workflow = await recheckCandidate(api, event, commit);
+export async function selectCandidate({ api, event, commit, directory, download, execute = artifactCommand, maxAge = MAX_CANDIDATE_AGE }) {
+  const workflow = await recheckCandidate(api, event, commit, undefined, maxAge);
   const name = `platform-candidate-${workflow.runId}-${workflow.attempt}`;
   const listing = await api(`${repositoryPath}/actions/runs/${workflow.runId}/artifacts?name=${name}&per_page=2`);
   const artifactId = candidateArtifact(listing, workflow);
@@ -55,7 +55,7 @@ export async function selectCandidate({ api, event, commit, directory, download,
     Object.entries(workflow).some(([key, value]) => candidate.buildWorkflow[key] !== value)) {
     throw new Error("Exact qualified staging candidate required");
   }
-  await recheckCandidate(api, event, commit, candidate);
+  await recheckCandidate(api, event, commit, candidate, maxAge);
   return { candidate, candidateSha256: hash(bytes), workflow };
 }
 
