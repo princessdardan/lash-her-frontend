@@ -158,7 +158,11 @@ export function prepareFrontendMigrationJob(candidate, settings, schemaExport, s
     schemaExport.postgresMajor === settings?.serverMajor && schemaExport.schemaBaseline?.serverMajor === settings.serverMajor, "FRONTEND_SCHEMA_EXPORT_REQUIRED");
   if (candidate.contractPhase === "p2") demand(schemaExport.contractPhase === "p2" &&
     schemaExport.phase2ContractManifestSha256 === candidate.phase2ContractManifestSha256, "FRONTEND_PHASE2_SCHEMA_EXPORT_REQUIRED");
-  const baseline = structuredClone(schemaExport.schemaBaseline);
+  return prepareFrontendMigrationJobFromBaseline(candidate, settings, schemaExport.schemaBaseline, stagingVerification, profile);
+}
+
+export function prepareFrontendMigrationJobFromBaseline(candidate, settings, verifiedBaseline, stagingVerification, profile) {
+  const baseline = structuredClone(verifiedBaseline);
   const job = { version: profile ? 2 : 1, ...(profile ? { qualificationTargetProfile: profile } : {}), operator: "Dardan", releaseId: candidate.releaseId, environment: candidate.environment,
     ...(candidate.contractPhase === "p2" ? { contractPhase: "p2", phase2ContractManifestSha256: candidate.phase2ContractManifestSha256 } : {}),
     sourceCommit: candidate.sources?.frontend?.commit, contractManifestSha256: candidate.contractManifestSha256,
@@ -189,7 +193,7 @@ async function journal(client) {
   return rows;
 }
 
-async function verifyRuntime(client, target, withTables) {
+export async function verifyRuntime(client, target, withTables) {
   const { rows } = await client.query(`select rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,
     pg_has_role($1,$2,'MEMBER') as migration_member,has_schema_privilege($1,'public','CREATE') as ddl
     from pg_roles where rolname=$1`, [target.runtimeRole, target.user]);

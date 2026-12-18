@@ -11,12 +11,17 @@ import { creationPlan, hash, isLaunchNonce, readSettings, RELEASE_LIFETIME, repo
 import { SOURCE_REPOSITORY_IDS } from "../source-policy.mjs";
 import { archiveFrontend } from "./frontend-build.mjs";
 import { deployFrontend, VercelProfileError, verifyVercelProject } from "./vercel.mjs";
+import { nativeOperatorObject, nativeRecipient } from "./native-operator-custody.mjs";
 
 const sourceFiles = [
   "ops/gateway/routes.json", "ops/platform/compose.yaml", "ops/platform/configuration.mjs",
   "ops/platform/phase2-harness-profile.mjs", "ops/platform/harness/owned-image-migrate.mjs",
   "ops/platform/ephemeral-staging/host.mjs", "ops/platform/ephemeral-staging/frontend-fixture.mjs",
+  "ops/platform/ephemeral-staging/native-migration.mjs",
+  "ops/platform/ephemeral-staging/native-operator-custody.mjs", "ops/platform/ephemeral-staging/native-operator-storage.mjs",
 ];
+const operatorSourceFiles = ["ops/platform/source-policy.mjs", ...["native-operator-job", "native-operator-reference", "native-operator-runner"]
+  .map(name => `ops/platform/ephemeral-staging/${name}.mjs`)];
 
 function exactSource(commit, file) {
   return execFileSync("git", ["show", `${commit}:${file}`], { stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
@@ -24,7 +29,7 @@ function exactSource(commit, file) {
 
 function makePacket(directory, input) {
   const source = join(directory, "source");
-  for (const file of sourceFiles) {
+  for (const file of [...sourceFiles, ...(input.nativeOperators ? operatorSourceFiles : [])]) {
     mkdirSync(dirname(join(source, file)), { recursive: true });
     writeFileSync(join(source, file), exactSource(input.frontendCommit, file), { mode: 0o644, flag: "wx" });
   }
@@ -63,6 +68,9 @@ export async function run(mode, env) {
   if (!selected) throw new Error("Candidate evidence no longer available");
   const { candidate, candidateSha256, workflow } = selected;
   const acceptance = env.EPHEMERAL_STAGING_ACCEPTANCE_ENABLED === "true";
+  const nativeMigrations = env.EPHEMERAL_STAGING_NATIVE_MIGRATIONS_ENABLED === "true";
+  const nativeOperators = env.EPHEMERAL_STAGING_NATIVE_OPERATORS_ENABLED === "true";
+  if (nativeMigrations && !acceptance || nativeOperators && !nativeMigrations) throw new Error("Native disposable operators require migration verification and staging acceptance");
   if (candidate.runtime?.composeSha256 !== `sha256:${hash(exactSource(workflow.commit, "ops/platform/compose.yaml"))}`) {
     throw new Error("Compose source differs from the signed candidate");
   }
@@ -77,6 +85,17 @@ export async function run(mode, env) {
   const context = handoffContext(env, selected), key = env.EPHEMERAL_HANDOFF_KEY;
   if (!/^[a-f0-9]{64}$/u.test(key ?? "")) throw new Error("Dedicated ephemeral handoff key required");
   if (mode === "provision") {
+    const operatorDelivery = nativeOperators ? { bucket: settings.bucket, account: settings.account, region: settings.region,
+      recipient: env.EPHEMERAL_NATIVE_OPERATOR_RECIPIENT, recipientSha256: settings.operatorRecipientSha256 } : undefined;
+    if (operatorDelivery) {
+      if (!/^[a-f0-9]{64}$/u.test(operatorDelivery.recipientSha256 ?? "")) throw new Error("Native operator recipient fingerprint required");
+      nativeRecipient(operatorDelivery.recipient, operatorDelivery.recipientSha256);
+    }
+    const operatorContext = nativeOperators ? {
+      ...Object.fromEntries(["releaseId", "sources", "sourceApproval", "integration", "buildWorkflow", "phase2ContractRevisions",
+        "contractManifestSha256", "phase2ContractManifestSha256"].map(name => [name, candidate[name]])),
+      frontendSchemaSha256: candidate.frontendMigration?.schemaBaselines?.[18],
+    } : undefined;
     const aws = awsClient(settings);
     const keyFile = join(directory, "client-key.pem"), requestFile = join(directory, "client.csr");
     execFileSync("openssl", ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", `/CN=${expected.launchNonce}`,
@@ -86,7 +105,8 @@ export async function run(mode, env) {
     const host = await createEphemeralStack({ aws, settings, plan: expected, template, directory, fresh });
     process.stdout.write("Owned release stack created\n");
     const acceptanceSigning = acceptance ? { learner: randomBytes(32).toString("hex"), member: randomBytes(32).toString("hex") } : undefined;
-    const packet = makePacket(directory, { ...expected, frontendCommit: workflow.commit, gatewayIp: host.gatewayIp, clientRequest, acceptance, acceptanceSigning,
+    const packet = makePacket(directory, { ...expected, frontendCommit: workflow.commit, gatewayIp: host.gatewayIp, clientRequest, acceptance,
+      acceptanceSigning, nativeMigrations, nativeOperators, operatorContext, operatorDelivery,
       settings: publicVercelSettings, artifacts: Object.fromEntries(ARTIFACT_COMPONENTS.map(({ key, source }) => [key, {
         image: candidate.artifacts[key].image, source: candidate.artifacts[key].producer.sourceCommit,
         sourceRepository: candidate.sources[source].repository,
@@ -112,6 +132,14 @@ export async function run(mode, env) {
   }
   if (acceptance !== Boolean(receipt.acceptance) ||
     acceptance !== /^[a-f0-9]{64}$/u.test(acceptanceKey ?? "")) throw new Error("Ephemeral acceptance launch scope differs");
+  if (nativeMigrations !== Object.values(receipt.acceptance?.migrations ?? {}).some(row => row.native)) {
+    throw new Error("Native migration launch scope differs");
+  }
+  const operatorReports = Object.values(receipt.acceptance?.migrations ?? {});
+  if (nativeOperators ? operatorReports.length !== 3 || operatorReports.some(row => !row.operatorReceipts) :
+    operatorReports.some(row => row.operatorReceipts !== undefined)) throw new Error("Native operator launch scope differs");
+  if (nativeOperators) nativeOperatorObject(plan, receipt.acceptance.operatorEvidence);
+  else if (receipt.acceptance?.operatorEvidence !== undefined) throw new Error("Native operator storage evidence differs from launch scope");
   await fresh();
   const vercelDirectory = join(directory, "vercel");
   const identity = { ...receipt, ...publicVercelSettings, frontendCommit: workflow.commit, expiresAt: plan.expiresAt,

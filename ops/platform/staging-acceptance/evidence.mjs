@@ -1,8 +1,10 @@
 import { validArtifactWorkflow } from "../artifact-reuse.mjs";
+import { nativeOperatorObject } from "../ephemeral-staging/native-operator-custody.mjs";
 import { hash, isDigest, isLaunchNonce, repository, repositoryPath } from "../ephemeral-staging/policy.mjs";
 import { isGithubId, SOURCE_OPERATOR_ID, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "../source-policy.mjs";
 
 export const STAGING_WORKFLOW = ".github/workflows/ephemeral-staging.yml";
+export const PRODUCTION_REVIEW_ENVIRONMENT = "release-production";
 export const ACCEPTANCE_MAX_AGE = 24 * 3600_000;
 const workloads = ["course-publisher", "course-snapshot", "course-media", "course-export-cleanup", "community-worker"];
 const migrations = { course: "courseMigration", community: "communityMigration", frontend: "frontendMigration" };
@@ -113,11 +115,11 @@ export async function assertCurrentRun(api, workflow, predecessorId) {
 
 export async function verifyProductionProtection(api, expectedEnvironmentId) {
   if (!isGithubId(expectedEnvironmentId)) throw new Error("Reviewed immutable production environment ID required");
-  const path = `${repositoryPath}/environments/production`;
+  const path = `${repositoryPath}/environments/${PRODUCTION_REVIEW_ENVIRONMENT}`;
   const [env, branches] = await Promise.all([api(path), api(`${path}/deployment-branch-policies?per_page=2`)]);
   const rules = env.protection_rules?.filter?.(rule => rule.type === "required_reviewers");
   const reviewer = rules?.[0]?.reviewers?.[0];
-  if (env.name !== "production" || String(env.id) !== expectedEnvironmentId || env.can_admins_bypass !== false ||
+  if (env.name !== PRODUCTION_REVIEW_ENVIRONMENT || String(env.id) !== expectedEnvironmentId || env.can_admins_bypass !== false ||
     rules?.length !== 1 || rules[0].prevent_self_review !== false || rules[0].reviewers?.length !== 1 ||
     reviewer?.type !== "User" || String(reviewer.reviewer?.id) !== SOURCE_OPERATOR_ID ||
     env.deployment_branch_policy?.protected_branches !== false || env.deployment_branch_policy.custom_branch_policies !== true ||
@@ -136,13 +138,15 @@ export async function verifyProductionReview(api, workflow, environmentId, { bef
     review.environments.some(env => !isGithubId(String(env?.id)) || typeof env.name !== "string"))) {
     throw new Error("Unavailable production review history");
   }
-  const production = reviews.filter(review => review.environments.some(env => env.name === "production" || env.id === environmentId));
+  const production = reviews.filter(review => review.environments.some(env =>
+    env.name.toLowerCase() === PRODUCTION_REVIEW_ENVIRONMENT || String(env.id) === String(environmentId)));
   if (beforeRequest) {
     if (production.length !== 0) throw new Error("Production review history must be empty before requesting approval");
     return;
   }
   if (production.length !== 1 || production[0].state !== "approved" ||
-    production[0].environments.length !== 1 || !same(production[0].environments[0], { name: "production", id: environmentId }) ||
+    production[0].environments.length !== 1 ||
+    !same(production[0].environments[0], { name: PRODUCTION_REVIEW_ENVIRONMENT, id: environmentId }) ||
     String(production[0].user?.id) !== SOURCE_OPERATOR_ID) throw new Error("Dardan's explicit production review required");
 }
 
@@ -150,7 +154,7 @@ export function productionRequest(evidence, evidenceBytes, environmentId, now = 
   const expires = Date.parse(evidence.checkedAt) + ACCEPTANCE_MAX_AGE;
   if (evidence.stagingRun?.attempt !== "1" || !isGithubId(String(environmentId)) || !Number.isFinite(expires) ||
     now < Date.parse(evidence.checkedAt) || now >= expires) throw new Error("Current first-attempt acceptance required for production review");
-  return { version: 1, environmentId, acceptanceSha256: hash(evidenceBytes),
+  return { version: 1, environment: PRODUCTION_REVIEW_ENVIRONMENT, environmentId, acceptanceSha256: hash(evidenceBytes),
     requestedAt: new Date(now).toISOString(), reviewDeadline: new Date(expires).toISOString() };
 }
 
@@ -183,6 +187,44 @@ export function validateStage(stage, selected, workflow, now = Date.now(), activ
       return result?.image === selected.candidate.artifacts[artifact].image &&
         Number.isSafeInteger(result.applied) && result.applied > 0;
     })) throw new Error("All pinned migrations and worker readiness results are required");
+  if (Object.values(proof.migrations).some(row => row.native !== undefined)) verifyNativeMigrationEvidence(stage, selected.candidate);
+  if (proof.operatorEvidence !== undefined || Object.values(proof.migrations).some(row => row.operatorReceipts !== undefined)) {
+    verifyNativeOperatorIndex(stage, selected.candidate);
+    nativeOperatorObject(stage, proof.operatorEvidence);
+  }
+}
+
+export function verifyNativeOperatorIndex(stage, candidate) {
+  const rehearsals = verifyNativeMigrationEvidence(stage, candidate);
+  return Object.fromEntries(Object.keys(migrations).map(name => {
+    const receipts = stage.hostChecks.migrations[name].operatorReceipts;
+    if (Object.keys(receipts ?? {}).length !== 4 || receipts.version !== 1 ||
+      ![receipts.databaseSha256, receipts.terminalSha256].every(isDigest) ||
+      receipts.schemaBaselineSha256 !== rehearsals[name].schemaBaselineSha256) {
+      throw new Error("Exact original operator receipts are required for every native migration");
+    }
+    return [name, receipts];
+  }));
+}
+
+export function verifyNativeMigrationEvidence(stage, candidate) {
+  if (stage.hostChecks?.workerRestartVerified !== true) throw new Error("Native migration and worker restart proof required");
+  const reports = Object.fromEntries(Object.keys(migrations).map(name => {
+    const row = stage.hostChecks?.migrations?.[name];
+    const native = row?.native;
+    if (!native || Object.keys(native).length !== 9 || native.version !== 1 || native.status !== "native-disposable-verified" ||
+      native.serverMajor !== 18 || ![native.artifactSha256, native.journalSha256, native.schemaBaselineSha256].every(isDigest) ||
+      native.runtimeRoleVerified !== true || native.readOnlyPostflight !== true || native.migrationLoginClosed !== true ||
+      row.image !== candidate.artifacts?.[migrations[name]]?.image || !Number.isSafeInteger(row.applied) || row.applied < 1) {
+      throw new Error("All three native disposable migration and role proofs are required");
+    }
+    return [name, native];
+  }));
+  if (reports.frontend.artifactSha256 !== candidate.frontendMigration?.sqlArtifactSha256 ||
+    reports.frontend.schemaBaselineSha256 !== candidate.frontendMigration?.schemaBaselines?.[18]) {
+    throw new Error("Native frontend migration proof differs from the image-bound schema rehearsal");
+  }
+  return reports;
 }
 
 export function acceptanceEvidence(stage, stageBytes, browser, square, now = new Date()) {

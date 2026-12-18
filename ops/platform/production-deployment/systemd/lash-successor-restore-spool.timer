@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the local inbox for a signed successor checkpoint
+ConditionPathExists=/etc/lash-her/automatic-production/restore-spool.enabled
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+Persistent=false
+Unit=lash-successor-restore-spool.service
+
+[Install]
+WantedBy=timers.target

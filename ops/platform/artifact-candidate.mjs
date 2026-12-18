@@ -271,6 +271,7 @@ export function collectArtifactCandidate(directory, sourceRoot, environment = pr
   candidate.phase2ContractManifestSha256 = phase2.phase2ContractManifestSha256;
   if (proof.version === 5) candidate.phase2ContractRevisions = phase2.phase2ContractRevisions;
   candidate.runtime = { composeSha256: hash(readFileSync(join(sourceRoot, "lash-her-frontend/ops/platform/compose.yaml"))),
+    productionPostgresComposeSha256: hash(readFileSync(join(sourceRoot, "lash-her-frontend/ops/platform/compose.production-postgres.yaml"))),
     privateTlsPolicies: privateTlsPolicies(), ...communityMediaSourceHashes(join(sourceRoot, "lash-her-frontend")) };
   const frontend = frontendMigrationArtifact(join(sourceRoot, "lash-her-frontend"));
   candidate.frontendMigration = { sourceCommit: proof.sources.frontend.commit, sqlArtifactSha256: frontend.sqlArtifactSha256,

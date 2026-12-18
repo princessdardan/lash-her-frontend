@@ -1,7 +1,7 @@
 import { isGithubId, isRevision } from "../source-policy.mjs";
 import { ACCEPTANCE_MAX_AGE } from "./evidence.mjs";
 
-export function formatAcceptanceSummary(candidate, stage, evidence) {
+export function formatAcceptanceSummary(candidate, stage, evidence, { productionPreflight = false } = {}) {
   const lines = [
     "## Staging acceptance for production review", "",
     `Release \`${stage.releaseId}\` · launch \`${stage.launchNonce}\` · candidate SHA-256 \`${stage.candidateSha256}\``,
@@ -23,6 +23,8 @@ export function formatAcceptanceSummary(candidate, stage, evidence) {
   lines.push("", `Candidate triggered by ${origin}. The signed candidate qualified six immutable images, ${reused} reused.`, "",
     "- Protected browser storefront, synthetic session, new Course enrollment, and Community projection passed.",
     "- Mutual TLS, workload OIDC, and expected worker readiness passed. Square Sandbox authorization and cancellation passed.",
-    "- Deferred to Phase 5 review and verification: production migration inventory and execution, production traffic and provider smoke checks, and rollback or forward recovery verification.", "");
+    productionPreflight
+      ? "- Production scope is governed by the separately signed preflight below. Customer sign-in, Academy, paid Course checkout and Community stay disabled."
+      : "- Production is review-only. Migration execution, production smoke checks and recovery are outside this request.", "");
   return lines.join("\n");
 }

@@ -14,8 +14,11 @@ import { verifyRecoveredWork } from "./host/staging_work.mjs";
 const { values: args } = parseArgs({ options: {
   "source-root": { type: "string" }, candidate: { type: "string" }, "rollback-candidate": { type: "string" },
   "docker-host": { type: "string" }, output: { type: "string" },
+  "cached-only": { type: "boolean" },
 } });
-if (Object.values(args).length !== 5 || !args["docker-host"]?.startsWith("unix://") || existsSync(args.output)) throw new Error("Explicit source/candidates/local socket and new receipt required");
+const cachedOnly = args["cached-only"] === true;
+if (!["source-root", "candidate", "rollback-candidate", "docker-host", "output"].every(name => args[name]) ||
+  !args["docker-host"]?.startsWith("unix://") || existsSync(args.output)) throw new Error("Explicit source/candidates/local socket and new receipt required");
 const root = resolve(args["source-root"]);
 const selected = JSON.parse(readFileSync(args.candidate, "utf8"));
 const previous = JSON.parse(readFileSync(args["rollback-candidate"], "utf8"));
@@ -43,8 +46,10 @@ const cached = (reference) => localImageId((command, commandArgs) => execFileSyn
   ["--host", args["docker-host"], ...commandArgs], { encoding: "utf8" }), reference);
 const image = (name) => cached(selected.images[component[name]]);
 for (const key of ["gateway", "courseRuntime", "communityRuntime"]) cached(previous.images[key]);
+if (cachedOnly) cached(postgresImage);
 const images = Object.fromEntries(["gateway", "course-runtime", "course-migration", "community-runtime", "community-migration"].map((name) => [name, image(name)]));
 const environment = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG"].filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
+if (cachedOnly && process.env.DOCKER_CONFIG) environment.DOCKER_CONFIG = process.env.DOCKER_CONFIG;
 Object.assign(environment, {
   OWNED_DOCKER_SOCKET: args["docker-host"], APP_ENV: "staging", RELEASE_DIR: directory, GATEWAY_IMAGE: images.gateway,
   COURSE_RUNTIME_IMAGE: images["course-runtime"], COURSE_MIGRATION_IMAGE: images["course-migration"],
@@ -146,9 +151,13 @@ try {
   // Refuse a topology with any host publication before starting a container.
   const config = JSON.parse(compose(["config", "--format", "json"], { stdio: ["ignore", "pipe", log] }).stdout);
   if (Object.values(config.services).some((service) => service.ports?.length)) throw new Error("Owned fixture must publish no host port");
+  if (cachedOnly && (Object.values(config.networks).some(network => network.internal !== true || network.external) ||
+    Object.values(config.services).some(service => service.network_mode || service.privileged || service.build))) {
+    throw new Error("Owned compatibility services require strictly isolated cached inputs");
+  }
   // The media fixture uses another PostgreSQL variant; never assume this exact
   // compatibility-test digest was populated by an earlier workflow step.
-  run("docker", ["pull", "--platform", "linux/amd64", postgresImage]);
+  if (!cachedOnly) run("docker", ["pull", "--platform", "linux/amd64", postgresImage]);
   compose(["up", "--pull", "never", "-d", "postgres"]);
   await waitFor("postgres", () => spawnSync("docker", [...composeArgs, "exec", "-T", "postgres", "pg_isready", "-U", "postgres"], { env: environment, stdio: "ignore" }).status === 0);
   const sql = (name, statement) => JSON.parse(compose(["exec", "-T", "postgres", "psql", "-U", "postgres", "-d", `lash_her_${name}_p1_test`, "-v", "ON_ERROR_STOP=1", "-A", "-t", "-c", statement], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim());
@@ -169,6 +178,10 @@ try {
     community: sql("community", `SELECT json_build_object('projections',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT stream_id,user_id,course_id,state,applied_version,highest_observed_version,status FROM course_enrollment_projections ORDER BY stream_id) t),'inbox',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT event_id,canonical_digest,status FROM course_enrollment_inbox ORDER BY event_id) t))`),
   });
   const preserves = (before, after) => Object.entries(before).every(([owner, tables]) => Object.entries(tables).every(([table, rows]) => rows.every((row) => after[owner][table].some((value) => JSON.stringify(value) === JSON.stringify(row)))));
+  const journalHashes = () => Object.fromEntries(["course", "community"].map(name => [name,
+    createHash("sha256").update(JSON.stringify(sql(name,
+      "SELECT json_agg(json_build_array(hash,created_at::text) ORDER BY id) FROM drizzle.__drizzle_migrations"))).digest("hex")]));
+  const postMigrationJournals = cachedOnly ? journalHashes() : undefined;
   let priorData, carriedEvents, fixture = { userId, courseId };
   seed(fixture);
   for (const [index, candidate] of [selected, previous, selected].entries()) {
@@ -209,6 +222,7 @@ try {
       return { service, containerId: id, ...actual };
     });
     const data = snapshots();
+    if (cachedOnly && JSON.stringify(journalHashes()) !== JSON.stringify(postMigrationJournals)) throw new Error("Owned post-migration journals changed during runtime rehearsal");
     if (priorData && !preserves(priorData, data)) throw new Error("Prior business data changed during application replacement");
     let recovered = [];
     if (carriedEvents) {
@@ -291,7 +305,8 @@ try {
   }
   resultReceipt = { ...resultReceipt, status: "PUBLISHED_APPLICATION_ROLLBACK_AND_DURABLE_RECOVERY_PASS", images: selected.images, rollbackImages: previous.images,
     rounds, transitions, ownedMigrations: sqlReceipts, applicationVersionOverlapped: false, strategy: "maintenance window: stop all current processes before replacing images", frontendSource: selected.sources.frontend,
-    actualStagingChanged: false, productionChanged: false, vmRecreationVerified: false, nativeSchedulerVerified: false };
+    actualStagingChanged: false, productionChanged: false, vmRecreationVerified: false, nativeSchedulerVerified: false,
+    ...(cachedOnly ? { cachedOnly: true, postMigrationJournals } : {}) };
 
 } catch (error) {
   resultReceipt = { ...resultReceipt, rounds, transitions, ownedMigrations: sqlReceipts, reason: error instanceof Error && /^(?:Published|Owned|Prior|Durable|Process|Isolated|Harness)/u.test(error.message) ? error.message : "Owned recovery fixture failed" };
@@ -311,5 +326,5 @@ resultReceipt.fixtureHashes = Object.fromEntries(["owned-image-migrate", "owned-
 resultReceipt.stagingFixtureSha256 = createHash("sha256").update(readFileSync(join(import.meta.dirname, "host/staging_fixture.mjs"))).digest("hex");
 resultReceipt.stagingWorkSha256 = createHash("sha256").update(readFileSync(join(import.meta.dirname, "host/staging_work.mjs"))).digest("hex");
 resultReceipt.runnerSha256 = createHash("sha256").update(readFileSync(import.meta.filename)).digest("hex");
-writeFileSync(args.output, JSON.stringify(resultReceipt, null, 2) + "\n", { flag: "wx", mode: 0o644 });
-process.stdout.write(JSON.stringify(resultReceipt) + "\n");
+writeFileSync(args.output, JSON.stringify(resultReceipt, null, 2) + "\n", { flag: "wx", mode: cachedOnly ? 0o600 : 0o644 });
+if (!cachedOnly) process.stdout.write(JSON.stringify(resultReceipt) + "\n");

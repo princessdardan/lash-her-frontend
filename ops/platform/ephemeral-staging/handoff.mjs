@@ -19,7 +19,7 @@ export function sealHandoff(value, key, context) {
 }
 
 export function openHandoff(bytes, key, context) {
-  if (bytes.length < 29 || bytes.length > 8192) throw new Error("Ephemeral handoff length refused");
+  if (bytes.length < 29 || bytes.length > 16_384) throw new Error("Ephemeral handoff length refused");
   const cipher = createDecipheriv("aes-256-gcm", keyBytes(key), bytes.subarray(0, 12));
   cipher.setAAD(context);
   cipher.setAuthTag(bytes.subarray(12, 28));

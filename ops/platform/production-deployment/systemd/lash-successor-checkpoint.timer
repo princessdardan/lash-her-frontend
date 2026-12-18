@@ -1,0 +1,12 @@
+[Unit]
+Description=Schedule the gated Lash Her successor checkpoint
+ConditionPathExists=/etc/lash-her/automatic-production/checkpoint.enabled
+
+[Timer]
+OnCalendar=*-*-* *:00/12:00 UTC
+AccuracySec=5s
+Persistent=false
+Unit=lash-successor-checkpoint.service
+
+[Install]
+WantedBy=timers.target

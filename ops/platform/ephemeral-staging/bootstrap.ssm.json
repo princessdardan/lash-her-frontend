@@ -27,7 +27,8 @@
           "aws --region \"$SSM_Region\" s3api get-object --expected-bucket-owner \"$SSM_Account\" --bucket \"$SSM_Bucket\" --key \"bootstrap/$SSM_ReleaseId/$SSM_PacketSha256.tar\" packet.tar >/dev/null",
           "echo \"$SSM_PacketSha256  packet.tar\" | sha256sum --check --status",
           "tar --extract --file packet.tar --no-same-owner",
-          "chmod 0644 source/ops/platform/harness/owned-image-migrate.mjs source/ops/platform/ephemeral-staging/frontend-fixture.mjs",
+          "chmod 0644 source/ops/platform/harness/owned-image-migrate.mjs source/ops/platform/ephemeral-staging/frontend-fixture.mjs source/ops/platform/ephemeral-staging/native-migration.mjs",
+          "if test -f source/ops/platform/ephemeral-staging/native-operator-runner.mjs; then chmod 0755 source/ops/platform source/ops/platform/ephemeral-staging; chmod 0644 source/ops/platform/source-policy.mjs source/ops/platform/ephemeral-staging/native-operator-{job,reference,runner}.mjs; fi",
           "exec node source/ops/platform/ephemeral-staging/host.mjs"
         ]
       }

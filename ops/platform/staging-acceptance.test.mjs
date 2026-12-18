@@ -7,7 +7,7 @@ import { hasAcceptanceMutationHeaders, issueAcceptanceSession, readAcceptanceSes
 import { formatAcceptanceSummary } from "./staging-acceptance/summary.mjs";
 import { ACCEPTANCE_MAX_AGE, STAGING_WORKFLOW, acceptanceEvidence, assertCurrentRun, stagingAttestationArgs,
   productionRequest, validateStage, verifyApprovalEvidence, verifyProductionProtection, verifyProductionRequest, verifyProductionReview,
-  workflowFromEnvironment } from "./staging-acceptance/evidence.mjs";
+  verifyNativeMigrationEvidence, workflowFromEnvironment } from "./staging-acceptance/evidence.mjs";
 import { SOURCE_OPERATOR_ID, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
 
 const now = Date.parse("2026-12-17T00:00:00.000Z");
@@ -48,6 +48,25 @@ test("acceptance requires exact protected deployment, migrations and workers", (
     { ...stage, hostChecks: { ...stage.hostChecks, courseId: "-".repeat(36) } },
     { ...stage, hostChecks: { ...stage.hostChecks, migrations: { ...stage.hostChecks.migrations, course: { applied: 1, image: "other" } } } },
   ]) assert.throws(() => validateStage(changed, selected, workflow, now), /required/u);
+});
+
+test("native disposable evidence binds each image, physical journal, role gates and frontend schema", () => {
+  const value = structuredClone(stage);
+  value.hostChecks.workerRestartVerified = true;
+  const candidate = { ...selected.candidate, frontendMigration: { sqlArtifactSha256: digest, schemaBaselines: { 18: digest } } };
+  for (const row of Object.values(value.hostChecks.migrations)) {
+    row.native = { version: 1, status: "native-disposable-verified", serverMajor: 18, artifactSha256: digest,
+      journalSha256: digest, schemaBaselineSha256: digest, runtimeRoleVerified: true, readOnlyPostflight: true, migrationLoginClosed: true };
+  }
+  assert.equal(verifyNativeMigrationEvidence(value, candidate).frontend.schemaBaselineSha256, digest);
+  validateStage(value, { ...selected, candidate }, workflow, now);
+  for (const [service, wrong] of [["frontend", { schemaBaselineSha256: "b".repeat(64) }],
+    ["course", { migrationLoginClosed: false }], ["community", { journalSha256: "invalid" }]]) {
+    const changed = structuredClone(value);
+    Object.assign(changed.hostChecks.migrations[service].native, wrong);
+    assert.throws(() => verifyNativeMigrationEvidence(changed, candidate), /migration/iu);
+  }
+  assert.throws(() => verifyNativeMigrationEvidence(stage, candidate), /native/iu);
 });
 
 test("signed proof can survive expiry but skipped checks and different or replayed receipts fail", () => {
@@ -103,10 +122,11 @@ test("the same staging workflow requests production review only after acceptance
   assert.match(request.if, /github.run_attempt == '1'/u);
   assert.ok(acceptance.steps.indexOf(request) < acceptance.steps.findIndex(step => step.id === "attest-request"));
   assert.equal(review.needs, "acceptance");
-  assert.equal(review.environment.name, "production");
+  assert.equal(review.environment.name, "release-production");
   assert.match(review.if, /EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED == 'true'/u);
   assert.match(review.if, /needs.acceptance.result == 'success' && needs.acceptance.outputs.ready == 'true'/u);
-  assert.equal(review.permissions["id-token"], undefined);
+  assert.equal(review.permissions["id-token"], "write");
+  assert.equal(review.steps.find(step => step.run).env.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED, "${{ vars.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED }}");
   assert.deepEqual(review.steps.filter(step => step.run).map(step => step.run), ["node ops/platform/staging-acceptance/run.mjs review"]);
   assert.ok([vercel, acceptance, review].every(job => job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"))
     .every(step => step.with.name.includes("github.run_id") && step.with.name.includes("github.run_attempt"))));
@@ -158,7 +178,7 @@ test("current GitHub metadata rejects stale attempts and superseded candidates o
 test("production policy and explicit review fail closed on bypass, wrong branch, wrong reviewer or missing evidence", async () => {
   const reviewer = { type: "User", reviewer: { id: Number(SOURCE_OPERATOR_ID) } };
   const rule = { type: "required_reviewers", prevent_self_review: false, reviewers: [reviewer] };
-  const environment = { id: 721, name: "production" };
+  const environment = { id: 721, name: "release-production" };
   const policy = { ...environment, can_admins_bypass: false, protection_rules: [rule],
     deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
   const branches = { total_count: 1, branch_policies: [{ type: "branch", name: "main" }] };
@@ -166,6 +186,7 @@ test("production policy and explicit review fail closed on bypass, wrong branch,
   const protection = (policy, branches) => verifyProductionProtection(api(policy, branches), String(environment.id));
   assert.equal(await protection(policy, branches), environment.id);
   for (const invalid of [{ ...policy, can_admins_bypass: undefined }, { ...policy, can_admins_bypass: true },
+    { ...policy, name: "Production" }, { ...policy, name: "Release-Production" },
     { ...policy, protection_rules: [{ ...rule, prevent_self_review: true }] },
     { ...policy, protection_rules: [{ ...rule, reviewers: [...rule.reviewers, reviewer] }] }]) {
     await assert.rejects(protection(invalid, branches), /sole reviewer/iu);
@@ -178,13 +199,15 @@ test("production policy and explicit review fail closed on bypass, wrong branch,
   await assert.rejects(verifyProductionReview(async () => [review], workflow, environment.id, { beforeRequest: true }), /empty/iu);
   await assert.rejects(verifyProductionReview(async () => [review], { ...workflow, attempt: "2" }, environment.id), /first attempt/iu);
   for (const reviews of [[], [review, review], [{ ...review, state: "rejected" }], [{ ...review, user: { id: 99 } }],
-    [{ ...review, environments: [{ ...environment, id: 998 }] }]]) {
+    [{ ...review, environments: [{ ...environment, id: 998 }] }],
+    [{ ...review, environments: [{ ...environment, name: "Production" }] }]]) {
     await assert.rejects(verifyProductionReview(async () => reviews, workflow, environment.id), /explicit production review/iu);
   }
   const evidence = acceptanceEvidence(stage, bytes, browser, square, new Date(now));
   const receipt = Buffer.from(JSON.stringify(evidence));
   const request = productionRequest(evidence, receipt, environment.id, now);
   verifyProductionRequest(request, evidence, receipt, environment.id, now + 1);
+  assert.throws(() => verifyProductionRequest({ ...request, environment: "Production" }, evidence, receipt, environment.id, now + 1), /exact attested/iu);
   assert.throws(() => verifyProductionRequest(request, evidence, receipt, 998, now + 1), /exact attested/iu);
   assert.throws(() => verifyProductionRequest(request, evidence, Buffer.from("other acceptance"), environment.id, now + 1), /exact attested/iu);
 });
@@ -258,7 +281,10 @@ test("the review summary binds all three CI attempts, migration counts and the r
   assert.ok(summary.includes(stamp(now + ACCEPTANCE_MAX_AGE)));
   assert.match(summary, /community main CI/u);
   assert.match(summary, /disposable DB/u);
-  assert.match(summary, /Phase 5 review and verification/u);
+  assert.match(summary, /review-only/u);
+  const enabled = formatAcceptanceSummary(candidate, stage, evidence, { productionPreflight: true });
+  assert.match(enabled, /Customer sign-in, Academy, paid Course checkout and Community stay disabled/u);
+  assert.doesNotMatch(enabled, /review-only|Deferred/u);
 });
 
 test("Square reads Canadian Sandbox identity, authorizes without capture and observes cancellation", async () => {

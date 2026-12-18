@@ -147,6 +147,14 @@ export function createReleaseProbeHandler(deps: {
       const challenge = request.headers.get("x-lash-release-challenge") ?? "";
       if (!/^[a-f0-9]{64}$/u.test(challenge)) return reply(400, { error: "Invalid challenge" });
       const mode = request.headers.get("x-lash-release-mode");
+      if (mode === "production-successor-readiness") {
+        if (config.environment !== "production" || !deps.verifyProductionDatabase || !config.writerAdmissionBinding ||
+          Object.values(config.featureControls).some(Boolean)) return reply(404, { error: "Not found" });
+        await deps.verifyProductionDatabase();
+        return reply(200, { version: 1, status: "FRONTEND_PRODUCTION_SUCCESSOR_READY", challenge,
+          environment: config.environment, projectId: config.projectId, sourceCommit: config.sourceCommit,
+          featureControls: config.featureControls, writerAdmissionBinding: config.writerAdmissionBinding }, true);
+      }
       if (mode === "p600-production-postgres") {
         if (config.environment !== "production" || !deps.verifyProductionDatabase) return reply(404, { error: "Not found" });
         await deps.verifyProductionDatabase();

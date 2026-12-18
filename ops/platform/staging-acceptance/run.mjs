@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { artifactCommand, assertAttestationRun, readArtifactEvidence } from "../artifact-reuse.mjs";
@@ -7,11 +7,15 @@ import { handoffContext, openHandoff } from "../ephemeral-staging/handoff.mjs";
 import { readSettings } from "../ephemeral-staging/policy.mjs";
 import { assertAnonymousDenied, assertDeployment, verifyVercelProject } from "../ephemeral-staging/vercel.mjs";
 import { acceptanceEvidence, ACCEPTANCE_MAX_AGE, assertCurrentRun, productionRequest, stagingAttestationArgs, validateStage,
-  verifyApprovalEvidence, verifyProductionProtection, verifyProductionRequest, verifyProductionReview, workflowFromEnvironment } from "./evidence.mjs";
+  verifyApprovalEvidence, verifyNativeMigrationEvidence, verifyProductionProtection, verifyProductionRequest, verifyProductionReview,
+  workflowFromEnvironment } from "./evidence.mjs";
 import { formatAcceptanceSummary } from "./summary.mjs";
+import { deployApprovedProduction, formatProductionPreflight } from "../production-deployment/coordinator.mjs";
+import { productionOperator } from "../production-deployment/operator-client.mjs";
+import { releaseBinding, sha256, verifyPreflight } from "../production-deployment/policy.mjs";
 import { verifyBrowserAcceptance } from "./browser.mjs";
 
-async function verifyFile(file, bundle, workflow) {
+export async function verifyFile(file, bundle, workflow) {
   const bytes = readArtifactEvidence(file);
   readArtifactEvidence(bundle);
   assertAttestationRun(await artifactCommand("gh", stagingAttestationArgs(file, workflow, bundle)), workflow);
@@ -48,6 +52,7 @@ async function run(mode, env) {
   const stageBytes = await verifyFile(join(stagePath, "ephemeral-staging-receipt.json"), join(stagePath, "phase3-attestation.json"), workflow);
   const stage = JSON.parse(stageBytes);
   validateStage(stage, selected, workflow, Date.now(), mode === "accept");
+  if (env.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED === "true") verifyNativeMigrationEvidence(stage, selected.candidate);
   if (mode !== "accept") {
     const evidencePath = mode === "request" ? env.RUNNER_TEMP : join(env.RUNNER_TEMP, "accepted-receipt");
     const bytes = await verifyFile(join(evidencePath, "staging-acceptance.json"), join(evidencePath, "acceptance-attestation.json"), workflow);
@@ -57,18 +62,42 @@ async function run(mode, env) {
     if (mode === "request") {
       const environmentId = await environment();
       await verifyProductionReview(inputs.api, workflow, environmentId, { beforeRequest: true });
+      let deploymentPreflight;
+      if (env.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED === "true") {
+        const binding = releaseBinding(selected, stage, sha256(bytes), workflow, environmentId);
+        deploymentPreflight = await productionOperator(env).preflight(binding);
+        verifyPreflight(deploymentPreflight, binding);
+        appendFileSync(env.GITHUB_STEP_SUMMARY, formatProductionPreflight(deploymentPreflight));
+        await verifySources();
+        if (await environment() !== environmentId) throw new Error("Production environment replaced");
+        await verifyProductionReview(inputs.api, workflow, environmentId, { beforeRequest: true });
+      }
       const request = productionRequest(evidence, bytes, environmentId);
-      writeFileSync(join(env.RUNNER_TEMP, "production-review-request.json"), JSON.stringify(request) + "\n", { mode: 0o600, flag: "wx" });
+      writeFileSync(join(env.RUNNER_TEMP, "production-review-request.json"),
+        JSON.stringify({ ...request, ...(deploymentPreflight ? { deploymentPreflight } : {}) }) + "\n", { mode: 0o600, flag: "wx" });
       appendFileSync(env.GITHUB_OUTPUT, `ready=true\nreview_url=https://github.com/${workflow.repository}/actions/runs/${workflow.runId}/attempts/1\n`);
     } else {
       const requestPath = join(env.RUNNER_TEMP, "review-request");
-      const request = JSON.parse(await verifyFile(join(requestPath, "production-review-request.json"),
-        join(requestPath, "production-review-request-attestation.json"), workflow));
+      const requestBytes = await verifyFile(join(requestPath, "production-review-request.json"),
+        join(requestPath, "production-review-request-attestation.json"), workflow);
+      const request = JSON.parse(requestBytes);
       const environmentId = await environment();
       verifyProductionRequest(request, evidence, bytes, environmentId);
       await verifyProductionReview(inputs.api, workflow, environmentId);
       await verifySources();
       process.stdout.write("Signed staging acceptance, current source and explicit production review verified.\n");
+      if (env.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED === "true") {
+        const binding = releaseBinding(selected, stage, sha256(bytes), workflow, environmentId);
+        await deployApprovedProduction({ operator: productionOperator(env), binding, approvedProof: request.deploymentPreflight,
+          approvalBytes: requestBytes, reviewDeadline: request.reviewDeadline, recheck: async () => {
+            await verifySources();
+            if (await environment() !== environmentId) throw new Error("Production environment replaced");
+            verifyProductionRequest(request, evidence, bytes, environmentId);
+            await verifyProductionReview(inputs.api, workflow, environmentId);
+          }, report: event => appendFileSync(env.GITHUB_STEP_SUMMARY,
+            `\nProduction execution \`${event.requestSha256}\` · ${event.state}${event.reason ? ` (${event.reason})` : ""}\n`),
+        });
+      }
     }
     return;
   }
@@ -105,7 +134,10 @@ async function run(mode, env) {
   await verifySources();
   const evidence = acceptanceEvidence(stage, stageBytes, browserProof, square);
   writeFileSync(join(env.RUNNER_TEMP, "staging-acceptance.json"), JSON.stringify(evidence) + "\n", { mode: 0o600, flag: "wx" });
-  appendFileSync(env.GITHUB_STEP_SUMMARY, formatAcceptanceSummary(selected.candidate, stage, evidence));
+  appendFileSync(env.GITHUB_STEP_SUMMARY, formatAcceptanceSummary(selected.candidate, stage, evidence, {
+    productionPreflight: env.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED === "true" &&
+      env.EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED === "true" && workflow.attempt === "1",
+  }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

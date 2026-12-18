@@ -310,22 +310,26 @@ test("real Compose config exposes only the gateway and refuses cross-database or
   assert.throws(() => checkCompose(config, images), /network/);
 });
 
-for (const acceptance of [false, true]) test(`host prepares all six verified images and three isolated migrations (acceptance=${acceptance})`, t => {
+for (const [acceptance, nativeMigrations, nativeOperators = false] of [[false, false], [true, false], [true, true], [true, true, true]]) test(
+  `host prepares all six verified images and three isolated migrations (acceptance=${acceptance}, native=${nativeMigrations}, operators=${nativeOperators})`, t => {
   if (spawnSync("docker", ["compose", "version"], { stdio: "ignore" }).status !== 0) return t.skip("Compose CLI unavailable");
   const value = candidate(), artifacts = Object.fromEntries(ARTIFACT_COMPONENTS.map(({ key, source }) => [key, {
     image: value.artifacts[key].image, source: revisions[source], sourceRepository: `https://github.com/${SOURCE_REPOSITORIES[source]}.git`,
   }]));
-  const input = { ...cloudFixture().plan, frontendCommit: revisions.frontend, artifacts, gatewayIp: "192.0.2.1", settings, acceptance,
+  const input = { ...cloudFixture().plan, frontendCommit: revisions.frontend, artifacts, gatewayIp: "192.0.2.1", settings, acceptance, nativeMigrations,
+    nativeOperators, ...(nativeOperators ? { operatorContext: { releaseId: cloudFixture().plan.releaseId, sources: value.sources } } : {}),
     ...(acceptance ? { acceptanceSigning: { learner: "1".repeat(64), member: "2".repeat(64) } } : {}),
     clientRequest: "-----BEGIN CERTIFICATE REQUEST-----\nYQ==\n-----END CERTIFICATE REQUEST-----\n" };
   const base = dir(t), calls = [], owners = [];
   mkdirSync(join(base, "source/ops/platform/harness"), { recursive: true });
   mkdirSync(join(base, "source/ops/platform/ephemeral-staging"), { recursive: true });
   writeFileSync(join(base, "source/ops/platform/compose.yaml"), readFileSync(new URL("./compose.yaml", import.meta.url)));
-  const migrationScripts = ["source/ops/platform/harness/owned-image-migrate.mjs", "source/ops/platform/ephemeral-staging/frontend-fixture.mjs"];
+  const migrationScripts = ["source/ops/platform/harness/owned-image-migrate.mjs", "source/ops/platform/ephemeral-staging/frontend-fixture.mjs",
+    "source/ops/platform/ephemeral-staging/native-migration.mjs", ...(nativeOperators ? ["source/ops/platform/source-policy.mjs",
+      ...["job", "reference", "runner"].map(part => `source/ops/platform/ephemeral-staging/native-operator-${part}.mjs`)] : [])];
   for (const name of migrationScripts) writeFileSync(join(base, name), "// owned fixture\n", { mode: 0o600 });
   const document = JSON.parse(readFileSync(new URL("./ephemeral-staging/bootstrap.ssm.json", import.meta.url)));
-  const prepare = document.mainSteps[0].inputs.runCommand.find(line => line.startsWith("chmod 0644 "));
+  const prepare = document.mainSteps[0].inputs.runCommand.filter(line => line.startsWith("chmod 0644 ") || line.startsWith("if test -f source/")).join("\n");
   execFileSync("bash", ["-c", `umask 077\n${prepare}`], { cwd: base });
   const execute = (program, args, options) => {
     if (program === "openssl") {
@@ -344,21 +348,49 @@ for (const acceptance of [false, true]) test(`host prepares all six verified ima
     if (args[0] === "run") {
       const network = args[args.indexOf("--network") + 1], name = network.split("_").at(-2);
       const envFile = args[args.indexOf("--env-file") + 1];
-      assert.match(readFileSync(envFile, "utf8"), new RegExp(`@postgres:5432/lash_her_${name}_p1_test\\?sslmode=disable`, "u"));
       assert.equal(statSync(envFile).mode & 0o777, 0o600);
+      calls.push(["migrate", name]);
+      if (nativeOperators) {
+        const env = readFileSync(envFile, "utf8");
+        assert.match(env, new RegExp(`@postgres\\.fixture\\.internal:5432/lash_her_${name}_p1_test\\?sslmode=verify-full`, "u"));
+        assert.match(env, new RegExp(`@postgres\\.fixture\\.internal:5432/lash_her_${name}_p1_native_ref\\?sslmode=verify-full`, "u"));
+        assert.equal(args.at(-1), "/app/operator-src/ephemeral-staging/native-operator-runner.mjs");
+        assert.ok(args.includes("65532:65532"));
+        const scope = join(base, "state/native-operators", name);
+        assert.equal(statSync(join(scope, "input/operator.json")).mode & 0o777, 0o400);
+        assert.match(readFileSync(join(scope, "input/operator.json"), "utf8"), /"marker":"[a-f0-9]{32}"/u);
+        assert.equal(statSync(join(scope, "output")).mode & 0o777, 0o700);
+        assert.equal(statSync(join(base, "source/ops/platform/ephemeral-staging/native-operator-runner.mjs")).mode & 0o777, 0o644);
+        return JSON.stringify({ status: "OWNED_PUBLISHED_SQL_APPLIED_ONCE", database: `lash_her_${name}_p1_test`, applied: 1,
+          native: { status: "native-disposable-verified", schemaBaselineSha256: "a".repeat(64) },
+          operatorReceipts: { version: 1, databaseSha256: "b".repeat(64), terminalSha256: "c".repeat(64), schemaBaselineSha256: "a".repeat(64) } });
+      }
+      assert.match(readFileSync(envFile, "utf8"), new RegExp(`@postgres:5432/lash_her_${name}_p1_test\\?sslmode=disable`, "u"));
+      assert.match(readFileSync(envFile, "utf8"), new RegExp(`postgresql://${nativeMigrations ? "fixture_migration" : "postgres"}:`, "u"));
       const mount = args[args.indexOf("--mount") + 1];
       const script = /^type=bind,source=(.*),target=\/app\/fixture\.mjs,readonly$/u.exec(mount)?.[1];
       assert.equal(statSync(script).mode & 0o777, 0o644);
-      calls.push(["migrate", name]);
-      return JSON.stringify({ status: "OWNED_PUBLISHED_SQL_APPLIED_ONCE", database: `lash_her_${name}_p1_test`, applied: 1 });
+      if (nativeMigrations) assert.ok(script.endsWith("/native-migration.mjs"));
+      return JSON.stringify({ status: "OWNED_PUBLISHED_SQL_APPLIED_ONCE", database: `lash_her_${name}_p1_test`, applied: 1,
+        ...(nativeMigrations ? { native: { status: "native-disposable-verified" } } : {}) });
     }
     if (args.includes("config")) {
       assert.ok(args.includes(join(base, "source/ops/platform/compose.yaml")));
       assert.ok(args.includes(join(base, "state/compose.override.json")));
-      return execFileSync("docker", args, { ...options, env: { ...options.env, HOME: process.env.HOME }, encoding: "utf8" });
+      const result = execFileSync("docker", args, { ...options, env: { ...options.env, HOME: process.env.HOME }, encoding: "utf8" });
+      if (nativeOperators) for (const name of ["frontend", "course", "community"]) {
+        const db = JSON.parse(result).services[`${name}-db`];
+        assert.deepEqual(db.networks[`${name}_database`].aliases, ["postgres", "postgres.fixture.internal"]);
+        assert.ok(db.command.includes("ssl=on"));
+        assert.deepEqual(db.volumes.map(({ source, target, read_only }) => [source, target, read_only]),
+          [[join(base, `state/tls/${name}-db`), "/owned/tls", true]]);
+      }
+      return result;
     }
-    if (args.includes("up")) calls.push(["up", args.includes("gateway") ? "gateway" : "databases"]);
+    if (args.includes("up")) calls.push(["up", args.includes("gateway") ? "gateway" :
+      args.includes("--force-recreate") ? "workers" : "databases"]);
     if (args.includes("psql")) {
+      if (args.at(-1).includes("NOT rolcanlogin")) return "1";
       if (args.at(-1).startsWith("INSERT INTO users")) calls.push(["seed", "learner"]);
       if (args.at(-1).startsWith("INSERT INTO community_spaces")) calls.push(["seed", "space"]);
     }
@@ -371,7 +403,7 @@ for (const acceptance of [false, true]) test(`host prepares all six verified ima
   try { receipt = startHost(base, input, options); }
   finally { process.umask(umask); }
   assert.equal(receipt.gatewayIp, input.gatewayIp);
-  assert.equal(owners.length, acceptance ? 4 : 3);
+  assert.equal(owners.length, nativeOperators ? 16 : acceptance ? 4 : 3);
   assert.ok(owners.slice(0, 3).every(([, uid, gid]) => uid === 65532 && gid === 65532));
   const config = join(base, "state", "gateway.json");
   assert.equal(statSync(config).mode & 0o777, acceptance ? 0o640 : 0o644);
@@ -382,9 +414,11 @@ for (const acceptance of [false, true]) test(`host prepares all six verified ima
   const beforeReady = [...Object.values(artifacts).map(artifact => ["inspect", artifact.image]),
     ["up", "databases"], ["migrate", "course"], ["migrate", "community"], ["migrate", "frontend"]];
   if (acceptance) {
-    assert.deepEqual(owners[3], [config, 0, 65532]);
+    assert.deepEqual(owners[nativeOperators ? 6 : 3], [config, 0, 65532]);
     assert.deepEqual(receipt.acceptance.workers, expectedWorkers);
     assert.equal(receipt.acceptance.migrations.community.image, artifacts.communityMigration.image);
+    if (nativeMigrations) assert.equal(receipt.acceptance.migrations.community.native.migrationLoginClosed, true);
+    if (nativeOperators) assert.equal(receipt.acceptance.migrations.community.operatorReceipts.terminalSha256, "c".repeat(64));
     const scope = JSON.parse(readFileSync(config, "utf8")).ephemeralAcceptance;
     assert.equal(scope.courseId, receipt.acceptance.courseId);
     assert.match(readFileSync(join(base, "state", "community-api.env"), "utf8"), new RegExp(scope.memberKey, "u"));
@@ -394,7 +428,8 @@ for (const acceptance of [false, true]) test(`host prepares all six verified ima
     assert.equal(receipt.acceptance, undefined);
     assert.equal(JSON.parse(readFileSync(config, "utf8")).ephemeralAcceptance, undefined);
   }
-  assert.deepEqual(calls, [...beforeReady, ["up", "gateway"], ...(acceptance ? expectedWorkers.map(worker => ["ready", worker]) : [])]);
+  assert.deepEqual(calls, [...beforeReady, ["up", "gateway"], ...(nativeMigrations ? [["up", "workers"]] : []),
+    ...(acceptance ? expectedWorkers.map(worker => ["ready", worker]) : [])]);
   assert.throws(() => startHost(base, input, options), /EEXIST/);
 });
 

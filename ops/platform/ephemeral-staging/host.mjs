@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync, chownSync, copyFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync, chownSync, copyFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { privateTlsPolicies } from "../configuration.mjs";
 import { courseHarnessAuth, disabledCourseWorkerEnvironment, phase2Workers } from "../phase2-harness-profile.mjs";
+import { nativeRecipient, putNativeOperatorEvidence } from "./native-operator-custody.mjs";
+import { nativeOperatorStorage } from "./native-operator-storage.mjs";
 
 const platforms = ["course", "community", "frontend"];
 const workers = ["course-api", "course-publisher", "course-snapshot", ...phase2Workers, "community-api", "community-worker"];
@@ -22,7 +24,7 @@ const externalNetworks = ["course_api_egress", "publisher_egress", "snapshot_egr
 const secret = () => randomBytes(32).toString("hex");
 const databaseName = name => `lash_her_${name}_p1_test`;
 
-export function composeOverride() {
+export function composeOverride(nativeOperators = false) {
   const services = Object.fromEntries(workers.map(name => {
     const platform = name.split("-")[0];
     return [name, { environment: { NODE_ENV: "development" }, networks: { [`${platform}_database`]: {} } }];
@@ -32,7 +34,9 @@ export function composeOverride() {
       image: postgresImage, user: "999:999", cap_drop: ["ALL"], security_opt: ["no-new-privileges:true"],
       tmpfs: ["/var/lib/postgresql:rw,uid=999,gid=999"], mem_limit: "640m",
       env_file: [{ path: `\${RELEASE_DIR}/${name}-db.env`, format: "raw" }],
-      networks: { [`${name}_database`]: { aliases: ["postgres"] } },
+      networks: { [`${name}_database`]: { aliases: ["postgres", ...(nativeOperators ? ["postgres.fixture.internal"] : [])] } },
+      ...(nativeOperators ? { command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/owned/tls/cert.pem",
+        "-c", "ssl_key_file=/owned/tls/key.pem"], volumes: [`\${RELEASE_DIR}/tls/${name}-db:/owned/tls:ro`] } : {}),
       healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", databaseName(name)],
         interval: "3s", timeout: "3s", retries: 40 },
     };
@@ -70,15 +74,47 @@ function run(command, args, options = {}) {
   }
 }
 
+function privateOperatorBytes(path, size) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== 65532 || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600 ||
+      stat.size < 1 || stat.size > size) throw new Error("Private original operator output required");
+    const bytes = readFileSync(fd);
+    if (bytes.length !== stat.size) throw new Error("Native operator output changed while reading");
+    return bytes;
+  } finally { closeSync(fd); }
+}
+
+async function retainNativeOperatorEvidence(base, input, value) {
+  const { recipient, bucket, account, region } = input.operatorDelivery;
+  if (bucket !== process.env.SSM_Bucket || account !== process.env.SSM_Account || region !== process.env.SSM_Region ||
+    input.releaseId !== process.env.SSM_ReleaseId) throw new Error("Native evidence storage differs from the owned launch");
+  const index = Object.fromEntries(platforms.map(name => [name, value.acceptance.migrations[name].operatorReceipts]));
+  const originals = Object.fromEntries(platforms.map(name => {
+    const directory = join(base, "state", "native-operators", name, "output", "native");
+    return [name, { schema: privateOperatorBytes(join(directory, "schema.json"), 2_000_000),
+      database: privateOperatorBytes(join(directory, "receipts/database-receipt.json"), 96_000),
+      terminal: privateOperatorBytes(join(directory, "receipts/job-outcome.json"), 96_000) }];
+  }));
+  return putNativeOperatorEvidence({ identity: input, index, originals, recipient,
+    put: nativeOperatorStorage({ bucket, account, region }, "write").put });
+}
+
 export function startHost(base, input, { execute = run, setOwner = chownSync } = {}) {
   const { releaseId, launchNonce, candidateSha256, gatewayIp, expiresAt, settings, artifacts, frontendCommit, clientRequest } = input;
   const acceptance = input.acceptance === true;
+  const nativeMigrations = input.nativeMigrations === true;
+  const nativeOperators = input.nativeOperators === true;
   const signing = input.acceptanceSigning;
   const images = Object.fromEntries(Object.entries(artifacts).map(([key, artifact]) => [key, artifact.image]));
   if (!/^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$/u.test(releaseId) || !/^[a-f0-9]{64}$/u.test(candidateSha256) ||
     !/^[a-f0-9]{40}$/u.test(frontendCommit) || !isIPv4(gatewayIp) || !(Date.parse(expiresAt) > Date.now() + 120_000) ||
     typeof clientRequest !== "string" || !/^-----BEGIN CERTIFICATE REQUEST-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE REQUEST-----\n?$/u.test(clientRequest) ||
-    clientRequest.length > 4096 || (acceptance && (!/^[a-f0-9]{32}$/u.test(launchNonce ?? "") ||
+    clientRequest.length > 4096 || (nativeMigrations && !acceptance) ||
+    (nativeOperators && (!nativeMigrations || input.operatorContext?.releaseId !== releaseId ||
+      input.operatorContext?.sources?.frontend?.commit !== frontendCommit)) ||
+    (acceptance && (!/^[a-f0-9]{32}$/u.test(launchNonce ?? "") ||
       ![signing?.learner, signing?.member].every(key => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key)) ||
       signing.learner === signing.member)) ||
     Object.keys(images).length !== Object.keys(imageVariables).length ||
@@ -104,10 +140,11 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
     "-f", join(archive, "compose.yaml"), "-f", join(directory, "compose.override.json"), "--profile", "migration-inspection", ...args], { env });
   const openssl = (...args) => execute("openssl", args, { cwd: directory });
   write("compose.env", "");
-  write("compose.override.json", composeOverride());
+  write("compose.override.json", composeOverride(nativeOperators));
   mkdirSync(join(directory, "admission"));
   chmodSync(join(directory, "admission"), 0o755);
-  for (const name of ["gateway", "course", "community"]) {
+  const databaseCerts = nativeOperators ? platforms.map(name => [`${name}-db`, "postgres.fixture.internal"]) : [];
+  for (const name of ["gateway", "course", "community", ...databaseCerts.map(([name]) => name)]) {
     const path = join(directory, "tls", name);
     mkdirSync(path, { recursive: true });
     chmodSync(path, 0o755);
@@ -115,13 +152,14 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", "tls/ca-key.pem", "-out", "tls/ca.pem",
     "-subj", `/CN=${releaseId}`, "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign");
   chmodSync(join(directory, "tls/ca.pem"), 0o644);
-  for (const [name, host] of [["gateway", gatewayIp], ["course", "course-tls"], ["community", "community-tls"]]) {
+  for (const [name, host] of [["gateway", gatewayIp], ["course", "course-tls"], ["community", "community-tls"], ...databaseCerts]) {
     const path = `tls/${name}`;
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", `${path}/key.pem`, "-out", `${path}/request.csr`, "-subj", `/CN=${host}`);
     write(`${path}/extensions.cnf`, `subjectAltName=${name === "gateway" ? "IP" : "DNS"}:${host}\nextendedKeyUsage=serverAuth\n`);
     openssl("x509", "-req", "-in", `${path}/request.csr`, "-CA", "tls/ca.pem", "-CAkey", "tls/ca-key.pem", "-CAcreateserial",
       "-days", "1", "-out", `${path}/cert.pem`, "-extfile", `${path}/extensions.cnf`);
-    setOwner(join(directory, path, "key.pem"), 65532, 65532);
+    const owner = name.endsWith("-db") ? 999 : 65532;
+    setOwner(join(directory, path, "key.pem"), owner, owner);
     chmodSync(join(directory, path, "cert.pem"), 0o644);
   }
   copyFileSync(join(directory, "tls/ca.pem"), join(directory, "tls/gateway/ca.pem"));
@@ -148,9 +186,10 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   const policies = privateTlsPolicies();
   write("course-tls.json", policies.course);
   write("community-tls.json", policies.community);
-  const passwords = Object.fromEntries(platforms.map(name => [name, { admin: secret(), runtime: secret() }]));
+  const passwords = Object.fromEntries(platforms.map(name => [name, { admin: secret(), runtime: secret(), migration: secret() }]));
   for (const name of platforms) envFile(`${name}-db.env`, { POSTGRES_PASSWORD: passwords[name].admin, POSTGRES_DB: databaseName(name) });
-  const database = (name, role) => `postgresql://${role === "admin" ? "postgres" : "fixture_runtime"}:${passwords[name][role]}@postgres:5432/${databaseName(name)}?sslmode=disable`;
+  const roles = { admin: "postgres", runtime: "fixture_runtime", migration: "fixture_migration" };
+  const database = (name, role) => `postgresql://${roles[role]}:${passwords[name][role]}@postgres:5432/${databaseName(name)}?sslmode=disable`;
   const dbEnv = name => ({ DATABASE_TARGET: "test", TEST_DATABASE_URL: database(name, "runtime") });
   const publisher = secret(), reader = secret();
   const muxKey = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" },
@@ -175,21 +214,71 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   }
   execute("docker", ["pull", "--platform", "linux/amd64", postgresImage], { env });
   compose("up", "--pull", "never", "-d", "--wait", "--wait-timeout", "130", ...platforms.map(name => `${name}-db`));
-  const sql = (name, statement) => compose("exec", "-T", `${name}-db`, "psql", "-U", "postgres", "-d", databaseName(name),
+  const sql = (name, statement, target = databaseName(name)) => compose("exec", "-T", `${name}-db`, "psql", "-U", "postgres", "-d", target,
     "-v", "ON_ERROR_STOP=1", "-Atc", statement);
   const migrations = {};
   for (const [name, component] of [["course", "courseMigration"], ["community", "communityMigration"], ["frontend", "frontendMigration"]]) {
     const migrationEnv = `${name}-migration.env`;
-    envFile(migrationEnv, { NODE_ENV: "test", OWNED_RECOVERY_FIXTURE: "1", TEST_DATABASE_URL: database(name, "admin"),
-      EPHEMERAL_FRONTEND_COMMIT: frontendCommit });
-    const script = name === "frontend" ? "ephemeral-staging/frontend-fixture.mjs" : "harness/owned-image-migrate.mjs";
-    const result = JSON.parse(execute("docker", ["run", "--rm", "--pull=never", "--network", `${project}_${name}_database`,
-      "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--env-file", join(directory, migrationEnv),
-      "--mount", `type=bind,source=${join(archive, script)},target=/app/fixture.mjs,readonly`, images[component], "node", "/app/fixture.mjs"], { env }));
+    const reference = `lash_her_${name}_p1_native_ref`, marker = randomBytes(16).toString("hex");
+    if (nativeMigrations) {
+      sql(name, `CREATE ROLE fixture_migration LOGIN NOINHERIT PASSWORD '${passwords[name].migration}';
+        CREATE ROLE fixture_runtime LOGIN NOINHERIT PASSWORD '${passwords[name].runtime}';`);
+      if (nativeOperators) sql(name, `CREATE DATABASE ${reference}`);
+      for (const db of [databaseName(name), ...(nativeOperators ? [reference] : [])]) sql(name, `
+        ${nativeOperators ? `COMMENT ON DATABASE ${db} IS 'lash-owned-native:${marker}';` : ""}
+        GRANT CONNECT,CREATE ON DATABASE ${db} TO fixture_migration;
+        GRANT CONNECT ON DATABASE ${db} TO fixture_runtime;
+        GRANT USAGE,CREATE ON SCHEMA public TO fixture_migration; GRANT USAGE ON SCHEMA public TO fixture_runtime;
+        ALTER DEFAULT PRIVILEGES FOR ROLE fixture_migration IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO fixture_runtime;
+        ALTER DEFAULT PRIVILEGES FOR ROLE fixture_migration IN SCHEMA public GRANT SELECT,USAGE ON SEQUENCES TO fixture_runtime;`, db);
+    }
+    let result;
+    if (nativeOperators) {
+      const credential = db => `postgresql://fixture_migration:${passwords[name].migration}@postgres.fixture.internal:5432/${db}?sslmode=verify-full`;
+      const scope = `native-operators/${name}`;
+      envFile(migrationEnv, { EPHEMERAL_NATIVE_OPERATOR: "1", EPHEMERAL_OPERATOR_TARGET_URL: credential(databaseName(name)),
+        EPHEMERAL_OPERATOR_REFERENCE_URL: credential(reference) });
+      write(`${scope}/input/operator.json`, { service: name, context: input.operatorContext, images, marker }, 0o400);
+      setOwner(join(directory, scope, "input"), 65532, 65532);
+      setOwner(join(directory, scope, "input/operator.json"), 65532, 65532);
+      write(`${scope}/input/postgres-ca.pem`, readFileSync(join(directory, "tls/ca.pem"), "utf8"));
+      mkdirSync(join(directory, scope, "output"), { mode: 0o700 });
+      setOwner(join(directory, scope, "output"), 65532, 65532);
+      result = JSON.parse(execute("docker", ["run", "--rm", "--pull=never", "--network", `${project}_${name}_database`,
+        "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--user", "65532:65532",
+        "--env-file", join(directory, migrationEnv),
+        "--mount", `type=bind,source=${archive},target=/app/operator-src,readonly`,
+        "--mount", `type=bind,source=${join(directory, scope, "input")},target=/owned/input,readonly`,
+        "--mount", `type=bind,source=${join(directory, scope, "output")},target=/owned/output`,
+        images[component], "node", "/app/operator-src/ephemeral-staging/native-operator-runner.mjs"], { env, timeout: 310_000 }));
+      if (result.operatorReceipts?.version !== 1 ||
+        !["databaseSha256", "terminalSha256", "schemaBaselineSha256"].every(field => /^[a-f0-9]{64}$/u.test(result.operatorReceipts[field])) ||
+        result.operatorReceipts.schemaBaselineSha256 !== result.native?.schemaBaselineSha256) {
+        throw new Error("Original native operator receipt digests required");
+      }
+    } else {
+      envFile(migrationEnv, { NODE_ENV: "test", OWNED_RECOVERY_FIXTURE: "1",
+        TEST_DATABASE_URL: database(name, nativeMigrations ? "migration" : "admin"), EPHEMERAL_FRONTEND_COMMIT: frontendCommit,
+        ...(nativeMigrations ? { EPHEMERAL_NATIVE_MIGRATION_SERVICE: name } : {}) });
+      const script = nativeMigrations ? "ephemeral-staging/native-migration.mjs" :
+        name === "frontend" ? "ephemeral-staging/frontend-fixture.mjs" : "harness/owned-image-migrate.mjs";
+      result = JSON.parse(execute("docker", ["run", "--rm", "--pull=never", "--network", `${project}_${name}_database`,
+        "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--env-file", join(directory, migrationEnv),
+        "--mount", `type=bind,source=${join(archive, script)},target=/app/fixture.mjs,readonly`, images[component], "node", "/app/fixture.mjs"], { env }));
+    }
     if (result.status !== "OWNED_PUBLISHED_SQL_APPLIED_ONCE" || result.database !== databaseName(name) ||
       !Number.isSafeInteger(result.applied) || result.applied < 1) throw new Error("Synthetic migration receipt refused");
-    migrations[name] = { image: images[component], applied: result.applied };
-    if (name !== "frontend") sql(name, `CREATE ROLE fixture_runtime LOGIN PASSWORD '${passwords[name].runtime}';
+    if (nativeMigrations) {
+      if (result.native?.status !== "native-disposable-verified") throw new Error("Native migration evidence missing");
+      sql(name, "ALTER ROLE fixture_migration NOLOGIN");
+      if (sql(name, "SELECT (NOT rolcanlogin AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename='fixture_migration'))::int FROM pg_roles WHERE rolname='fixture_migration'").trim() !== "1") {
+        throw new Error("Disposable migration login did not close");
+      }
+    }
+    migrations[name] = { image: images[component], applied: result.applied, ...(nativeMigrations ?
+      { native: { ...result.native, migrationLoginClosed: true } } : {}),
+      ...(nativeOperators ? { operatorReceipts: result.operatorReceipts } : {}) };
+    if (!nativeMigrations && name !== "frontend") sql(name, `CREATE ROLE fixture_runtime LOGIN PASSWORD '${passwords[name].runtime}';
       REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO fixture_runtime;
       GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO fixture_runtime;
       GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO fixture_runtime;`);
@@ -205,6 +294,8 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   }
   try {
     compose("up", "--pull", "never", "-d", "--wait", "--wait-timeout", "160", ...liveServices);
+    if (nativeMigrations) compose("up", "--pull", "never", "-d", "--no-deps", "--force-recreate",
+      "--wait", "--wait-timeout", "100", ...acceptanceWorkers);
     if (acceptance) {
       for (const service of acceptanceWorkers) {
         compose("exec", "-T", service, "node", "-e",
@@ -217,14 +308,22 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   }
   return { releaseId, candidateSha256, gatewayIp, slug, ca: readFileSync(join(directory, "tls/ca.pem"), "utf8"),
     clientCert: readFileSync(join(directory, "tls/client.pem"), "utf8"),
-    ...(acceptance ? { acceptance: { courseId, userId, migrations, workers: acceptanceWorkers } } : {}) };
+    ...(acceptance ? { acceptance: { courseId, userId, migrations, workers: acceptanceWorkers,
+      ...(nativeMigrations ? { workerRestartVerified: true } : {}) } } : {}) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const base = "/var/lib/lash-her-ephemeral";
     if (process.getuid() !== 0 || process.argv.length !== 2) throw new Error("Owned AWS bootstrap required");
-    const value = startHost(base, JSON.parse(readFileSync(join(base, "host-input.json"), "utf8")));
+    const input = JSON.parse(readFileSync(join(base, "host-input.json"), "utf8"));
+    if (input.nativeOperators === true) {
+      if (!/^[a-f0-9]{64}$/u.test(input.operatorDelivery?.recipientSha256 ?? "")) throw new Error("Exact native operator recipient required");
+      nativeRecipient(input.operatorDelivery.recipient, input.operatorDelivery.recipientSha256);
+      nativeOperatorStorage(input.operatorDelivery, "write");
+    }
+    const value = startHost(base, input);
+    if (input.nativeOperators === true) value.acceptance.operatorEvidence = await retainNativeOperatorEvidence(base, input, value);
     process.stdout.write(JSON.stringify(value) + "\n");
   } catch {
     process.stderr.write("Ephemeral host bootstrap failed\n");

@@ -16,6 +16,8 @@ Older release packets describe their own deployment and time window. Do not repl
 
 See the [automatic candidate setup](automatic-release-coordination-setup.md) for GitHub settings and activation order, [ephemeral staging](ephemeral-staging.md) for the temporary environment, and [staging acceptance](staging-acceptance.md) for the protected browser checks and production review request.
 
+See [automatic production deployment](automatic-production-deployment.md) for the disabled production coordinator and its successor-host activation dependencies.
+
 ## Change and handoff discipline
 
 Keep the execution tracker in the frontend and the product scope synchronized across the three repositories. The local LaunchAgent runs the [sync script](../../scripts/sync-api-integration-docs.py) each minute. Its state, log and pending conflicts live under `~/Library/Application Support/Lash Her API Docs/`. Preserve unresolved edits until they are reconciled. For a new workspace, initialize the script with the frontend plan and tracker in place and a dedicated state directory.

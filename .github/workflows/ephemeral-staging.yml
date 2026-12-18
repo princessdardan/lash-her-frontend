@@ -103,6 +103,9 @@ jobs:
           role-session-name: ephemeral-host-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Reverify and bootstrap the dedicated release host
         env:
+          EPHEMERAL_STAGING_NATIVE_MIGRATIONS_ENABLED: ${{ vars.EPHEMERAL_STAGING_NATIVE_MIGRATIONS_ENABLED }}
+          EPHEMERAL_STAGING_NATIVE_OPERATORS_ENABLED: ${{ vars.EPHEMERAL_STAGING_NATIVE_OPERATORS_ENABLED }}
+          EPHEMERAL_NATIVE_OPERATOR_RECIPIENT: ${{ vars.EPHEMERAL_NATIVE_OPERATOR_RECIPIENT }}
           GH_TOKEN: ${{ github.token }}
           SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
           EPHEMERAL_HANDOFF_KEY: ${{ secrets.EPHEMERAL_HANDOFF_KEY }}
@@ -140,6 +143,8 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/ephemeral-cli" --ignore-scripts --no-audit --no-fund vercel@50.39.0
       - name: Build the pinned Next.js app and verify its protected deployment
         env:
+          EPHEMERAL_STAGING_NATIVE_MIGRATIONS_ENABLED: ${{ vars.EPHEMERAL_STAGING_NATIVE_MIGRATIONS_ENABLED }}
+          EPHEMERAL_STAGING_NATIVE_OPERATORS_ENABLED: ${{ vars.EPHEMERAL_STAGING_NATIVE_OPERATORS_ENABLED }}
           GH_TOKEN: ${{ github.token }}
           SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
           EPHEMERAL_STAGING_SETTINGS: ${{ vars.EPHEMERAL_STAGING_SETTINGS }}
@@ -206,6 +211,8 @@ jobs:
       - name: Verify the deployed browser, private services and Sandbox authorization
         id: accept
         env:
+          EPHEMERAL_PRODUCTION_DEPLOY_ENABLED: ${{ vars.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED }}
+          EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED: ${{ vars.EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED }}
           GH_TOKEN: ${{ github.token }}
           SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
           EPHEMERAL_STAGING_SETTINGS: ${{ vars.EPHEMERAL_STAGING_SETTINGS }}
@@ -242,6 +249,8 @@ jobs:
           SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
           EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED: ${{ vars.EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED }}
           EPHEMERAL_PRODUCTION_ENVIRONMENT_ID: ${{ vars.EPHEMERAL_PRODUCTION_ENVIRONMENT_ID }}
+          EPHEMERAL_PRODUCTION_DEPLOY_ENABLED: ${{ vars.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED }}
+          PRODUCTION_OPERATOR_PUBLIC_KEY: ${{ vars.PRODUCTION_OPERATOR_PUBLIC_KEY }}
         run: node ops/platform/staging-acceptance/run.mjs request
       - name: Sign the exact production review request
         if: steps.request.outputs.ready == 'true'
@@ -271,14 +280,15 @@ jobs:
       github.run_attempt == '1' && needs.acceptance.result == 'success' && needs.acceptance.outputs.ready == 'true'
     needs: acceptance
     environment:
-      name: production
+      name: release-production
       url: ${{ needs.acceptance.outputs.review-url }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 55
     permissions:
       contents: read
       actions: read
       attestations: read
+      id-token: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -305,4 +315,6 @@ jobs:
           SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
           EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED: ${{ vars.EPHEMERAL_PRODUCTION_APPROVAL_REQUEST_ENABLED }}
           EPHEMERAL_PRODUCTION_ENVIRONMENT_ID: ${{ vars.EPHEMERAL_PRODUCTION_ENVIRONMENT_ID }}
+          EPHEMERAL_PRODUCTION_DEPLOY_ENABLED: ${{ vars.EPHEMERAL_PRODUCTION_DEPLOY_ENABLED }}
+          PRODUCTION_OPERATOR_PUBLIC_KEY: ${{ vars.PRODUCTION_OPERATOR_PUBLIC_KEY }}
         run: node ops/platform/staging-acceptance/run.mjs review

@@ -72,9 +72,9 @@ def _runtime_target_profile(target, release, expected):
             "QUALIFICATION_TARGET_PROFILE_REQUIRED")
 
 
-def make_plan(bundle, configuration, compose_file, *, expected_profile=None):
+def make_plan(bundle, configuration, compose_file, *, expected_profile=None, native_successor_binding=None):
     expected = migrate.profile_context(expected_profile)
-    release, jobs = migrate.make_plan(bundle, expected_profile=expected)
+    release, jobs = migrate.make_plan(bundle, expected_profile=expected, native_successor_binding=native_successor_binding)
     target = migrate.read_json(configuration, "runtime.json", expected_profile=expected)
     _runtime_target_profile(target, release, expected)
     environment, release_id = release["environment"], release["releaseId"]
