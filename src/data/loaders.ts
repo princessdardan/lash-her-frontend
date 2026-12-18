@@ -47,6 +47,7 @@ const CONTROL_STRING_KEYS = new Set([
   "_key",
   "_ref",
   "_type",
+  "aspectRatio",
   "currency",
   "heroSize",
   "layout",
@@ -558,6 +559,12 @@ async function getLandingPageBySlug(
   const query = groq`*[_type == "landingPage" && slug.current == $slug][0]{
     _id, title, "slug": slug.current, eyebrow, heading, description,
     heroImage{ asset, hotspot, crop, alt },
+    "heroVideo": heroVideo.asset->{
+      "isReady": _type == "mux.videoAsset" && status == "ready",
+      "playbackId": data.playback_ids[policy == "public"][0].id,
+      thumbTime,
+      "aspectRatio": data.aspect_ratio
+    },
     body[]{ ..., _key },
     signup{ heading, description, submitLabel, mobileDockLabel, successMessage, "privacyPolicySlug": privacyPolicy->slug.current },
     seo{ title, description, noIndex }
@@ -565,7 +572,7 @@ async function getLandingPageBySlug(
   return sanityFetch<TLandingPage | null>(
     query,
     { slug },
-    ["landingPage", "policyPage"],
+    ["landingPage", "policyPage", "landingPageVideo"],
     options,
   );
 }
@@ -1170,10 +1177,16 @@ const COURSE_SUMMARY_PROJECTION = groq`{
 }`;
 const PUBLISHED_COURSE_FILTER = groq`_type == "shortCourse" && !(_id in path("drafts.**")) && !(_id in path("versions.**"))`;
 
-async function getLegacyShortCourseSlugs(): Promise<Array<{ slug: string; noIndex: boolean | null }>> {
-  return sanityStaticFetch(groq`*[${PUBLISHED_COURSE_FILTER} && defined(slug.current)] | order(slug.current asc){
+async function getLegacyShortCourseSlugs(): Promise<
+  Array<{ slug: string; noIndex: boolean | null }>
+> {
+  return sanityStaticFetch(
+    groq`*[${PUBLISHED_COURSE_FILTER} && defined(slug.current)] | order(slug.current asc){
     "slug": slug.current, "noIndex": seo.noIndex
-  }`, {}, ["shortCourse"]);
+  }`,
+    {},
+    ["shortCourse"],
+  );
 }
 
 async function getShortCourseSummary(
@@ -1229,11 +1242,23 @@ async function getShortCourseContent(
 
 // Keep the export independent of draft mode, caching, and presentation transforms.
 async function getLegacyShortCourseMigrationExport() {
-  if (client.config().projectId !== "7o23yrvk" || client.config().dataset !== "staging-2026-05-10") {
-    throw new Error("Legacy course export requires the reviewed staging Sanity binding");
+  if (
+    client.config().projectId !== "7o23yrvk" ||
+    client.config().dataset !== "staging-2026-05-10"
+  ) {
+    throw new Error(
+      "Legacy course export requires the reviewed staging Sanity binding",
+    );
   }
-  const result = await client.withConfig({ apiVersion: "2026-03-24", useCdn: false, perspective: "published", stega: false })
-    .fetch<{ count: number; courses: unknown[] }>(groq`{
+  const result = await client
+    .withConfig({
+      apiVersion: "2026-03-24",
+      useCdn: false,
+      perspective: "published",
+      stega: false,
+    })
+    .fetch<{ count: number; courses: unknown[] }>(
+      groq`{
       "count": count(*[${PUBLISHED_COURSE_FILTER}]),
       "courses": *[${PUBLISHED_COURSE_FILTER}] | order(_id asc)[0...200]{
         _id, _rev, title, "slug": slug.current, introduction,
@@ -1253,13 +1278,23 @@ async function getLegacyShortCourseMigrationExport() {
           "captions": select(defined(captions.asset._ref) => captions{"id": asset._ref, "url": asset->url})
         }
       }
-    }`, {}, { cache: "no-store" });
-  if (!Number.isSafeInteger(result.count) || result.count !== result.courses.length) {
+    }`,
+      {},
+      { cache: "no-store" },
+    );
+  if (
+    !Number.isSafeInteger(result.count) ||
+    result.count !== result.courses.length
+  ) {
     throw new Error("Legacy course export is incomplete");
   }
   return {
     version: 1,
-    source: { projectId: "7o23yrvk", dataset: "staging-2026-05-10", perspective: "published" },
+    source: {
+      projectId: "7o23yrvk",
+      dataset: "staging-2026-05-10",
+      perspective: "published",
+    },
     ...result,
   };
 }

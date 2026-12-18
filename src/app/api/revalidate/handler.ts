@@ -15,7 +15,11 @@ const TYPE_TAG_MAP: Record<string, string | string[]> = {
   trainingProgramsPage: "trainingProgramsPage",
   trainingProgram: "trainingProgram",
   shortCourse: "shortCourse",
-  "mux.videoAsset": ["shortCourse", "trainingProgramPreviewVideo"],
+  "mux.videoAsset": [
+    "shortCourse",
+    "trainingProgramPreviewVideo",
+    "landingPageVideo",
+  ],
   productsPage: "productsPage",
   servicesPage: "servicesPage",
   productCollection: "productCollection",

@@ -16,11 +16,18 @@ test.beforeAll(async () => {
         import { createRoot } from 'react-dom/client';
         import { LandingPageContent } from '@/components/custom/landing-page-content';
         import { ContactPopup } from '@/components/custom/contact-popup/contact-popup';
+        const video = new URLSearchParams(location.search).get('video');
         const page = {
           _id: 'landing.founding', title: 'Founding Membership', slug: 'founding-membership',
           eyebrow: 'A new chapter', heading: 'Become a founding member',
           description: 'Our new salon is coming. Join the founding membership interest list.',
           heroImage: { asset: { _ref: 'image-833f8325d349228c449050cb9f93d9452ca47ecc-1200x800-jpg' }, alt: 'Salon preview' },
+          heroVideo: video && {
+            isReady: video !== 'processing',
+            playbackId: video === 'signed' ? null : 'publicFixtureId',
+            aspectRatio: video === 'portrait' ? '9:16' : '16:9',
+            thumbTime: 4,
+          },
           signup: { heading: 'Join the founding list', submitLabel: 'Join the founding list',
             description: 'Join our email list to get opening updates and learn more about founding membership.',
             mobileDockLabel: new URLSearchParams(location.search).get('dockLabel'),
@@ -88,7 +95,7 @@ test.beforeAll(async () => {
   ).css;
 });
 
-async function open(page: Page, dockLabel?: string) {
+async function open(page: Page, dockLabel?: string, video?: string) {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("http://landing.test/**", (route) =>
@@ -107,12 +114,57 @@ async function open(page: Page, dockLabel?: string) {
     "http://landing.test/founding-membership?utm_campaign=salon-opening",
   );
   if (dockLabel !== undefined) url.searchParams.set("dockLabel", dockLabel);
+  if (video) {
+    url.searchParams.set("video", video);
+    await page.route("https://*.mux.com/**", (route) => route.abort());
+  }
   await page.goto(url.toString());
   await page.addScriptTag({ content: bundle });
   await expect.poll(() => errors).toEqual([]);
   await expect(
     page.getByRole("heading", { name: "Become a founding member" }),
   ).toBeVisible();
+}
+
+for (const [video, width, ratio] of [
+  ["portrait", 390, 9 / 16],
+  ["portrait", 1440, 9 / 16],
+  ["landscape", 1440, 16 / 9],
+] as const) {
+  test(`${video} video fits the landing page at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await open(page, undefined, video);
+    const player = page.locator("mux-player");
+    await player.scrollIntoViewIfNeeded();
+    await expect(player).toHaveAttribute("playback-id", "publicFixtureId");
+    await expect(player).toHaveAttribute(
+      "aria-label",
+      "Founding Membership video",
+    );
+    await expect(player).not.toHaveAttribute("autoplay");
+    await expect(page.getByRole("img", { name: "Salon preview" })).toHaveCount(
+      0,
+    );
+    const box = (await player.boundingBox())!;
+    expect(box.width / box.height).toBeCloseTo(ratio, 2);
+    expect(box.height).toBeLessThanOrEqual(800);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    await expect(page.getByLabel("Email address")).toBeVisible();
+  });
+}
+
+for (const state of ["signed", "processing"]) {
+  test(`the landing image remains visible for a ${state} video`, async ({
+    page,
+  }) => {
+    await open(page, undefined, state);
+    await expect(page.locator("mux-player")).toHaveCount(0);
+    await expect(
+      page.getByRole("img", { name: "Salon preview" }),
+    ).toBeVisible();
+  });
 }
 
 test("desktop editorial content shares a column beside a sticky, scrollable signup", async ({

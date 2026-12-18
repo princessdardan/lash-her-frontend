@@ -1,10 +1,21 @@
+import MuxPlayer from "@mux/mux-player-react/lazy";
 import { Button } from "@/components/ui/button";
 import { PortableTextRenderer } from "@/components/ui/portable-text-renderer";
 import { SanityImage } from "@/components/ui/sanity-image";
 import type { TLandingPage } from "@/types";
 import { LandingPageSignup } from "@/components/custom/landing-page-signup";
 
+function videoRatio(value?: string | null) {
+  const [width, height] = (value ?? "").split(":").map(Number);
+  const ratio = width / height;
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9;
+}
+
 export function LandingPageContent({ page }: { page: TLandingPage }) {
+  const video = page.heroVideo;
+  const playbackId = video?.isReady && video.playbackId?.trim();
+  const aspectRatio = videoRatio(video?.aspectRatio);
+
   return (
     <article className="bg-lh-neutral-2 py-10 text-lh-shadow md:py-16">
       <div className="content-container">
@@ -21,7 +32,28 @@ export function LandingPageContent({ page }: { page: TLandingPage }) {
                 {page.description}
               </p>
             </header>
-            {page.heroImage?.asset ? (
+            {playbackId ? (
+              <div
+                className="relative mx-auto w-full overflow-hidden rounded-[28px] bg-lh-shadow"
+                style={{ aspectRatio, maxWidth: `${75 * aspectRatio}svh` }}
+              >
+                <MuxPlayer
+                  key={playbackId}
+                  playbackId={playbackId}
+                  videoTitle={`${page.title} video`}
+                  aria-label={`${page.title} video`}
+                  streamType="on-demand"
+                  thumbnailTime={video.thumbTime ?? undefined}
+                  loading="viewport"
+                  preload="metadata"
+                  playsInline
+                  accentColor="var(--lh-light)"
+                  disableTracking
+                  disableCookies
+                  className="absolute inset-0 block size-full"
+                />
+              </div>
+            ) : page.heroImage?.asset ? (
               <div className="relative aspect-[4/3] overflow-hidden rounded-[28px] sm:aspect-[3/2]">
                 <SanityImage
                   image={page.heroImage}
