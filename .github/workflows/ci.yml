@@ -414,7 +414,7 @@ jobs:
       - name: Verify release controls with synthetic inputs on pull requests
         if: github.event_name == 'pull_request'
         run: |
-          node --test ops/platform/{artifact-candidate,platform,staging-acceptance,production-deployment,production-successor,compatibility-rehearsal,local-square-replay,ephemeral-staging}.test.mjs
+          node --test ops/platform/{artifact-candidate,platform,staging-acceptance,production-deployment,production-successor,compatibility-rehearsal,local-square-replay,ephemeral-staging,ephemeral-mtls}.test.mjs ops/gateway/oidc.test.mjs
           python3 -m unittest discover -s ops/platform/host -p 'successor_*test.py'
       - name: Rehearse single-writer transfer on isolated PostgreSQL 18
         timeout-minutes: 5

@@ -54,13 +54,27 @@ export function candidateEvent(event, commit) {
   return candidateRun(event.workflow_run, commit);
 }
 
-export function readSettings(raw) {
-  const value = JSON.parse(raw);
+const dedicatedProjectId = "prj_g0158c5rJJcTIkzxLefwE4oXBp6z";
+
+export function approvedVercelTarget(value) {
   const existing = value?.vercelTarget === "reviewed-staging" && value.vercelTeamId === VERCEL_PROJECT_BINDINGS.teamId &&
     value.vercelProjectId === VERCEL_PROJECT_BINDINGS.stagingProjectId;
-  const dedicated = value?.vercelTarget === "dedicated-synthetic" && value.vercelTeamId !== VERCEL_PROJECT_BINDINGS.teamId &&
-    ![VERCEL_PROJECT_BINDINGS.stagingProjectId, VERCEL_PROJECT_BINDINGS.productionProjectId].includes(value.vercelProjectId) &&
+  if (existing) return true;
+  if (value?.vercelTarget !== "dedicated-synthetic") return false;
+  if (value.vercelTeamId === VERCEL_PROJECT_BINDINGS.teamId) {
+    return value.vercelTeamSlug === "dardan-demiris-projects" &&
+      value.vercelProjectId === dedicatedProjectId &&
+      value.vercelProjectSlug === "lash-her-ephemeral-synthetic";
+  }
+  return /^team_[A-Za-z0-9]+$/u.test(value.vercelTeamId ?? "") &&
+    /^prj_[A-Za-z0-9]+$/u.test(value.vercelProjectId ?? "") &&
+    ![VERCEL_PROJECT_BINDINGS.stagingProjectId, VERCEL_PROJECT_BINDINGS.productionProjectId,
+      dedicatedProjectId].includes(value.vercelProjectId) &&
     /^lash-her-ephemeral-[a-z0-9-]+$/u.test(value.vercelProjectSlug ?? "");
+}
+
+export function readSettings(raw) {
+  const value = JSON.parse(raw);
   demand(value?.version === 1 && value.mode === "synthetic-only" && /^[0-9]{12}$/u.test(value.account ?? "") &&
     /^(?:us|ca|eu|ap|sa|me|af|il|mx)-(?:[a-z]+-)+[1-9][0-9]*$/u.test(value.region ?? "") &&
     /^ami-[0-9a-f]{17}$/u.test(value.ami ?? "") &&
@@ -68,10 +82,10 @@ export function readSettings(raw) {
     /^lash-her-ephemeral-stage-[a-z0-9-]{6,34}$/u.test(value.bucket ?? "") &&
     /^team_[A-Za-z0-9]+$/u.test(value.vercelTeamId ?? "") &&
     /^prj_[A-Za-z0-9]+$/u.test(value.vercelProjectId ?? "") &&
-    (existing || dedicated) &&
+    approvedVercelTarget(value) &&
     /^[a-z]{3}[1-9][0-9]?$/u.test(value.vercelFunctionRegion ?? "") &&
     isSlug(value.vercelTeamSlug) && isSlug(value.vercelProjectSlug),
-  "Dedicated ephemeral staging account and an approved Vercel staging identity required");
+  "Scoped ephemeral staging settings and an approved Vercel staging identity required");
   return value;
 }
 

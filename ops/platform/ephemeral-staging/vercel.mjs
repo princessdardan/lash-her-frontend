@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readBoundedJson } from "../release-inputs.mjs";
 import { assertNextBuild } from "./frontend-build.mjs";
+import { approvedVercelTarget } from "./policy.mjs";
 
 const exec = promisify(execFile);
 const deploymentHost = /^[a-z0-9-]+\.vercel\.app$/u;
@@ -29,6 +30,7 @@ export function vercelApi(settings, token, fetch) {
 }
 
 export async function verifyVercelProject({ settings, token, fetch = globalThis.fetch }) {
+  if (!approvedVercelTarget(settings)) throw new VercelProfileError("An approved Vercel staging identity is required.");
   const api = vercelApi(settings, token, fetch);
   const path = `/v9/projects/${settings.vercelProjectId}`;
   const project = await api(path);
@@ -55,7 +57,7 @@ export async function verifyVercelProject({ settings, token, fetch = globalThis.
 }
 
 export function assertDeployment(deployment, settings, identity, host, startedAt) {
-  if (!deploymentHost.test(host) || deployment?.url !== host || !/^dpl_[A-Za-z0-9]+$/u.test(deployment.id ?? "") ||
+  if (!approvedVercelTarget(settings) || !deploymentHost.test(host) || deployment?.url !== host || !/^dpl_[A-Za-z0-9]+$/u.test(deployment.id ?? "") ||
     deployment.projectId !== settings.vercelProjectId || deployment.ownerId !== settings.vercelTeamId ||
     deployment.name !== settings.vercelProjectSlug || deployment.target !== "production" ||
     deployment.readyState !== "READY" || deployment.readySubstate !== "STAGED" ||

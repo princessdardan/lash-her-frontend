@@ -23,6 +23,8 @@ const settings = { version: 1, mode: "synthetic-only", account: "123456789012", 
   ssmDocumentHash: digest("e"), bucket: "lash-her-ephemeral-stage-synthetic", vercelTeamSlug: "isolated-team", vercelTeamId: "team_isolated",
   vercelProjectSlug: "lash-her-ephemeral-synthetic", vercelProjectId: "prj_isolated", vercelFunctionRegion: "iad1",
   vercelTarget: "dedicated-synthetic" };
+const sameTeamSettings = { ...settings, vercelTeamSlug: "dardan-demiris-projects", vercelTeamId: VERCEL_PROJECT_BINDINGS.teamId,
+  vercelProjectId: "prj_g0158c5rJJcTIkzxLefwE4oXBp6z" };
 const template = new URL("./ephemeral-staging/stack.cfn.json", import.meta.url);
 const templateBody = JSON.parse(readFileSync(template, "utf8"));
 const identity = (name = "frontend") => ({ full_name: SOURCE_REPOSITORIES[name], id: Number(SOURCE_REPOSITORY_IDS[name]) });
@@ -194,8 +196,14 @@ test("reject untrusted event, stale or missing required CI, expired evidence and
   assert.throws(() => candidateArtifact(list({ ...artifact, expired: true }), workflow), /artifact/);
   assert.throws(() => candidateArtifact(list({ ...artifact, workflow_run: { ...artifact.workflow_run, id: 3200 } }), workflow), /artifact/);
   assert.throws(() => stagingInputs({}), /disabled/);
-  assert.throws(() => readSettings(JSON.stringify({ ...settings, vercelTeamId: "team_2Hrn5eMZyZxfAWdmYvyKi9t3" })), /Dedicated/);
+  assert.throws(() => readSettings(JSON.stringify({ ...settings, vercelTeamId: VERCEL_PROJECT_BINDINGS.teamId })), /approved Vercel staging identity/u);
   assert.deepEqual(readSettings(JSON.stringify(settings)), settings);
+  assert.deepEqual(readSettings(JSON.stringify(sameTeamSettings)), sameTeamSettings);
+  for (const change of [{ vercelProjectId: "prj_other" }, { vercelProjectId: VERCEL_PROJECT_BINDINGS.productionProjectId },
+    { vercelProjectId: VERCEL_PROJECT_BINDINGS.stagingProjectId }, { vercelProjectSlug: "lash-her-ephemeral-other" },
+    { vercelTeamSlug: "other-team" }, { vercelTeamId: "team_other" }, { vercelTarget: "reviewed-staging" }]) {
+    assert.throws(() => readSettings(JSON.stringify({ ...sameTeamSettings, ...change })), /approved Vercel staging identity/u);
+  }
   const reviewedSettings = { ...settings, vercelTarget: "reviewed-staging",
     vercelTeamId: VERCEL_PROJECT_BINDINGS.teamId, vercelProjectId: VERCEL_PROJECT_BINDINGS.stagingProjectId };
   assert.deepEqual(readSettings(JSON.stringify(reviewedSettings)), reviewedSettings);
@@ -434,6 +442,7 @@ for (const [acceptance, nativeMigrations, nativeOperators = false] of [[false, f
 });
 
 test("Vercel requires a protected, isolated STAGED Next.js deployment and application read", async () => {
+  const settings = sameTeamSettings;
   const identity = { releaseId: "p1-3100-2", launchNonce: "b".repeat(32), frontendCommit: revisions.frontend,
     candidateSha256: digest("d"), slug: "fixture-00000000-aaaa-bbbb-cccc-000000000000",
     expiresAt: new Date(Date.now() + 600_000).toISOString() };
@@ -451,14 +460,18 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
   const opts = { directory: "/tmp/fixture", settings, identity, token: "mock-token", bypass: "mock-bypass",
     clientKey: "mock-client-key", cli: "/tmp/mock-vercel", fresh: async () => {}, checkBuild: () => {},
     execute: async (_cli, args, options) => {
+      assert.equal(options.env.VERCEL_ORG_ID, settings.vercelTeamId);
+      assert.equal(options.env.VERCEL_PROJECT_ID, settings.vercelProjectId);
       if (args[0] === "build") { assert.equal(options.env.EPHEMERAL_TLS_CLIENT_KEY, undefined); return {}; }
       assert.ok(args.includes("--prebuilt") && args.includes("--prod") && args.includes("--skip-domain"));
+      assert.equal(args[args.indexOf("--scope") + 1], "dardan-demiris-projects");
       assert.equal(options.env.EPHEMERAL_TLS_CLIENT_KEY, "mock-client-key");
       return { stdout: `https://${deployment.url}\n` };
     },
     fetch: async (input, init) => {
       const url = new URL(input);
       if (url.hostname === "api.vercel.com") {
+        assert.equal(url.searchParams.get("teamId"), settings.vercelTeamId);
         if (url.pathname === "/v1/env") {
           assert.equal(url.searchParams.get("projectId"), settings.vercelProjectId);
           return Response.json(fault === "shared" ? { data: [{ key: "UNSAFE" }], pagination: { count: 1, next: null } } : sharedInventory);
@@ -473,6 +486,8 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
           ...(fault === "no-protection" ? { ssoProtection: null } : {}),
           ...(fault === "wrong-oidc" ? { oidcTokenConfig: { issuerMode: "global", enabled: true } } : {}),
           ...(fault === "disabled-oidc" ? { oidcTokenConfig: { issuerMode: "team", enabled: false } } : {}),
+          ...(fault === "git-linked" ? { link: { type: "github" } } : {}),
+          ...(fault === "other-project" ? { id: VERCEL_PROJECT_BINDINGS.stagingProjectId } : {}),
         });
         return Response.json(deployment);
       }
@@ -486,9 +501,12 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
   };
   assert.equal((await deployFrontend(opts)).url, `https://${deployment.url}`);
   for (fault of ["anonymous", "probe-only", "wrong-app"]) await assert.rejects(deployFrontend(opts), /Anonymous|storefront|another release/u);
-  for (fault of ["inherit", "shared", "no-protection", "wrong-oidc", "disabled-oidc"]) {
+  for (fault of ["inherit", "shared", "no-protection", "wrong-oidc", "disabled-oidc", "git-linked", "other-project"]) {
     await assert.rejects(verifyVercelProject(opts), /inherited|protection/u);
   }
+  await assert.rejects(verifyVercelProject({ ...opts,
+    settings: { ...settings, vercelProjectId: VERCEL_PROJECT_BINDINGS.productionProjectId },
+    fetch: () => assert.fail("An unapproved target must stop before provider access") }), /approved Vercel staging identity/u);
   fault = undefined;
   for (projectInventory of [[], { envs: [] }, { envs: [], pagination: { count: 0, next: null, prev: null } }]) {
     assert.equal(typeof await verifyVercelProject(opts), "function");
