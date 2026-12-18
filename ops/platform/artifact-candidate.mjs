@@ -4,8 +4,8 @@ import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFil
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { SOURCE_REPOSITORIES, githubSourceApi, readBoundedJson, sourceContextFromEnvironment } from "./release-inputs.mjs";
-import { SOURCE_APPROVAL_MODE, AUTOMATIC_SOURCE_APPROVAL_MODE, SOURCE_OPERATOR_ID, SOURCE_REPOSITORY_IDS, assertSourceContext,
+import { SOURCE_REPOSITORIES, githubSourceApi, sourceContextFromEnvironment } from "./release-inputs.mjs";
+import { SOURCE_APPROVAL_MODE, AUTOMATIC_SOURCE_APPROVAL_MODE, SOURCE_REPOSITORY_IDS, assertSourceContext,
   hasCandidateSourceApproval, isAutomaticSourceEvent, isGithubId, isRevision, sourceBranchFor } from "./source-policy.mjs";
 import { verifySourceCheckouts } from "./source-checkout.mjs";
 import { localImageId } from "./local-images.mjs";
@@ -15,37 +15,12 @@ import { frontendMigrationArtifact } from "./frontend-migration.mjs";
 import { resolveQualificationTargetProfile, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
 import { verifyRecordedRuntime } from "../gateway/runtime/verify.mjs";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactBuildInputs, artifactRepository, isArtifactDigest } from "./artifact-build-inputs.mjs";
+import { verifyPrivateApiPackages } from "./artifact-visibility.mjs";
 import { artifactCommand, assertAttestationRun, attestationArguments, catalogName, imagePlanOutputs, planReleaseArtifacts,
   readArtifactEvidence, readReuseCatalog, reusableArtifactRecord, writeImageReuseCatalog } from "./artifact-reuse.mjs";
 
 export { ARTIFACT_COMPONENTS };
 const hash = (value) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
-
-export async function verifyPrivateApiPackages(token, fetch = globalThis.fetch) {
-  if (!token) throw new Error("Coordinator package read access required");
-  const owner = SOURCE_REPOSITORIES.frontend.split("/")[0];
-  const expected = new Set(ARTIFACT_COMPONENTS.filter(component => component.source !== "frontend").map(component => component.image));
-  const verified = new Set();
-  for (let page = 1; page <= 5; page++) {
-    const url = `https://api.github.com/users/${owner}/packages?package_type=container&visibility=private&per_page=100&page=${page}`;
-    const rows = await readBoundedJson(await fetch(url, {
-      headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2026-03-10" },
-      redirect: "error", signal: AbortSignal.timeout(10_000),
-    }));
-    if (!Array.isArray(rows) || rows.length > 100) throw new Error("Package visibility inventory unavailable");
-    for (const row of rows) {
-      if (!expected.has(row?.name)) continue;
-      if (verified.has(row.name) || row.visibility !== "private" || row.package_type !== "container" ||
-        row.owner?.login !== owner || String(row.owner.id) !== SOURCE_OPERATOR_ID) {
-        throw new Error("Exact private API package required before publication");
-      }
-      verified.add(row.name);
-    }
-    if (verified.size === expected.size) return;
-    if (rows.length < 100) break;
-  }
-  throw new Error("All four existing API packages must be visible as private before publication");
-}
 
 export function verifyFrontendSchemaSummary(summary, artifact, sourceCommit) {
   const required = ["fresh-apply", "already-current", "data-bearing-upgrade", "lock-contention", "pending-chain-refusal",
