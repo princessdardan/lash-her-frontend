@@ -11,8 +11,10 @@ const acceptanceEnv = ["EPHEMERAL_ACCEPTANCE_KEY", "EPHEMERAL_ACCEPTANCE_SIGNING
 export class VercelProfileError extends Error {}
 
 function completeEmptyPage(value, field, requirePagination) {
+  const allowedKeys = field === "envs" ? ["envs", "pagination", "hiddenProductionEnvCount"] : [field, "pagination"];
   if (!value || typeof value !== "object" || Array.isArray(value) ||
-    Object.keys(value).some(name => name !== field && name !== "pagination") ||
+    Object.keys(value).some(name => !allowedKeys.includes(name)) ||
+    (Object.hasOwn(value, "hiddenProductionEnvCount") && value.hiddenProductionEnvCount !== 0) ||
     !Array.isArray(value[field]) || value[field].length !== 0) return false;
   if (!Object.hasOwn(value, "pagination")) return !requirePagination;
   const page = value.pagination;

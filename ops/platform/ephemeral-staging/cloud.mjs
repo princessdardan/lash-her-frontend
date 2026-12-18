@@ -44,7 +44,7 @@ export async function verifyAwsAccount(aws, settings, purpose) {
   const caller = await aws("sts", "get-caller-identity");
   if (!["provision", "cleanup"].includes(purpose) || caller.Account !== settings.account ||
     !caller.Arn?.startsWith(`arn:aws:sts::${settings.account}:assumed-role/lash-her-ephemeral-${purpose}/`)) {
-    throw new Error("Dedicated ephemeral AWS account and role required");
+    throw new Error("The AWS caller must match the configured staging account and dedicated role");
   }
 }
 

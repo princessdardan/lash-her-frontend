@@ -508,16 +508,21 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
     settings: { ...settings, vercelProjectId: VERCEL_PROJECT_BINDINGS.productionProjectId },
     fetch: () => assert.fail("An unapproved target must stop before provider access") }), /approved Vercel staging identity/u);
   fault = undefined;
-  for (projectInventory of [[], { envs: [] }, { envs: [], pagination: { count: 0, next: null, prev: null } }]) {
+  for (projectInventory of [[], { envs: [] }, { envs: [], hiddenProductionEnvCount: 0 },
+    { envs: [], hiddenProductionEnvCount: 0, pagination: { count: 0, next: null, prev: null } }]) {
     assert.equal(typeof await verifyVercelProject(opts), "function");
   }
   for (projectInventory of [null, {}, { envs: [{ key: "UNSAFE" }] }, { envs: [], data: [{ key: "UNSAFE" }] },
+    { envs: [], hiddenProductionEnvCount: 1 }, { envs: [], hiddenProductionEnvCount: "0" },
+    { envs: [], hiddenProductionEnvCount: false }, { envs: [], hiddenProductionEnvCount: null },
+    { envs: [{ key: "UNSAFE" }], hiddenProductionEnvCount: 0 },
     { envs: [], truncated: true }, { envs: [], pagination: { count: 0 } },
     { envs: [], pagination: { count: 0, next: 12 } }, { envs: [], pagination: { count: 0, next: null, prev: 3 } }]) {
     await assert.rejects(verifyVercelProject(opts), /inherited/u);
   }
   projectInventory = [];
   for (sharedInventory of [{ data: [] }, { data: [], envs: [{ key: "UNSAFE" }], pagination: { count: 0, next: null } },
+    { data: [], hiddenProductionEnvCount: 0, pagination: { count: 0, next: null, prev: null } },
     { data: [], pagination: { count: 0, next: "12" } }, { data: [], pagination: { count: 1, next: null } }]) {
     await assert.rejects(verifyVercelProject(opts), /inherited/u);
   }

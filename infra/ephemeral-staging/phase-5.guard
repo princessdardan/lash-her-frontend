@@ -1,0 +1,45 @@
+let roles = Resources.*[ Type == 'AWS::IAM::Role' ]
+let boundaries = Resources.*[ Type == 'AWS::IAM::ManagedPolicy' ]
+rule retain_resources {
+ Resources.*.DeletionPolicy == "Retain"
+ Resources.*.UpdateReplacePolicy == "Retain"
+ Resources.*.Type IN ["AWS::S3::Bucket", "AWS::S3::BucketPolicy", "AWS::IAM::OIDCProvider", "AWS::IAM::Role", "AWS::IAM::ManagedPolicy", "AWS::SSM::Document"]
+}
+rule protect_stage_storage {
+ Resources.EvidenceBucket.Properties {
+   VersioningConfiguration.Status == 'Enabled'
+   PublicAccessBlockConfiguration {
+     BlockPublicAcls == true
+     IgnorePublicAcls == true
+     BlockPublicPolicy == true
+     RestrictPublicBuckets == true
+   }
+   BucketEncryption.ServerSideEncryptionConfiguration.*.ServerSideEncryptionByDefault.SSEAlgorithm == 'AES256'
+   OwnershipControls.Rules.*.ObjectOwnership == 'BucketOwnerEnforced'
+   LifecycleConfiguration.Rules.*.Prefix == 'bootstrap/'
+ }
+ Resources.EvidencePolicy.Properties.PolicyDocument.Statement.*.Effect == 'Deny'
+}
+rule restrict_identity {
+ %roles !empty
+ %roles.Properties {
+   PermissionsBoundary.Ref IN ['ProvisionBoundary','CleanupBoundary']
+   AssumeRolePolicyDocument.Statement.* {
+     Action == 'sts:AssumeRoleWithWebIdentity'
+     Principal.Federated.Ref == 'GithubOIDC'
+     Condition.StringEquals {
+       'token.actions.githubusercontent.com:aud' == 'sts.amazonaws.com'
+       'token.actions.githubusercontent.com:ref' == 'refs/heads/main'
+       'token.actions.githubusercontent.com:repository_id' == '1114139712'
+       'token.actions.githubusercontent.com:repository_owner_id' == '8996309'
+       'token.actions.githubusercontent.com:sub' IN ['repo:princessdardan/lash-her-frontend:environment:ephemeral-staging-host','repo:princessdardan/lash-her-frontend:environment:ephemeral-staging-cleanup']
+     }
+   }
+ }
+}
+rule restrict_permissions {
+ %boundaries !empty
+ %boundaries.Properties.PolicyDocument.Statement.*.Action.* IN ['s3:GetBucketVersioning','s3:GetBucketLocation']
+ %roles.Properties.Policies.*.PolicyDocument.Statement.*.Action.* IN ['s3:GetBucketVersioning','s3:GetBucketLocation']
+}
+
