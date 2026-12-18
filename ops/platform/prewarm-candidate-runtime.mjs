@@ -23,11 +23,12 @@ function referenceStageKey(target, kind, dockerfile, nativeInputs, runtimePath) 
   // normalize COPY paths or rename BuildKit stages.
   if (target === "node-reference" && isReviewedNativeRecipe(kind, dockerfile)) {
     const stages = dockerfile.toString("utf8").split(/(?=^FROM )/mu).map(stage => stage.trim());
-    const graph = ["distroless-node", kind === "api" ? "node-build" : "node-runtime", "node-reference"].map(name =>
+    const graph = ["distroless-node", kind === "api" ? "node-build" : "node-runtime", "libc6-runtime", "node-reference"].map(name =>
       stages.find(stage => stage.split("\n")[0].endsWith(` AS ${name}`)));
     const files = nativeInputs.filter(([path]) => {
       const relative = path.slice(runtimePath.length + 1);
-      return ["build-node.sh", "node-inputs.lock.json"].includes(relative) || /^[^/]+-cve-[^/]+\.patch$/u.test(relative);
+      return ["build-node.sh", "node-inputs.lock.json", "install-libc6.py", "libc6-inputs.lock.json",
+        "build-libc6-scope.py", "conversion-scope.c"].includes(relative) || /^[^/]+-cve-[^/]+\.patch$/u.test(relative);
     });
     if (graph.every(Boolean) && files.length >= 2) return { graph, files };
   }

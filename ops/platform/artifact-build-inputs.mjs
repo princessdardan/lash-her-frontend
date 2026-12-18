@@ -22,8 +22,8 @@ export const ARTIFACT_PLATFORM = "linux/amd64";
 // These exact recipes have been reviewed for their COPY/RUN inputs. A recipe
 // change builds normally until its input closure is reviewed and registered.
 const apiRecipe = {
-  course: "193f215205c6c62a085a2dc661c52ab802efeb6f0b6832fef7476a6df4fa4e27",
-  community: "55062e07731f90c39eef340a36446e32266060be358aadf3adb45d34913ae96c",
+  course: "cd66454f80a62c01bbea11a346483020cad798f50b5802a96c71749c270f5db2",
+  community: "bedaaafabcf91faf7558c0331223e50c722124edec900748296b9ec33fc1bc4a",
 };
 const apiShared = ["Dockerfile", "package.json", "package-lock.json", "tsconfig.json", "ops/runtime"];
 const frontendMigration = [
@@ -57,11 +57,11 @@ const fingerprintPolicyFiles = [SOURCE_WORKFLOW, "ops/platform/artifact-build-in
 
 function recipe(component) {
   if (component.key === "gateway") return {
-    file: "ops/gateway/Dockerfile", sha: "2a7a033bd8006b7358b651af1aae98753ecb8c4cda099bd3ecba6998412748ed",
+    file: "ops/gateway/Dockerfile", sha: "dea248ef220d320133212c8f5e62f341e19a1f68e76effb84ef55c2135b5f0a3",
     ignore: "ops/gateway/.dockerignore", inputs: ["ops/gateway"],
   };
   if (component.key === "frontendMigration") return {
-    file: "ops/platform/Dockerfile.frontend-migration", sha: "217d50c447892a2b3372398d850b4b7c3efde14027aeb2b356c384adec4f6c70",
+    file: "ops/platform/Dockerfile.frontend-migration", sha: "6847d494273146d3996579e0f083eecc052465f773b5a00272bbe317325f75c1",
     ignore: ".dockerignore", inputs: frontendMigration,
   };
   const inputs = component.sourceBound
