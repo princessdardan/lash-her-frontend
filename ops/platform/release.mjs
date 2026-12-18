@@ -52,7 +52,7 @@ function profiledCandidateCarriers(value) {
     value?.approval, ...(value?.frontendMigration === undefined ? [] : [value.frontendMigration])];
 }
 
-function validatePlatformManifest(value, expectedQualificationTargetProfile) {
+function validatePlatformManifest(value, expectedQualificationTargetProfile, offlinePrivate = false) {
   const failures = [];
   const require = (condition, message) => { if (!condition) failures.push(message); };
   const commit = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value) && !/^0+$/u.test(value);
@@ -69,7 +69,9 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile) {
   } catch (error) {
     failures.push(error instanceof QualificationTargetProfileError ? error.code : "QUALIFICATION_TARGET_PROFILE_REFUSED");
   }
-  require(value.version === (expected === undefined ? 2 : 3), "Unsupported release version");
+  require(value.version === (offlinePrivate ? 4 : expected === undefined ? 2 : 3), "Unsupported release version");
+  require(offlinePrivate ? value.artifactRegistryProfile === "private-api-v1" : !Object.hasOwn(value, "artifactRegistryProfile"),
+    "Unsupported artifact registry profile");
   require(["staging", "production"].includes(value.environment), "Explicit environment required");
   require(typeof value.releaseId === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(value.releaseId), "Invalid release identifier");
   for (const [name, repository] of Object.entries(REPOSITORIES)) {
@@ -93,8 +95,15 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile) {
     require(typeof artifact?.image === "string" && /^(?:ghcr\.io\/princessdardan\/[a-z0-9-]+|prom\/(?:prometheus|node-exporter))@sha256:[0-9a-f]{64}$/u.test(artifact.image) && !/@sha256:0+$/u.test(artifact.image), `${name} immutable image required`);
     require(digest(artifact?.sbomSha256) && digest(artifact?.provenanceSha256), `${name} SBOM and verified provenance required`);
     require(artifact?.scan === "passed", `${name} dependency/image scan must pass`);
-    if (value.imageEvidenceVersion !== undefined || artifact?.producer !== undefined) {
-      require(value.imageEvidenceVersion === 1 && validImageProducer(value, name), `${name} immutable image producer required`);
+    if (offlinePrivate) {
+      require(value.imageEvidenceVersion === 2, "Private image evidence version required");
+    } else {
+      // A private manifest stripped of its version/profile must still be
+      // refused by every existing release and staging entry point.
+      require(typeof artifact?.image !== "string" || !artifact.image.startsWith("ghcr.io/princessdardan/lash-her-private-"), "Private registry profile is offline only");
+      if (value.imageEvidenceVersion !== undefined || artifact?.producer !== undefined) {
+        require(value.imageEvidenceVersion === 1 && validImageProducer(value, name), `${name} immutable image producer required`);
+      }
     }
   }
   require(value.artifacts?.courseRuntime?.image !== value.artifacts?.courseMigration?.image, "Course runtime and migration artifacts must differ");
@@ -139,10 +148,14 @@ export function validatePlatformRelease(value, now = new Date(), expectedQualifi
 
 // A replacement plan binds a qualified build before live receipts can exist.
 export function validateStagingReplacementCandidate(value) {
-  const failures = validatePlatformManifest(value, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE);
+  return validateQualifiedStagingCandidate(value, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE);
+}
+
+function validateQualifiedStagingCandidate(value, expectedProfile, offlinePrivate = false) {
+  const failures = validatePlatformManifest(value, expectedProfile, offlinePrivate);
   if (failures.length) return failures;
   const { buildWorkflow, sourceApproval, integration, approval, migrations, recovery, scheduler, staging } = value;
-  if (value.contractPhase !== "p2" || buildWorkflow?.repository !== "princessdardan/lash-her-frontend" ||
+  if (value.environment !== "staging" || value.contractPhase !== "p2" || buildWorkflow?.repository !== "princessdardan/lash-her-frontend" ||
       buildWorkflow?.ref !== "refs/heads/main" || buildWorkflow.commit !== value.sources.frontend.commit ||
       buildWorkflow.runId !== sourceApproval.runId || buildWorkflow.attempt !== String(sourceApproval.runAttempt) ||
       integration?.state !== "passed" || !digest(integration.reportSha256) || !digest(integration.frontendMigrationRehearsalSha256)) {
@@ -156,6 +169,15 @@ export function validateStagingReplacementCandidate(value) {
     failures.push("Unapplied staging candidate required");
   }
   return failures;
+}
+
+// Shared candidate shape checks for offline evidence inspection only. Live
+// entry points continue to select the existing profile and legacy validator.
+export function validateOfflineStagingCandidateEnvelope(value, profile) {
+  if (profile === "private-api-v1") return validateQualifiedStagingCandidate(value, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE, true);
+  if (profile === "historical") return validateQualifiedStagingCandidate(value,
+    value?.version === 3 ? STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE : undefined);
+  return ["Unknown offline registry profile"];
 }
 
 function readCarrier(file) {
