@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 
 import { notFound, redirect } from "next/navigation";
 import {
@@ -14,5 +15,21 @@ export function communityPagesEnabled(): boolean {
 
 export async function requireCommunitySession(path: string) {
   if (!communityPagesEnabled()) notFound();
-  if (!(await getCustomerActor())) redirect(customerSignInHref(path));
+  const actor = await getCustomerActor();
+  if (!actor) redirect(customerSignInHref(path));
+  return actor;
+}
+
+export function chatReadKey(
+  kind: "staff" | "member",
+  actorId: string,
+  courseId: string,
+) {
+  // Only an opaque scope and the last visible message position reach storage.
+  return (
+    "lh-chat-" +
+    createHash("sha256")
+      .update([kind, actorId, courseId].join("/"))
+      .digest("hex")
+  );
 }

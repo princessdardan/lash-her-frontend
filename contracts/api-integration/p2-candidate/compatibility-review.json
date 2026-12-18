@@ -7,7 +7,7 @@
     "manifestSha256": "da0288b3897d36fbffd7b1557bf2d5d68a0130a3de27147d29b84c481dcb8488"
   },
   "candidate": {
-    "manifestSha256": "cb3990300d3be425f2493d3a1989d87b2a540d5e8e1bc5d837fa1b1522d1ea03"
+    "manifestSha256": "59bfd085f046b707ae92e2700b3570109bd07474d5c2b75f9d514ebf489f70a2"
   },
   "changes": [
     {
@@ -45,6 +45,22 @@
     {
       "document": "community",
       "kind": "operation",
+      "location": "delete /v1/admin/content/{contentId}",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "c5512b459a9d4b386cf444169ec45d89d63fc1fba4b06609af7363e78b32f025"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "delete /v1/admin/media/{mediaId}",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "cb08ca1d4b314509a93c002f2f703bd73a60ee4e8958c1c2c255bbbc1fb0deb5"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
       "location": "delete /v1/content/{contentId}",
       "change": "added",
       "beforeSha256": null,
@@ -53,10 +69,58 @@
     {
       "document": "community",
       "kind": "operation",
-      "location": "delete /v1/media/{mediaId}",
+      "location": "get /v1/admin/discussions/{postId}",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "3c906223f48f90443e950f09b239e809c8c6852cfa546aabab6a0c52c5cb7249"
+      "afterSha256": "1a18974c046f3ee2cb17e2fe3a23d5d4eb2df03c09f94e195e78c35d33f90513"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/admin/discussions/{postId}/media",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "21af9af1545490423dd91d7a37373516278cd56a81afca9de990725460cd332e"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/admin/global/threads",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "a944a517414f8684d5bc33f0414d904897fe13135aa94af8393ee881cc34cae6"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/admin/media/{mediaId}/view",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "83eb8690b6b5ba71c41ff8a46f74c28ccd9947d5b7788342438858a0e06a609a"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/admin/spaces",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "49969d4048d9dfe458fc4e228b62495b77bf8909a6011110168042cf0a64c216"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/admin/spaces/{courseId}/chat",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "9d68ce70989dc63a5b082b3e8edc87b14c51fb342424b97fc69f63437422bac8"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/admin/spaces/{courseId}/posts",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "3e0b32bfb5ec545541085d6399a0cbf82546633bbd9583e6c95563195b32aeef"
     },
     {
       "document": "community",
@@ -64,7 +128,7 @@
       "location": "get /v1/discussions/{postId}",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "3f1c7eacfe71401415f503dd7e0188dd253f11b18c964302eaea604d1fe82cb5"
+      "afterSha256": "70b0f4065e426e35491c62ee43109b18ed5da1c4eb125c0512f94a6ecc9dd849"
     },
     {
       "document": "community",
@@ -77,10 +141,18 @@
     {
       "document": "community",
       "kind": "operation",
+      "location": "get /v1/global/threads",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "e310846fea7cd05b8ba331c00f3a7125c7301c197d057db491b897f3d64fd9be"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
       "location": "get /v1/internal/accounts/exports/{commandId}",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "6324144db9e28e93d62430cc7fd1384cc38f60927fdcf36b723bb20adcd70bd8"
+      "afterSha256": "9f040fc1771b8dc27c180c27f315da53dfcb6a03b82071e553d541bda1dbcb36"
     },
     {
       "document": "community",
@@ -96,7 +168,7 @@
       "location": "get /v1/moderation/reports",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "3b045f02f671d86aa991d03226fb7567e413f73d3b067de58a939cda5797194c"
+      "afterSha256": "867cd0c11f760494e8100860e89e6a596d6cbbb8c8b81de3807a92ae368b3788"
     },
     {
       "document": "community",
@@ -104,7 +176,7 @@
       "location": "get /v1/notifications",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "c0ecb9aeb8370665b9f2df8770e8802deee903a504bd6f611d116ab97df281b6"
+      "afterSha256": "aaa683485a4e8cb7dff5cbecd3cd8248a2d7349e1ac440ba7de1445a0a4ac563"
     },
     {
       "document": "community",
@@ -112,7 +184,7 @@
       "location": "get /v1/notifications/preferences",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "8ea9d534c61cb688f54a4b4b719b9af87c21520aaf57dca27cf61a5d8b73134a"
+      "afterSha256": "8791338c4fff70fade3fb5cda794b6162e4995544977e72dc23c6e69ccc13ed0"
     },
     {
       "document": "community",
@@ -136,7 +208,15 @@
       "location": "get /v1/spaces",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "2cf1a1601344b45de713b95cb59e2d14b81537d807eaeaace254a49111237602"
+      "afterSha256": "d82c026b71237d95d8d5889bb2fdd446f501117a6e61be991b4854ed3b94b77f"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/spaces/{courseId}/chat",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "94339d38de9628503ff3dc23e5e57bb8e3268e5d1b832988bc29d0801c843631"
     },
     {
       "document": "community",
@@ -144,7 +224,7 @@
       "location": "get /v1/spaces/{courseId}/members",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "f61a92f6dbd3dac0ba1a8a38ee9f957da4069173daf04ac8dad59f9b43af4182"
+      "afterSha256": "e3d75b76aedd2c93b2b0d57aa5dfcea1584af64c3354cdd172328f45c06968a3"
     },
     {
       "document": "community",
@@ -152,7 +232,7 @@
       "location": "get /v1/spaces/{courseId}/members/{memberId}",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "aad7077ae9eefa281c0e36918cf591a55a8163014d0fb42290ed637cd9dfbeb9"
+      "afterSha256": "9e0e00bbae33f10dc065b3e4527abc27f8c9fb74238354894b0b0b9da3d8a3b5"
     },
     {
       "document": "community",
@@ -160,7 +240,23 @@
       "location": "get /v1/spaces/{courseId}/posts",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "ddae25af844ff78a7b6add0e89c6571c554bcb05613f1f8d8857a72d76e4adb9"
+      "afterSha256": "4f5ae943984a36ed14b15eb1dc6d16606bc344b1a6c9ecf4d294dfccba7119fd"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "patch /v1/admin/content/{contentId}",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "7c381b2c17913d21ed5adc7085552acc648454eaf2c821d086b7626a956cd8cb"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "patch /v1/admin/discussions/{postId}",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "e712e86476e969b1d51ba1b95d8d09959262452ae7446cdc0869592fea2e86e9"
     },
     {
       "document": "community",
@@ -169,6 +265,54 @@
       "change": "added",
       "beforeSha256": null,
       "afterSha256": "2abf6644675132efbe864acd0e499b7827d998a2de69fc4b0572c4797570e9da"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "post /v1/admin/discussions/{postId}/comments",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "26dae318fa2b84c3705705650cfdb09b3d1bd6f96429299339dc653b6f659988"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "post /v1/admin/discussions/{postId}/media",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "955d780361168f1d920cc276ed1477af9a1d8362c681de221674e915280611a1"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "post /v1/admin/global/threads",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "131dd084db087181fb3d46be07a74f522e154eb1a58ad612a06f6f496f45bcdf"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "post /v1/admin/media/{mediaId}/complete",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "b93a6e4b2d526072bbcbebe3868bb9b3c345aa075a13df4b2781d5a6e19b5f5e"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "post /v1/admin/spaces/{courseId}/chat",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "a0006c0116b57777b6d14a89cd590d884c4e55a685327e1ff72b7ba82496d333"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "post /v1/admin/spaces/{courseId}/posts",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "3034ded766b25682a4bf321a9c6120c0af476731f8b079f9ec7f19a4998ef571"
     },
     {
       "document": "community",
@@ -189,26 +333,10 @@
     {
       "document": "community",
       "kind": "operation",
-      "location": "post /v1/discussions/{postId}/media",
-      "change": "added",
-      "beforeSha256": null,
-      "afterSha256": "a6d832cbbc555dc48710360b49334af2e29071d774dca2cd648626e085aee54c"
-    },
-    {
-      "document": "community",
-      "kind": "operation",
       "location": "post /v1/internal/accounts/commands",
       "change": "added",
       "beforeSha256": null,
       "afterSha256": "771ae9a9a1919631192dcd7821ad71c15e7a6ca4865d967944c7d2a092cdb730"
-    },
-    {
-      "document": "community",
-      "kind": "operation",
-      "location": "post /v1/media/{mediaId}/complete",
-      "change": "added",
-      "beforeSha256": null,
-      "afterSha256": "8723e18d9bcc01d8cd07c0b68a72ad589e2abeafa9ec909f167ca03e5f182708"
     },
     {
       "document": "community",
@@ -221,10 +349,10 @@
     {
       "document": "community",
       "kind": "operation",
-      "location": "post /v1/spaces/{courseId}/posts",
+      "location": "post /v1/spaces/{courseId}/chat",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "8184e6d293bb9d369ca98ee5066d4b56cf2d666cba8f18f0edfda6e6cc71bd4f"
+      "afterSha256": "1144a8889a788ac2123b7c6e98ee604bb5075c042d7ba1925464b41234bff95a"
     },
     {
       "document": "community",
@@ -248,7 +376,7 @@
       "location": "put /v1/notifications/preferences",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "813d50728ccc514e22931235d6671e9f459e78054631ee4005a35f0d1a80487a"
+      "afterSha256": "615f41d0e6c85e9631315d2f2fd8bdc01c7460e988f371bc85e8cc70c1c25305"
     },
     {
       "document": "community",

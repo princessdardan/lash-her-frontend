@@ -52,10 +52,24 @@ export default async function LessonPage({
     (typeof query.course === "string" ? `?course=${query.course}` : "");
   const scope = await readInteractiveBrowserRequest();
   const stalledPlaybackRenewal = scope?.stalledPlaybackRenewal;
-  if (stalledPlaybackRenewal && (query.course !== undefined ||
-    stalledPlaybackRenewal.courseId !== courseId || stalledPlaybackRenewal.lessonId !== lessonId)) notFound();
-  const prefetch = scope?.lessonEntry || scope?.lessonAssessment || scope?.lessonResume || scope?.lessonRestore ||
-    scope?.lessonAckLoss || scope?.lessonExitSave || scope?.lessonVisibilitySave || stalledPlaybackRenewal ? false : undefined;
+  if (
+    stalledPlaybackRenewal &&
+    (query.course !== undefined ||
+      stalledPlaybackRenewal.courseId !== courseId ||
+      stalledPlaybackRenewal.lessonId !== lessonId)
+  )
+    notFound();
+  const prefetch =
+    scope?.lessonEntry ||
+    scope?.lessonAssessment ||
+    scope?.lessonResume ||
+    scope?.lessonRestore ||
+    scope?.lessonAckLoss ||
+    scope?.lessonExitSave ||
+    scope?.lessonVisibilitySave ||
+    stalledPlaybackRenewal
+      ? false
+      : undefined;
   const result = await readLearningPage(async () => {
     const client = getCourseClient();
     const [
@@ -169,7 +183,9 @@ export default async function LessonPage({
       <LearningNavigation />
       <div className="flex flex-wrap gap-4 text-sm">
         <Link
-          href={preview ? `/courses/${course.slug}` : `/academy/courses/${courseId}`}
+          href={
+            preview ? `/courses/${course.slug}` : `/academy/courses/${courseId}`
+          }
           prefetch={prefetch}
           className="underline underline-offset-4"
         >
@@ -181,7 +197,7 @@ export default async function LessonPage({
             prefetch={prefetch}
             className="underline underline-offset-4"
           >
-            Course discussions
+            Course community
           </Link>
         )}
       </div>

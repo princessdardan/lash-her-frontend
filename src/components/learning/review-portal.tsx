@@ -60,7 +60,7 @@ export function ReviewNavigation({ lesson = false }: { lesson?: boolean }) {
         className="inline-flex min-h-11 items-center underline underline-offset-4"
         href={reviewDiscussionsHref}
       >
-        Course discussions
+        Course community
       </Link>
     </nav>
   );

@@ -8,10 +8,3 @@ export async function GET(
 ) {
   return communityRequest(request, "feed", (await context.params).courseId);
 }
-
-export async function POST(
-  request: Request,
-  context: { params: Promise<{ courseId: string }> },
-) {
-  return communityRequest(request, "post", (await context.params).courseId);
-}

@@ -24,10 +24,10 @@ type ModerationAction = Extract<Entry, { kind: "moderation" }>["action"];
 const moderationMessages: Record<ModerationAction, string> = {
   hide: "A moderator hid your message.",
   restore: "A moderator restored your message.",
-  lock: "A moderator locked your discussion.",
-  unlock: "A moderator unlocked your discussion.",
-  pin: "A moderator pinned your discussion.",
-  unpin: "A moderator unpinned your discussion.",
+  lock: "A moderator locked the course post.",
+  unlock: "A moderator unlocked the course post.",
+  pin: "A moderator pinned the course post.",
+  unpin: "A moderator unpinned the course post.",
   suspend: "A moderator suspended your participation in this course space.",
   unsuspend: "A moderator restored your participation in this course space.",
   resolve: "A moderator resolved your report.",
@@ -58,6 +58,7 @@ function PreferenceForm({
     setBusy(true);
     try {
       await save({
+        posts: fields.has("posts"),
         replies: fields.has("replies"),
         moderation: fields.has("moderation"),
       });
@@ -72,12 +73,16 @@ function PreferenceForm({
           Notification preferences
         </legend>
         <label className="flex items-center gap-2">
+          <input type="checkbox" name="posts" defaultChecked={settings.posts} />
+          New course posts
+        </label>
+        <label className="flex items-center gap-2">
           <input
             type="checkbox"
             name="replies"
             defaultChecked={settings.replies}
           />
-          Replies to my discussions
+          Staff comments on posts I’ve commented on
         </label>
         <label className="flex items-center gap-2">
           <input
@@ -179,7 +184,10 @@ export function CommunityNotifications({ writes }: { writes: boolean }) {
         <div className="space-y-3">
           <p role="alert">{inbox.error.message}</p>
           {inbox.error.status === 401 ? (
-            <Link className={linkClass} href={customerSignInHref(notificationsHref)}>
+            <Link
+              className={linkClass}
+              href={customerSignInHref(notificationsHref)}
+            >
               Sign in
             </Link>
           ) : (
@@ -197,9 +205,11 @@ export function CommunityNotifications({ writes }: { writes: boolean }) {
                 <li key={entry.id} className="space-y-2 rounded-lg border p-4">
                   <p className="font-semibold">{entry.courseTitle}</p>
                   <p>
-                    {entry.kind === "reply"
-                      ? "Someone replied to your discussion."
-                      : moderationMessages[entry.action]}
+                    {entry.kind === "post"
+                      ? "A new course post is available."
+                      : entry.kind === "reply"
+                        ? "A course administrator added a comment."
+                        : moderationMessages[entry.action]}
                   </p>
                   <p className="text-sm">
                     {entry.read ? "Read" : "Unread"} ·{" "}
@@ -214,7 +224,7 @@ export function CommunityNotifications({ writes }: { writes: boolean }) {
                         prefetch={false}
                         href={discussionHref(entry.postId)}
                       >
-                        Open discussion
+                        Open post
                       </Link>
                     )}
                     {writes && (

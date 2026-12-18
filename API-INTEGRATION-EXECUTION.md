@@ -6,6 +6,8 @@
 
 ## Active staging work
 
+**December 18, 2026.** Reopen Community for the [course chat, editor posts and global thread changes](docs/api-integration/course-community.md). Course `a5dd4280` and Community `e7006479` require a matching gateway and frontend. Apply Community 0016 only to the isolated staging target with a retained recovery point. The owner confirmed the unused forum can be reset. Keep production admission closed.
+
 Carry forward the protected staging acceptance for G3, Ontario G4, G5, P6-01 and P6-02 and the [isolated Square results](docs/api-integration/reduced-launch-plan.md#isolated-square-sandbox-qualification). Reopen a flow for a specific defect or change. Use the [staging release policy](docs/api-integration/release-policy.md#staging-review-release-verify), confirm the target and binding scope, retain a compatible fallback and record the result of a focused check. Historical grants and deployment approvals have expired or apply only to their recorded operation.
 
 The permanent shared staging database move, P2 certification, P6-03 load and latency suite, P6-04 timed disaster exercise and P6-05 rehearsal remain deferred. Keep launch recovery and integrity checks in scope.

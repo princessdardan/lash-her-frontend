@@ -34,17 +34,19 @@ function Report({
   const options: [ModerationAction, string][] = [
     [
       report.locked ? "unlock" : "lock",
-      report.locked ? "Unlock discussion" : "Lock discussion",
+      report.locked ? "Unlock post" : "Lock post",
     ],
     [
       report.pinned ? "unpin" : "pin",
-      report.pinned ? "Unpin discussion" : "Pin discussion",
+      report.pinned ? "Unpin post" : "Pin post",
     ],
     [
       report.suspended ? "unsuspend" : "suspend",
       report.suspended ? "Restore participation" : "Suspend participation",
     ],
   ];
+  if (report.staff) options.pop();
+  if (report.chat) options.splice(0, 2);
   if (report.contentStatus !== "deleted") {
     options.unshift(
       report.contentStatus === "hidden"
@@ -142,6 +144,8 @@ export function CommunityModeration({ writes }: { writes: boolean }) {
             : "Course space saved.",
       });
       refresh();
+      if (method === "PUT")
+        window.dispatchEvent(new Event("community-spaces-updated"));
       return true;
     } catch (error) {
       setNotice({
@@ -181,7 +185,9 @@ export function CommunityModeration({ writes }: { writes: boolean }) {
 
   return (
     <div className="space-y-6">
-      <h1 className="font-heading text-5xl uppercase tracking-wide">Community moderation</h1>
+      <h1 className="font-heading text-5xl uppercase tracking-wide">
+        Community moderation
+      </h1>
       {writes && (
         <details className="max-w-lg space-y-4 rounded-2xl border border-lh-line bg-white p-5">
           <summary className="cursor-pointer">Configure course space</summary>
@@ -206,7 +212,7 @@ export function CommunityModeration({ writes }: { writes: boolean }) {
             </label>
             <label className="flex items-center gap-2">
               <input type="checkbox" name="enabled" defaultChecked /> Enable
-              discussions
+              course community
             </label>
             <Button disabled={saving} type="submit">
               Save space

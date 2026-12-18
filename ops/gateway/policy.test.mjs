@@ -15,8 +15,8 @@ export const config = {
 };
 
 test("gateway exposes exact reviewed service methods; enrollment/authority traffic stays private", () => {
-  const documents = Object.fromEntries(["course", "community"].map(service => [service,
-    JSON.parse(readFileSync(new URL(`../../contracts/api-integration/p2-candidate/${service}-api.json`, import.meta.url)))]));
+  const contract = (name) => JSON.parse(readFileSync(new URL(`../../contracts/api-integration/${name}.json`, import.meta.url)));
+  const documents = { course: contract("p2-candidate/course-api"), community: contract("p2-candidate/community-api") };
   for (const route of routes) {
     const service = route.service ?? "course";
     // Course11 reserves these exact aliases against the published lifecycle
@@ -52,6 +52,12 @@ test("gateway exposes exact reviewed service methods; enrollment/authority traff
 });
 
 test("ordinary Community matching separates overlapping review routes and denies private aliases", () => {
+  for (const review of [true, false]) {
+    assert.equal(matchRoute("POST", "/community/v1/spaces/course/posts", review), null);
+    assert.equal(matchRoute("POST", "/community/v1/discussions/post/media", review), null);
+    assert.equal(matchRoute("POST", "/community/v1/media/image/complete", review), null);
+    assert.equal(matchRoute("DELETE", "/community/v1/media/image", review), null);
+  }
   const profile = "/community/v1/profile";
   assert.equal(matchRoute("GET", profile)?.stagingReviewDiscussions, true);
   assert.equal(matchRoute("GET", profile, true)?.communityApplication, true);

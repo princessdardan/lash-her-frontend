@@ -18,8 +18,7 @@ export interface AdminDestination extends AdminSearchItem {
 }
 
 export type AdminCalendarManagementHref =
-  | "/admin/calendar-connections"
-  | "/admin/my-calendar";
+  "/admin/calendar-connections" | "/admin/my-calendar";
 
 interface AdminDestinationDefinition extends AdminDestination {
   feature?: "courseAuthoring" | "customerLifecycle" | "communityModeration";
@@ -28,18 +27,37 @@ interface AdminDestinationDefinition extends AdminDestination {
 }
 
 const ADMIN_DESTINATION_DEFINITIONS: readonly AdminDestinationDefinition[] = [
-  { action: "courses:edit", feature: "courseAuthoring", description: "Author course curriculum, assessments and learning media.", group: "Manage business", href: "/admin/courses", keywords: ["courses", "curriculum", "academy", "lessons", "quizzes"], label: "Courses", navigation: true },
+  {
+    action: "courses:edit",
+    feature: "courseAuthoring",
+    description: "Author course curriculum, assessments and learning media.",
+    group: "Manage business",
+    href: "/admin/courses",
+    keywords: ["courses", "curriculum", "academy", "lessons", "quizzes"],
+    label: "Courses",
+    navigation: true,
+  },
   {
     action: "community:moderate",
-    description: "Review reports and manage course discussions.",
+    description: "Manage course posts, chat and reports.",
     feature: "communityModeration",
     group: "Manage business",
     href: "/admin/community",
-    keywords: ["community", "discussions", "moderation", "reports"],
-    label: "Community moderation",
+    keywords: ["community", "posts", "chat", "moderation", "reports"],
+    label: "Community",
     navigation: true,
   },
-  { action: "admin:view", roles: ["owner"], feature: "customerLifecycle", description: "Manage customer account access, exports and deletion.", group: "Manage business", href: "/admin/customer-accounts", keywords: ["customers", "accounts", "suspension", "exports", "deletion"], label: "Customer accounts", navigation: true },
+  {
+    action: "admin:view",
+    roles: ["owner"],
+    feature: "customerLifecycle",
+    description: "Manage customer account access, exports and deletion.",
+    group: "Manage business",
+    href: "/admin/customer-accounts",
+    keywords: ["customers", "accounts", "suspension", "exports", "deletion"],
+    label: "Customer accounts",
+    navigation: true,
+  },
   {
     action: "admin:view",
     description: "See today's schedule, follow-up work, and booking health.",
@@ -136,7 +154,8 @@ const ADMIN_DESTINATION_DEFINITIONS: readonly AdminDestinationDefinition[] = [
   },
   {
     action: "payments:view",
-    description: "Look up Course payments, enrollments, and recovery jobs by order reference.",
+    description:
+      "Look up Course payments, enrollments, and recovery jobs by order reference.",
     group: "Daily work",
     href: "/admin/course-purchases",
     keywords: ["course purchase", "order reference", "enrollment", "recovery"],
@@ -614,13 +633,16 @@ export function getVisibleAdminDestinations(
 
   return ADMIN_DESTINATION_DEFINITIONS.filter(
     (destination) =>
-      (destination.feature === undefined || features[destination.feature] === true) &&
+      (destination.feature === undefined ||
+        features[destination.feature] === true) &&
       (!actor.developerMode ||
         (destination.href !== "/admin/course-purchases" &&
           destination.feature !== "communityModeration")) &&
       (destination.roles === undefined ||
         destination.roles.includes(actor.user.role)) &&
-      canAdmin({ action: destination.action, ...permissionContext }),
+      (canAdmin({ action: destination.action, ...permissionContext }) ||
+        (destination.href === "/admin/community" &&
+          canAdmin({ action: "courses:edit", ...permissionContext }))),
   ).map((destination) => ({
     activePaths: destination.activePaths,
     description: destination.description,

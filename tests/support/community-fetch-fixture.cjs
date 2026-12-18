@@ -16,7 +16,11 @@ globalThis.fetch = async (input, init) => {
     url.hostname.endsWith(".api.sanity.io") ||
     url.hostname.endsWith(".apicdn.sanity.io")
   ) {
-    return Response.json({ result: null });
+    return Response.json({
+      result: url.searchParams.get("query")?.includes("defined(slug.current)")
+        ? []
+        : null,
+    });
   }
   if (
     process.env.COMMUNITY_E2E_INVALID_RESPONSE === "1" &&

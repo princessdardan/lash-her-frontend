@@ -4,12 +4,10 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import {
-  devices,
   expect,
   test,
   type APIRequestContext,
   type BrowserContext,
-  type Locator,
   type Page,
 } from "@playwright/test";
 import { encode } from "next-auth/jwt";
@@ -25,8 +23,10 @@ const adminApi = "/api/admin/community";
 const feed = (courseId: string) => `/api/community/spaces/${courseId}/posts`;
 const csrf = { origin, "x-lash-csrf": "1" };
 const authorText = "Revision 7 practice question";
-const reportReason = "Fixture report of an off-topic discussion";
-const adminReason = "Audited fixture moderation review";
+const chat = (courseId: string) => `/api/community/spaces/${courseId}/chat`;
+const editorApi = adminApi + "/editor";
+const editorFeed = (courseId: string) =>
+  editorApi + "/spaces/" + courseId + "/posts";
 const publisher = promisify(execFile);
 
 function databaseUrl(role: "frontend" | "course" | "community") {
@@ -125,10 +125,7 @@ function signFixtureJwt(payload: object, key: string) {
 
 function token(
   profile:
-    | "course-support"
-    | "member"
-    | "moderator"
-    | "admin-without-capability",
+    "course-support" | "member" | "moderator" | "admin-without-capability",
   subject: string,
 ) {
   const iat = Math.floor(Date.now() / 1000);
@@ -174,6 +171,11 @@ function enroll(request: APIRequestContext, courseId: string) {
 }
 
 async function setupPage(page: Page) {
+  // Keep the dev-server connection open through Playwright. Next also uses
+  // this socket for the initial server component payload in development.
+  await page.routeWebSocket(/\/_next\/hmr(?:\?|$)/u, (socket) => {
+    socket.connectToServer();
+  });
   await page.addInitScript(() =>
     localStorage.setItem(
       "lh_cookie_consent",
@@ -187,7 +189,7 @@ async function setupPage(page: Page) {
   );
 }
 
-test("course spaces enforce live Course access during discussions, moderation, outage and revocation", async ({
+test("editor posts and shared chat enforce enrollment, moderation, outage and revocation", async ({
   page,
   context,
   browser,
@@ -258,7 +260,11 @@ test("course spaces enforce live Course access during discussions, moderation, o
         })
       ).status(),
     ).toBe(401);
+    const reportsReady = mod.waitForResponse((response) =>
+      response.url().includes(adminApi + "/reports?status=open"),
+    );
     await mod.goto("/admin/community");
+    expect((await reportsReady).status()).toBe(200);
     await expect(
       mod.getByRole("heading", { name: "Community moderation" }),
     ).toBeVisible();
@@ -287,7 +293,7 @@ test("course spaces enforce live Course access during discussions, moderation, o
       (await (await page.request.get("/api/community/spaces")).json()).spaces,
     ).toEqual([]);
     await page.goto(`/academy/courses/${mini}`);
-    await page.getByRole("link", { name: "Course discussions" }).click();
+    await page.getByRole("link", { name: "Course community" }).click();
     await expect(
       page.getByRole("heading", { name: "Free Mini Course discussions" }),
     ).toBeVisible();
@@ -305,388 +311,190 @@ test("course spaces enforce live Course access during discussions, moderation, o
     await page
       .getByRole("link", { name: "Free Mini Course discussions" })
       .click();
-    expect(
-      (
-        await page.request.post(feed(mini), {
-          headers: { ...csrf, origin: "https://foreign.invalid" },
-          data: { body: "invalid" },
-        })
-      ).status(),
-    ).toBe(403);
+    await expect(
+      page.getByRole("button", { name: "Posts", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("New discussion")).toHaveCount(0);
     expect(
       (
         await page.request.post(feed(mini), {
           headers: csrf,
-          data: { body: "  " },
+          data: { body: "No posts" },
         })
       ).status(),
-    ).toBe(400);
-    await page.getByLabel("New discussion").fill(authorText);
-    await page.getByRole("button", { name: "Post discussion" }).click();
-    await expect(page.getByText(authorText)).toBeVisible();
-    await expect(page.getByText("Fixture learner")).toBeVisible();
-    const listed = await page.request.get(feed(mini) + "?search=Revision");
-    expect(listed.status()).toBe(200);
-    expect(listed.headers()["cache-control"]).toBe("private, no-store");
-    const postId = (await listed.json()).posts[0].id as string;
+    ).toBe(405);
     expect(
-      (await (await page.request.get(feed(mini) + "?search=absent")).json())
-        .posts,
-    ).toEqual([]);
-    const thread = `/api/community/discussions/${postId}`;
-    const content = `/api/community/content/${postId}`;
+      (
+        await request.post(communityOrigin + "/v1/spaces/" + mini + "/posts", {
+          headers: { authorization: "Bearer " + token("member", learnerId) },
+          data: { body: "No posts" },
+        })
+      ).status(),
+    ).toBe(404);
+    for (const denied of [peer, employee, regularAdmin]) {
+      expect([401, 403]).toContain(
+        (
+          await denied.request.post(editorFeed(mini), {
+            headers: csrf,
+            data: { body: "Denied" },
+          })
+        ).status(),
+      );
+    }
+    await mod.goto("/admin/community?courseId=" + mini);
+    await mod.getByLabel("Post title").fill("Weekly update");
+    await mod.getByLabel("Post body").fill(authorText);
+    const publishing = mod.waitForResponse(
+      (r) =>
+        r.url().endsWith(editorFeed(mini)) && r.request().method() === "POST",
+    );
+    await mod.getByRole("button", { name: "Publish post" }).click();
+    const published = await publishing;
+    expect(published.status(), await published.text()).toBe(201);
+    const postId = (await published.json()).id;
+    const thread = "/api/community/discussions/" + postId;
+    const staffPost = editorApi + "/discussions/" + postId;
+    await mod.getByRole("link", { name: /Open published post/ }).click();
+    await expect(mod.getByLabel("Add images")).toBeVisible();
+    expect(
+      (
+        await staff.request.patch(staffPost, {
+          headers: csrf,
+          data: { body: authorText + " edited", pinned: true },
+        })
+      ).status(),
+    ).toBe(200);
+    expect(
+      (
+        await page.request.patch("/api/community/content/" + postId, {
+          headers: csrf,
+          data: { body: "Denied" },
+        })
+      ).status(),
+    ).toBe(403);
     expect((await outsider.request.get(thread)).status()).toBe(403);
-    expect(
-      (
-        await outsider.request.post(thread + "/comments", {
-          headers: csrf,
-          data: { body: "Cross-course comment" },
-        })
-      ).status(),
-    ).toBe(403);
-    expect((await outsider.request.get(feed(otherCourse))).status()).toBe(200);
-    expect(
-      (
-        await peer.request.patch(content, {
-          headers: csrf,
-          data: { body: "Someone else's content" },
-        })
-      ).status(),
-    ).toBe(403);
-
+    await page.goto("/community/courses/" + mini);
     await page
-      .getByRole("article")
-      .filter({ hasText: authorText })
-      .getByRole("link", { name: "Open discussion" })
+      .getByRole("link", { name: /Open post/ })
+      .first()
       .click();
-    await page.getByRole("button", { name: "Edit", exact: true }).click();
-    await page.getByLabel("Edit message").fill(authorText + " edited");
-    await page.getByRole("button", { name: "Save changes" }).click();
+    // The feed also shows the body and a Like button. Wait for the post
+    // detail view before interacting with either control.
+    await expect(
+      page.getByRole("heading", { name: "Comments", exact: true }),
+    ).toBeVisible();
     await expect(page.getByText(authorText + " edited")).toBeVisible();
-    await peerPage.goto(`/community/discussions/${postId}`);
-    await peerPage.getByLabel("Reply", { exact: true }).fill("Fixture answer");
-    await peerPage.getByRole("button", { name: "Post reply" }).click();
-    await expect(peerPage.getByText("Fixture answer")).toBeVisible();
-    await peerPage.getByRole("button", { name: "Like", exact: true }).click();
-    await expect(peerPage.getByText("1 reaction")).toBeVisible();
-    await peerPage.reload();
-    await expect(peerPage.getByText(authorText + " edited")).toBeVisible();
+    await expect(page.getByLabel("Add images")).toHaveCount(0);
+    const reacted = page.waitForResponse(
+      (r) =>
+        r.url().endsWith(thread + "/reaction") &&
+        r.request().method() === "PUT",
+    );
+    await page.getByRole("button", { name: "Like", exact: true }).click();
+    expect((await reacted).status()).toBe(200);
+    await expect(page.getByRole("button", { name: "Remove like" })).toBeVisible(
+      { timeout: 15000 },
+    );
+    await page.getByLabel("Comment", { exact: true }).fill("Learner response");
+    await page.getByRole("button", { name: "Post comment" }).click();
+    await expect(page.getByText("Learner response")).toBeVisible();
+    await mod.getByLabel("Comment", { exact: true }).fill("Editor response");
+    await mod.getByRole("button", { name: "Post comment" }).click();
+    await expect(mod.getByText("Editor response")).toBeVisible();
+    await mod.getByRole("button", { name: "Disable comments" }).click();
     await expect(
-      peerPage.getByText("Fixture answer", { exact: true }),
+      mod.getByRole("button", { name: "Enable comments" }),
     ).toBeVisible();
-    const reaction = peerPage.getByRole("button", {
-      name: "Remove like",
-      exact: true,
-    });
-    await expect(reaction).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      peerPage.getByText("1 reaction", { exact: true }),
-    ).toBeVisible();
-    await peerPage.getByRole("button", { name: "Report", exact: true }).click();
-    await peerPage.getByLabel("Report reason").fill(reportReason);
-    await peerPage.getByRole("button", { name: "Send report" }).click();
-    await expect(peerPage.getByText("Report sent.")).toBeVisible();
-
-    // The moderator has no Course enrollment. The learner participates in both spaces.
-    expect((await enroll(page.request, otherCourse)).status()).toBe(200);
-    await mod.reload();
-    const report = mod.getByRole("article").filter({ hasText: reportReason });
-    await expect(report).toBeVisible();
-    const reportId = (
-      await (await staff.request.get(adminApi + "/reports")).json()
-    ).reports.find(({ reason }: { reason: string }) => reason === reportReason)
-      .id as string;
-    const sanction = {
-      actionId: randomUUID(),
-      reportId,
-      action: "suspend",
-      reason: adminReason,
-    };
-    expect(
-      (
-        await employee.request.post(adminApi + "/actions", {
-          headers: csrf,
-          data: sanction,
-        })
-      ).status(),
-    ).toBe(403);
-    for (const [profile, subject] of [
-      ["member", learnerId],
-      ["admin-without-capability", moderatorId],
-    ] as const) {
-      const rejected = await request.post(
-        communityOrigin + "/v1/moderation/actions",
-        {
-          headers: { authorization: "Bearer " + token(profile, subject) },
-          data: sanction,
-        },
-      );
-      expect(rejected.status()).toBe(401);
-    }
-    expect(
-      (
-        await staff.request.post(adminApi + "/actions", {
-          headers: csrf,
-          data: { ...sanction, reason: " " },
-        })
-      ).status(),
-    ).toBe(400);
-    async function action(
-      value:
-        | "hide"
-        | "restore"
-        | "lock"
-        | "unlock"
-        | "pin"
-        | "suspend"
-        | "unsuspend"
-        | "resolve",
-    ) {
-      await report.getByLabel("Action").selectOption(value);
-      await report.getByLabel("Moderation reason").fill(adminReason);
-      const committed = mod.waitForResponse((response) =>
-        response.url().endsWith("/api/admin/community/actions"),
-      );
-      await report.getByRole("button", { name: "Apply action" }).click();
-      expect((await committed).status()).toBe(200);
-    }
-    await action("hide");
-    expect((await peer.request.get(thread)).status()).toBe(404);
-    await action("restore");
-    expect((await peer.request.get(thread)).status()).toBe(200);
-    await action("lock");
     expect(
       (
         await peer.request.post(thread + "/comments", {
           headers: csrf,
-          data: { body: "A locked reply" },
+          data: { body: "Locked" },
         })
       ).status(),
     ).toBe(409);
-    await action("unlock");
-    await action("pin");
-    expect((await (await page.request.get(thread)).json()).post.pinned).toBe(
-      true,
+    await mod.getByRole("button", { name: "Enable comments" }).click();
+    await expect(
+      mod.getByRole("button", { name: "Disable comments" }),
+    ).toBeVisible();
+    await page.getByRole("link", { name: "Back to course community" }).click();
+    await page.getByRole("button", { name: /Course chat/ }).click();
+    await page
+      .getByLabel("Message", { exact: true })
+      .fill("Shared chat question");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect(page.getByText("Shared chat question")).toBeVisible();
+    const messageId = randomUUID();
+    for (let i = 0; i < 2; i++)
+      expect(
+        (
+          await peer.request.post(chat(mini), {
+            headers: csrf,
+            data: { body: "Peer answer", messageId },
+          })
+        ).status(),
+      ).toBe(201);
+    await expect(page.getByText("Peer answer")).toHaveCount(1, {
+      timeout: 12000,
+    });
+    expect((await outsider.request.get(chat(mini))).status()).toBe(403);
+    expect(
+      (
+        await page.request.post(
+          "/api/community/discussions/" + messageId + "/comments",
+          { headers: csrf, data: { body: "No nesting" } },
+        )
+      ).status(),
+    ).toBe(404);
+    const report = await page.request.post(
+      "/api/community/content/" + messageId + "/reports",
+      { headers: csrf, data: { reason: "Review chat" } },
     );
-    await action("suspend");
-    expect((await page.request.get(thread)).status()).toBe(200);
-    const suspendedFeed = await page.request.get(
-      feed(mini) + "?search=Revision",
-    );
-    expect(suspendedFeed.status()).toBe(200);
-    expect((await suspendedFeed.json()).posts).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: postId })]),
-    );
-    for (const [method, url, data] of [
-      ["POST", feed(mini), { body: "Blocked discussion" }],
-      ["POST", thread + "/comments", { body: "Blocked reply" }],
-      ["PUT", thread + "/reaction", { active: true }],
-      ["PATCH", content, { body: "Blocked edit" }],
-      ["DELETE", content, {}],
-      ["POST", content + "/reports", { reason: "Blocked report" }],
-    ] as const) {
-      const suspended = await page.request.fetch(url, {
-        method,
+    expect(report.status()).toBe(201);
+    const reportId = (await report.json()).id;
+    for (const action of [
+      "hide",
+      "suspend",
+      "restore",
+      "unsuspend",
+      "resolve",
+    ]) {
+      const moderation = await staff.request.post(adminApi + "/actions", {
         headers: csrf,
-        data,
+        data: {
+          action,
+          actionId: randomUUID(),
+          reportId,
+          reason: "Chat moderation test",
+        },
       });
-      expect(suspended.status(), `${method} ${url}`).toBe(403);
-      expect((await suspended.json()).error.code).toBe(
-        "participation_suspended",
-      );
+      expect(moderation.status()).toBe(200);
+      if (action === "hide")
+        await expect(page.getByText("Peer answer")).toHaveCount(0, {
+          timeout: 12000,
+        });
+      if (action === "suspend")
+        expect(
+          (
+            await peer.request.post(chat(mini), {
+              headers: csrf,
+              data: { messageId: randomUUID(), body: "Blocked" },
+            })
+          ).status(),
+        ).toBe(403);
     }
     expect(
       (
-        await page.request.post(feed(otherCourse), {
+        await staff.request.post(editorApi + "/spaces/" + mini + "/chat", {
           headers: csrf,
-          data: { body: "Participation continues in the other course" },
+          data: { messageId: randomUUID(), body: "Staff answer" },
         })
       ).status(),
     ).toBe(201);
-    expect(
-      (await page.request.get(`/api/academy/courses/${mini}`)).status(),
-    ).toBe(200);
-    expect(
-      (
-        await courseDb.query(
-          "select user_id, status from entitlement_grants where user_id=any($1::uuid[]) and course_id=$2",
-          [[learnerId, moderatorId], mini],
-        )
-      ).rows,
-    ).toEqual([{ user_id: learnerId, status: "active" }]);
-    await action("unsuspend");
-    expect(
-      (
-        await page.request.put(thread + "/reaction", {
-          headers: csrf,
-          data: { active: true },
-        })
-      ).status(),
-    ).toBe(200);
-
-    const replay = {
-      actionId: randomUUID(),
-      reportId,
-      action: "resolve",
-      reason: adminReason,
-    };
-    for (const body of [
-      replay,
-      replay,
-      { ...replay, reason: "Conflicting replay" },
-    ]) {
-      const result = await staff.request.post(adminApi + "/actions", {
-        headers: csrf,
-        data: body,
-      });
-      expect(result.status()).toBe(body.reason === adminReason ? 200 : 409);
-    }
-    expect(
-      (
-        await communityDb.query(
-          "select actor_id, action, reason from community_moderation_actions where report_id=$1 order by created_at,id",
-          [reportId],
-        )
-      ).rows,
-    ).toEqual(
-      [
-        "hide",
-        "restore",
-        "lock",
-        "unlock",
-        "pin",
-        "suspend",
-        "unsuspend",
-        "resolve",
-      ].map((action) => ({
-        actor_id: moderatorId,
-        action,
-        reason: adminReason,
-      })),
-    );
-
-    const temporaryReply = await peer.request.post(thread + "/comments", {
-      headers: csrf,
-      data: { body: "Delete this fixture reply" },
+    await expect(page.getByText("Staff answer")).toBeVisible({
+      timeout: 12000,
     });
-    expect(temporaryReply.status()).toBe(201);
-    const temporaryId = (await temporaryReply.json()).id;
-    expect(
-      (
-        await peer.request.delete(`/api/community/content/${temporaryId}`, {
-          headers: csrf,
-          data: {},
-        })
-      ).status(),
-    ).toBe(200);
-    expect(
-      (await (await peer.request.get(thread)).json()).comments.map(
-        ({ body }: { body: string }) => body,
-      ),
-    ).toEqual(["Fixture answer"]);
-    const search = `Pagination-${randomUUID()}`;
-    const foreign = await outsider.request.post(feed(otherCourse), {
-      headers: csrf,
-      data: { body: `${search} from another course` },
-    });
-    expect(foreign.status()).toBe(201);
-    const foreignId = (await foreign.json()).id;
-    expect(
-      (await page.request.get(feed(mini) + "?after=" + foreignId)).status(),
-    ).toBe(404);
-    const seeded = await communityDb.query<{ id: string }>(
-      `with seeded as (
-         insert into community_content (course_id, author_id, body, pinned, status, created_at)
-         select $1, $2, $3 || ' ' || n, n = 1,
-           case when n = 22 then 'hidden' else 'visible' end,
-           now() + interval '1 hour' + ((n - 2) / 3) * interval '1 millisecond'
-         from generate_series(1,22) n
-         returning id, status, pinned, created_at
-       )
-       select id from seeded where status = 'visible'
-       order by pinned desc, created_at desc, id desc`,
-      [mini, learnerId, search],
-    );
-    const searchQuery = "?search=" + search.toUpperCase();
-    const results = await page.request.get(feed(mini) + searchQuery);
-    const firstPage = await results.json();
-    const ids = (posts: { id: string }[]) => posts.map(({ id }) => id);
-    const expected = ids(seeded.rows);
-    expect(results.status()).toBe(200);
-    expect(firstPage.space.courseId).toBe(mini);
-    expect(ids(firstPage.posts)).toEqual(expected.slice(0, 20));
-    expect(firstPage.next).toBe(expected[19]);
-    expect(firstPage.posts[0].pinned).toBe(true);
-    const second = await page.request.get(
-      feed(mini) + searchQuery + "&after=" + firstPage.next,
-    );
-    expect(second.status()).toBe(200);
-    const secondPage = await second.json();
-    expect(ids(secondPage.posts)).toEqual(expected.slice(20));
-    expect(secondPage.next).toBeNull();
-    const otherResults = await page.request.get(
-      feed(otherCourse) + searchQuery,
-    );
-    expect(otherResults.status()).toBe(200);
-    expect(ids((await otherResults.json()).posts)).toEqual([foreignId]);
-    expect(
-      (await outsider.request.get(feed(mini) + searchQuery)).status(),
-    ).toBe(403);
-    const plainFirst = await page.request.get(feed(mini));
-    expect(plainFirst.status()).toBe(200);
-    const plain = await plainFirst.json();
-    expect(ids(plain.posts)).toEqual([
-      expected[0],
-      postId,
-      ...expected.slice(1, 19),
-    ]);
-    const plainSecond = await page.request.get(
-      feed(mini) + "?after=" + plain.next,
-    );
-    expect(plainSecond.status()).toBe(200);
-    expect(ids((await plainSecond.json()).posts)).toEqual(expected.slice(19));
-
-    await page.goto(`/community/courses/${mini}`);
-    await page
-      .getByRole("searchbox", { name: "Search discussions" })
-      .fill(search);
-    await page.getByRole("button", { name: "Search", exact: true }).click();
-    const feedPages = page.getByRole("navigation", {
-      name: "Discussion pages",
-    });
-    await expect(page.getByRole("article")).toHaveCount(20);
-    await feedPages.getByRole("button", { name: "Next page" }).press("Enter");
-    await expect(
-      page.getByRole("heading", { name: "Free Mini Course discussions" }),
-    ).toBeFocused();
-    await expect(page.getByRole("article")).toHaveCount(1);
-    await feedPages.getByRole("button", { name: "First page" }).click();
-    await expect(page.getByRole("article")).toHaveCount(20);
-
-    await communityDb.query(
-      `insert into community_content (course_id, author_id, parent_id, body, created_at)
-       select $1, $2, $3, 'Fixture paginated reply ' || n,
-         now() + n * interval '1 millisecond'
-       from generate_series(1,21) n`,
-      [mini, learnerId, expected[0]],
-    );
-    await page.goto(`/community/discussions/${expected[0]}`);
-    const replyPages = page.getByRole("navigation", { name: "Reply pages" });
-    const oldestReply = page.getByText("Fixture paginated reply 1", {
-      exact: true,
-    });
-    const newestReply = page.getByText("Fixture paginated reply 21", {
-      exact: true,
-    });
-    await expect(newestReply).toBeVisible();
-    await replyPages.getByRole("button", { name: "Next page" }).click();
-    await expect(oldestReply).toBeVisible();
-    await expect(newestReply).toHaveCount(0);
-    await replyPages.getByRole("button", { name: "First page" }).click();
-    await expect(newestReply).toBeVisible();
-
-    await page.goto(`/community/discussions/${postId}`);
-    await page.reload();
+    await page.goto("/community/discussions/" + postId);
     await expect(page.getByText(authorText + " edited")).toBeVisible();
     expect(
       (await request.put(authorityFixture + "/fixture/offline")).status(),
@@ -740,6 +548,7 @@ test("course spaces enforce live Course access during discussions, moderation, o
     expect((await projection()).rows).toEqual([{ state: "active" }]);
     expect((await page.request.get(feed(mini))).status()).toBe(403);
     expect((await page.request.get(thread)).status()).toBe(403);
+    expect((await page.request.get(chat(mini))).status()).toBe(403);
     expect(
       (
         await page.request.post(thread + "/comments", {
@@ -834,6 +643,7 @@ test("Community image uploads are processed privately and new view links stop on
   const reader = await browser.newContext({ baseURL: origin });
   const outsider = await browser.newContext({ baseURL: origin });
   const staff = await browser.newContext({ baseURL: origin });
+  const moderation = await browser.newContext({ baseURL: origin });
   const imageBytes = await sharp({
     create: {
       width: 80,
@@ -853,7 +663,7 @@ test("Community image uploads are processed privately and new view links stop on
     size = buffer.length,
     id: string = randomUUID(),
   ) {
-    return page.request.post(listMedia(post), {
+    return staff.request.post(editorApi + "/discussions/" + post + "/media", {
       headers: csrf,
       data: {
         id,
@@ -875,7 +685,10 @@ test("Community image uploads are processed privately and new view links stop on
     return upload.id as string;
   }
   async function complete(id: string) {
-    return page.request.post(completePath(id), { headers: csrf, data: {} });
+    return staff.request.post(editorApi + "/media/" + id + "/complete", {
+      headers: csrf,
+      data: {},
+    });
   }
   const stored = async () =>
     (await (await request.get(objectOrigin + "/fixture/objects")).json()).map(
@@ -893,12 +706,13 @@ test("Community image uploads are processed privately and new view links stop on
     await customer(frontendDb, context);
     const readerId = await customer(frontendDb, reader);
     await customer(frontendDb, outsider);
-    const moderator = await administrator(frontendDb, staff, "owner");
+    await administrator(frontendDb, staff, "owner");
+    const moderator = await administrator(frontendDb, moderation, "owner");
     const readerPage = await reader.newPage();
     await Promise.all([setupPage(page), setupPage(readerPage)]);
     expect(
       (
-        await staff.request.put(`${adminApi}/spaces/${mini}`, {
+        await moderation.request.put(`${adminApi}/spaces/${mini}`, {
           headers: csrf,
           data: {
             title: "Free Mini Course images",
@@ -910,7 +724,7 @@ test("Community image uploads are processed privately and new view links stop on
     for (const session of [page.request, reader.request])
       expect((await enroll(session, mini)).status()).toBe(200);
     await deliverEnrollmentEvents();
-    const postReply = await page.request.post(feed(mini), {
+    const postReply = await staff.request.post(editorFeed(mini), {
       headers: csrf,
       data: { body: "Private media discussion fixture" },
     });
@@ -926,19 +740,23 @@ test("Community image uploads are processed privately and new view links stop on
         await reserve(postId, imageBytes, "image/jpeg", 10 * 1024 * 1024 + 1)
       ).status(),
     ).toBe(400);
-    await page.goto(discussion);
+    const modMediaPage = await staff.newPage();
+    await setupPage(modMediaPage);
+    await modMediaPage.goto("/admin/community?postId=" + postId);
     const file = {
       name: "fixture.jpg",
       mimeType: "image/jpeg",
       buffer: imageBytes,
     };
-    await page.getByLabel("Add images").setInputFiles(file);
-    const start = page.waitForResponse(
+    await modMediaPage.getByLabel("Add images").setInputFiles(file);
+    const start = modMediaPage.waitForResponse(
       (response) =>
-        response.url().endsWith(listMedia(postId)) &&
+        response
+          .url()
+          .endsWith(editorApi + "/discussions/" + postId + "/media") &&
         response.request().method() === "POST",
     );
-    await page.getByRole("button", { name: "Upload images" }).click();
+    await modMediaPage.getByRole("button", { name: "Upload images" }).click();
     const started = await start;
     expect(started.status(), await started.text()).toBe(201);
     expect(started.headers()["cache-control"]).toBe("private, no-store");
@@ -953,7 +771,9 @@ test("Community image uploads are processed privately and new view links stop on
         "x-amz-checksum-sha256",
       ]),
     );
-    await expect(page.getByText("Image queued for processing.")).toBeVisible();
+    await expect(
+      modMediaPage.getByText("Image queued for processing."),
+    ).toBeVisible();
     expect(await read(mediaId)).toMatchObject({
       status: "queued",
       attempts: 0,
@@ -976,7 +796,7 @@ test("Community image uploads are processed privately and new view links stop on
           data: {},
         })
       ).status(),
-    ).toBe(403);
+    ).toBe(404);
     expect(
       (await (await reader.request.get(listMedia(postId))).json()).images,
     ).toEqual([]);
@@ -1114,7 +934,7 @@ test("Community image uploads are processed privately and new view links stop on
     expect(report.status()).toBe(201);
     const reportId = (await report.json()).id;
     for (const action of ["hide", "restore"]) {
-      const moderated = await staff.request.post(adminApi + "/actions", {
+      const moderated = await moderation.request.post(adminApi + "/actions", {
         headers: csrf,
         data: {
           action,
@@ -1129,9 +949,9 @@ test("Community image uploads are processed privately and new view links stop on
       );
     }
 
-    const readerPost = await reader.request.post(feed(mini), {
+    const readerPost = await reader.request.post(chat(mini), {
       headers: csrf,
-      data: { body: "Participation fixture" },
+      data: { messageId: randomUUID(), body: "Participation fixture" },
     });
     expect(readerPost.status()).toBe(201);
     const readerPostId = (await readerPost.json()).id;
@@ -1145,7 +965,7 @@ test("Community image uploads are processed privately and new view links stop on
     expect(sanction.status()).toBe(201);
     const sanctionReport = (await sanction.json()).id;
     for (const action of ["suspend", "unsuspend"]) {
-      const status = await staff.request.post(adminApi + "/actions", {
+      const status = await moderation.request.post(adminApi + "/actions", {
         headers: csrf,
         data: {
           action,
@@ -1162,14 +982,14 @@ test("Community image uploads are processed privately and new view links stop on
     }
 
     // Reserve capacity without uploading bytes to confirm the shared quarantine limit.
-    const capacityPost = await page.request.post(feed(mini), {
+    const capacityPost = await staff.request.post(editorFeed(mini), {
       headers: csrf,
       data: { body: "Storage capacity fixture" },
     });
     expect(capacityPost.status()).toBe(201);
     const bulk = await communityDb.query<{ id: string }>(
       "insert into community_discussion_media (id,post_id,owner_id,type,bytes,checksum,upload_until,clean_original_after) select gen_random_uuid(),$1,gen_random_uuid(),'image/jpeg',10485760,$2,now()+interval '5 minutes',now()+interval '6 minutes' from generate_series(1,13) returning id",
-      [readerPostId, createHash("sha256").update(imageBytes).digest("base64")],
+      [postId, createHash("sha256").update(imageBytes).digest("base64")],
     );
     try {
       expect(
@@ -1235,7 +1055,7 @@ test("Community image uploads are processed privately and new view links stop on
     );
     expect(
       (
-        await page.request.delete(`/api/community/content/${postId}`, {
+        await staff.request.delete(`${editorApi}/content/${postId}`, {
           headers: csrf,
           data: {},
         })
@@ -1261,6 +1081,7 @@ test("Community image uploads are processed privately and new view links stop on
       reader.close(),
       outsider.close(),
       staff.close(),
+      moderation.close(),
       frontendDb.end(),
       courseDb.end(),
       communityDb.end(),
@@ -1268,454 +1089,70 @@ test("Community image uploads are processed privately and new view links stop on
   }
 });
 
-const inboxPath = "/api/community/notifications";
-const preferencePath = inboxPath + "/preferences";
-
-test("Community reply and moderation notifications honor preferences, unread counts and replay", async ({
+test("course post notifications, preferences and keyboard chat work on mobile", async ({
   page,
   context,
   browser,
-  request,
 }) => {
-  const frontendDb = new Pool({ connectionString: databaseUrl("frontend") });
-  const courseDb = new Pool({ connectionString: databaseUrl("course") });
-  const communityDb = new Pool({ connectionString: databaseUrl("community") });
-  const peer = await browser.newContext({ baseURL: origin });
-  const outsider = await browser.newContext({ baseURL: origin });
+  const db = new Pool({ connectionString: databaseUrl("frontend") });
   const staff = await browser.newContext({ baseURL: origin });
-  const replyText = "Reply committed before the browser received its response";
-  const readPath = (id: string) => `${inboxPath}/${id}/read`;
-
-  async function list(session: APIRequestContext, path = inboxPath) {
-    const response = await session.get(path);
-    expect(response.status(), await response.text()).toBe(200);
-    expect(response.headers()["cache-control"]).toBe("private, no-store");
-    return response.json();
-  }
-
-  async function write(
-    session: APIRequestContext,
-    path: string,
-    body: object,
-    expected = 200,
-  ) {
-    const response = await session.put(path, { headers: csrf, data: body });
-    expect(response.status(), await response.text()).toBe(expected);
-    return response.json();
-  }
-
   try {
-    const authorId = await customer(frontendDb, context);
-    const peerId = await customer(frontendDb, peer);
-    await customer(frontendDb, outsider);
-    const moderatorId = await administrator(frontendDb, staff, "owner");
-    const peerPage = await peer.newPage();
-    await Promise.all([setupPage(page), setupPage(peerPage)]);
-    expect((await request.get(inboxPath)).status()).toBe(401);
-    for (const [courseId, title] of [
-      [mini, "Mini Course notification fixture"],
-      [otherCourse, "Other course notification fixture"],
-    ]) {
-      await write(staff.request, `${adminApi}/spaces/${courseId}`, {
-        title,
-        enabled: true,
-      });
-      for (const session of [page.request, peer.request])
-        expect((await enroll(session, courseId)).status()).toBe(200);
-    }
-    expect((await enroll(outsider.request, otherCourse)).status()).toBe(200);
-    await deliverEnrollmentEvents();
-    expect(await list(page.request, preferencePath)).toEqual({
-      replies: true,
-      moderation: true,
-    });
-
-    async function newPost(courseId: string, body: string) {
-      const response = await page.request.post(feed(courseId), {
-        headers: csrf,
-        data: { body },
-      });
-      expect(response.status()).toBe(201);
-      return (await response.json()).id as string;
-    }
-    const post = await newPost(mini, "Notification fixture discussion");
-    const alternate = await newPost(
-      otherCourse,
-      "Separate subject for the unread count",
-    );
-    const commentPath = (id: string) =>
-      `/api/community/discussions/${id}/comments`;
-
-    async function sendReply(
-      postId: string,
-      data: { body: string; replyId: string },
-      expected = 201,
-      session = peer.request,
-    ) {
-      const response = await session.post(commentPath(postId), {
-        headers: csrf,
-        data,
-      });
-      expect(response.status(), await response.text()).toBe(expected);
-      return response.json();
-    }
-
-    const sent: { body: string; replyId: string }[] = [];
-    await peerPage.route(`**${commentPath(post)}`, async (route) => {
-      sent.push(route.request().postDataJSON());
-      if (sent.length === 1) {
-        const committed = await route.fetch();
-        expect(committed.status(), await committed.text()).toBe(201);
-        await route.abort();
-      } else await route.continue();
-    });
-    await peerPage.goto(`/community/discussions/${post}`);
-    await peerPage.getByLabel("Reply", { exact: true }).fill(replyText);
-    await peerPage.getByRole("button", { name: "Post reply" }).click();
-    await expect(
-      peerPage.getByText("Failed to fetch", { exact: true }),
-    ).toBeVisible();
-    await expect(peerPage.getByLabel("Reply", { exact: true })).toHaveValue(
-      replyText,
-    );
-    await peerPage.getByRole("button", { name: "Post reply" }).click();
-    await expect(
-      peerPage.getByText("Changes saved.", { exact: true }),
-    ).toBeVisible();
-    expect(sent).toHaveLength(2);
-    expect(sent[0]).toEqual(sent[1]);
-    await expect(peerPage.getByText(replyText, { exact: true })).toHaveCount(1);
-    const first = sent[0]!;
-    await sendReply(post, { ...first, body: "Conflicting payload" }, 409);
+    await customer(db, context);
+    await administrator(db, staff, "owner");
+    await setupPage(page);
+    await page.setViewportSize({ width: 390, height: 844 });
     expect(
       (
-        await peer.request.patch(`/api/community/content/${first.replyId}`, {
+        await staff.request.put(adminApi + "/spaces/" + mini, {
           headers: csrf,
-          data: { body: "Edited reply" },
+          data: { title: "Mobile class", enabled: true },
         })
       ).status(),
     ).toBe(200);
-    expect(await sendReply(post, first)).toEqual({ id: first.replyId });
-    await sendReply(
-      post,
-      { replyId: randomUUID(), body: "My own reply" },
-      201,
-      page.request,
-    );
-    expect(
-      (
-        await communityDb.query(
-          "select count(*)::int as count from community_notifications where recipient_id=$1 and kind='reply'",
-          [authorId],
-        )
-      ).rows,
-    ).toEqual([{ count: 1 }]);
-    expect(await list(peer.request, inboxPath + "/unread")).toEqual({
-      unreadCount: 0,
-    });
-
-    await page.goto("/community");
-    await page
-      .getByRole("link", { name: "Notifications (1)", exact: true })
-      .click();
-    await expect(
-      page.getByRole("heading", { name: "Notifications", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByText("Someone replied to your discussion.", { exact: true }),
-    ).toBeVisible();
-    await expect(page.getByText("1 unread", { exact: true })).toBeVisible();
-    const replyNotice = (await list(page.request)).notifications[0];
-    expect(replyNotice).toMatchObject({
-      kind: "reply",
-      action: null,
-      postId: post,
-      read: false,
-    });
-    expect(JSON.stringify(replyNotice)).not.toContain(replyText);
-    expect(await list(outsider.request)).toEqual({
-      notifications: [],
-      unreadCount: 0,
-      next: null,
-    });
-    await write(
-      outsider.request,
-      readPath(replyNotice.id),
-      { read: true },
-      404,
-    );
-    expect(
-      (
-        await outsider.request.get(inboxPath + "?after=" + replyNotice.id)
-      ).status(),
-    ).toBe(404);
-    expect(
-      (
-        await page.request.put(readPath(replyNotice.id), {
-          headers: { ...csrf, origin: "https://different.invalid" },
-          data: { read: true },
-        })
-      ).status(),
-    ).toBe(403);
-
-    await page
-      .getByRole("button", { name: "Mark as read", exact: true })
-      .click();
-    await expect(page.getByText("0 unread", { exact: true })).toBeVisible();
-    const readAt = async () =>
-      (
-        await communityDb.query(
-          "select read_at from community_notifications where id=$1",
-          [replyNotice.id],
-        )
-      ).rows[0].read_at;
-    const originalRead = await readAt();
-    expect(originalRead).toBeInstanceOf(Date);
-    await write(page.request, readPath(replyNotice.id), { read: true });
-    expect(await readAt()).toEqual(originalRead);
-    await page
-      .getByRole("button", { name: "Mark as unread", exact: true })
-      .click();
-    await expect(page.getByText("1 unread", { exact: true })).toBeVisible();
-    expect(await readAt()).toBeNull();
-
-    await page.getByLabel("Replies to my discussions").uncheck();
-    await page.getByRole("button", { name: "Save preferences" }).click();
-    await expect(
-      page.getByText("Preferences saved.", { exact: true }),
-    ).toBeVisible();
-    expect(await list(page.request, preferencePath)).toEqual({
-      replies: false,
-      moderation: true,
-    });
-    const suppressed = {
-      replyId: randomUUID(),
-      body: "Reply while preferences are off",
-    };
-    await sendReply(post, suppressed);
-    expect((await list(page.request)).unreadCount).toBe(1);
-    await page.getByLabel("Replies to my discussions").check();
-    await page.getByRole("button", { name: "Save preferences" }).click();
-    await expect(
-      page.getByText("Preferences saved.", { exact: true }),
-    ).toBeVisible();
-    await sendReply(post, suppressed);
-    expect((await list(page.request)).unreadCount).toBe(1);
-
-    const report = await peer.request.post(
-      `/api/community/content/${post}/reports`,
-      {
+    expect((await enroll(page.request, mini)).status()).toBe(200);
+    await deliverEnrollmentEvents();
+    const publish = () =>
+      staff.request.post(editorFeed(mini), {
         headers: csrf,
-        data: { reason: "Private report for notification isolation" },
-      },
-    );
-    expect(report.status()).toBe(201);
-    const reportId = (await report.json()).id;
-    async function moderate(
-      action: string,
-      actionId = randomUUID(),
-      expected = 200,
-      reason = "Private moderation reason",
-    ) {
-      const response = await staff.request.post(adminApi + "/actions", {
-        headers: csrf,
-        data: { reportId, action, actionId, reason },
+        data: { body: "Mobile update " + randomUUID() },
       });
-      expect(response.status(), await response.text()).toBe(expected);
-      return response.json();
-    }
-
-    const hide = await moderate("hide");
-    expect(await moderate("hide", hide.id)).toEqual(hide);
-    await moderate("hide", hide.id, 409, "Different payload");
-    await moderate("hide"); // The independent no-op action still must not send a second notice.
-    const hidden = await list(page.request);
-    expect(hidden.unreadCount).toBe(1);
-    expect(hidden.notifications).toHaveLength(1);
-    const moderation = hidden.notifications[0];
-    expect(moderation).toMatchObject({
-      kind: "moderation",
-      action: "hide",
-      postId: null,
-      read: false,
-    });
-    expect(JSON.stringify(moderation)).not.toContain(
-      "Private moderation reason",
-    );
-    expect((await list(peer.request)).notifications).toEqual([]);
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      page.getByText("A moderator hid your message.", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("link", { name: "Open discussion" }),
-    ).toHaveCount(0);
-
-    await page.getByLabel("Moderation updates").uncheck();
-    await page.getByRole("button", { name: "Save preferences" }).click();
-    await expect(
-      page.getByText("Preferences saved.", { exact: true }),
-    ).toBeVisible();
-    expect(await list(page.request, preferencePath)).toEqual({
-      replies: true,
-      moderation: false,
-    });
-    const restore = await moderate("restore");
-    await write(page.request, preferencePath, {
-      replies: true,
-      moderation: true,
-    });
-    await moderate("restore", restore.id);
-    expect(
-      (await list(page.request)).notifications.map(
-        (entry: { action: string | null }) => entry.action,
-      ),
-    ).toEqual(["hide", null]);
-
-    const resolved = await moderate("resolve");
-    await moderate("resolve", resolved.id);
-    expect((await list(peer.request)).notifications).toEqual([
-      expect.objectContaining({
-        kind: "moderation",
-        action: "resolve",
-        postId: post,
-        read: false,
-      }),
-    ]);
-    expect(
-      (
-        await communityDb.query(
-          "select count(*)::int as count from community_notifications where recipient_id=$1 and kind='moderation'",
-          [peerId],
-        )
-      ).rows,
-    ).toEqual([{ count: 1 }]);
-
-    await sendReply(alternate, {
-      replyId: randomUUID(),
-      body: "Reply in the other course",
-    });
-    expect(await list(page.request, inboxPath + "/unread")).toEqual({
-      unreadCount: 3,
-    });
-    await request.put(authorityFixture + "/fixture/offline");
-    for (const path of [inboxPath, inboxPath + "/unread"])
-      expect((await page.request.get(path)).status()).toBe(503);
-    await request.put(authorityFixture + "/fixture/online");
-
-    const [grant] = (
-      await courseDb.query(
-        "select id from entitlement_grants where user_id=$1 and course_id=$2 and status='active'",
-        [authorId, mini],
-      )
-    ).rows;
-    const idempotencyKey = "community-inbox-" + randomUUID();
-    const revoked = await request.post(
-      courseOrigin + "/v1/admin/entitlements/revocations",
-      {
-        headers: {
-          authorization: "Bearer " + token("course-support", moderatorId),
-          "x-idempotency-key": idempotencyKey,
-        },
-        data: {
-          scope: "grantId",
-          grantId: grant.id,
-          reason: "Fixture inbox revocation",
-          idempotencyKey,
-        },
-      },
-    );
-    expect(revoked.status()).toBe(200);
-    expect(
-      (
-        await communityDb.query(
-          "select state from course_enrollment_projections where user_id=$1 and course_id=$2",
-          [authorId, mini],
-        )
-      ).rows,
-    ).toEqual([{ state: "active" }]);
-    expect(await list(page.request, inboxPath + "/unread")).toEqual({
-      unreadCount: 1,
-    });
-    const remaining = (await list(page.request)).notifications;
-    expect(remaining).toEqual([
-      expect.objectContaining({
-        postId: alternate,
-        kind: "reply",
-        read: false,
-      }),
-    ]);
-    await write(page.request, readPath(replyNotice.id), { read: true }, 404);
-    // Put all 21 visible notices at the same stored timestamp to exercise the ID tie-break across pages.
-    const seeded = await communityDb.query(
-      `insert into community_notifications (recipient_id,course_id,post_id,kind,event_id,action,created_at)
-       select $1,$2,$3,'moderation',gen_random_uuid(),'lock',source.created_at
-       from community_notifications source cross join generate_series(1,20)
-       where source.id=$4`,
-      [authorId, otherCourse, alternate, remaining[0].id],
-    );
-    expect(seeded.rowCount).toBe(20);
-    const { rows: expected } = await communityDb.query<{ id: string }>(
-      `select id from community_notifications where recipient_id=$1 and course_id=$2
-       order by created_at desc, id desc`,
-      [authorId, otherCourse],
-    );
-    expect(expected).toHaveLength(21);
-    const firstPage = await list(page.request);
-    expect(firstPage.notifications).toHaveLength(20);
-    expect(firstPage.notifications.map(({ id }: { id: string }) => id)).toEqual(
-      expected.slice(0, 20).map(({ id }) => id),
-    );
-    expect(firstPage.unreadCount).toBe(21);
-    expect(typeof firstPage.next).toBe("string");
-    const lastPage = await list(
-      page.request,
-      inboxPath + "?after=" + firstPage.next,
-    );
-    expect(lastPage.notifications).toHaveLength(1);
-    expect(lastPage.unreadCount).toBe(21);
-    expect(lastPage.next).toBeNull();
-    const lastId = lastPage.notifications[0].id;
-    expect(
-      firstPage.notifications.map(({ id }: { id: string }) => id),
-    ).not.toContain(lastId);
-    expect(lastId).toBe(expected[20].id);
-
+    expect((await publish()).status()).toBe(201);
     await page.goto("/community/notifications");
-    await expect(
-      page.getByRole("heading", { name: "Notifications", exact: true }),
-    ).toBeVisible();
-    await expect(page.getByText("21 unread", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Next page", exact: true }).click();
-    await expect(
-      page.getByRole("button", { name: "First page", exact: true }),
-    ).toBeVisible();
-    const markRead = page.getByRole("button", {
-      name: "Mark as read",
-      exact: true,
-    });
-    await expect(markRead).toHaveCount(1);
-    const saved = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === readPath(lastId),
+    await expect(page.getByText("A new course post is available.")).toHaveCount(
+      1,
     );
-    await markRead.click();
-    expect((await saved).status()).toBe(200);
-    await expect(page.getByText("20 unread", { exact: true })).toBeVisible();
-    expect(await list(page.request, inboxPath + "/unread")).toEqual({
-      unreadCount: 20,
-    });
+    await page.getByRole("button", { name: "Mark as read" }).click();
+    await expect(
+      page.getByRole("button", { name: "Mark as unread" }),
+    ).toBeVisible();
+    await page.getByLabel("New course posts").uncheck();
+    const saving = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/notifications/preferences") &&
+        r.request().method() === "PUT",
+    );
+    await page.getByRole("button", { name: "Save preferences" }).click();
+    expect((await saving).status()).toBe(200);
+    expect((await publish()).status()).toBe(201);
+    await page.reload();
+    await expect(page.getByText("A new course post is available.")).toHaveCount(
+      1,
+    );
+    await page.goto("/community/courses/" + mini);
+    await page.getByRole("button", { name: /Course chat/ }).press("Enter");
+    await page.getByLabel("Message", { exact: true }).focus();
+    await page.keyboard.type("Mobile chat");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Mobile chat", { exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
   } finally {
-    await request.put(authorityFixture + "/fixture/online");
-    await Promise.all([
-      peer.close(),
-      outsider.close(),
-      staff.close(),
-      frontendDb.end(),
-      courseDb.end(),
-      communityDb.end(),
-    ]);
+    await staff.close();
+    await db.end();
   }
 });
 
@@ -2000,279 +1437,102 @@ test("Community member profiles are visible only in a shared course and disappea
   }
 });
 
-test("Community mobile learner and moderator journeys support keyboard access", async ({
+test("Global chat reaches accounts with no courses and confines replies to the selected thread", async ({
+  page,
+  context,
   browser,
+  request,
 }) => {
-  const frontendDb = new Pool({ connectionString: databaseUrl("frontend") });
-  const mobile = { ...devices["Pixel 7"], baseURL: origin };
-  const learner = await browser.newContext(mobile);
-  const staff = await browser.newContext(mobile);
-  const employee = await browser.newContext(mobile);
-  const peer = await browser.newContext({ baseURL: origin });
-
-  async function tabTo(page: Page, target: Locator) {
-    await expect(target).toBeVisible();
-    for (let step = 0; step < 70; step += 1) {
-      if (
-        await target.evaluate(
-          (node) => node === node.ownerDocument.activeElement,
-        )
-      ) {
-        return;
-      }
-      await page.keyboard.press("Tab");
-    }
-    await expect(target).toBeFocused();
-  }
-
-  async function fitViewport(page: Page) {
-    const width = page.viewportSize()?.width;
-    await expect
-      .poll(() =>
-        page.evaluate(() => ({
-          width: document.documentElement.clientWidth,
-          overflow:
-            document.documentElement.scrollWidth -
-            document.documentElement.clientWidth,
-        })),
-      )
-      .toEqual({ width, overflow: 0 });
-  }
-
-  const title = "Keyboard course discussions";
-  const peerName = "P5-06 keyboard peer " + randomUUID().slice(0, 8);
-  const message = "Keyboard discussion " + randomUUID();
-  const reason = "Keyboard moderation report " + randomUUID();
-  const course = "/community/courses/" + mini;
+  const db = new Pool({ connectionString: databaseUrl("frontend") });
+  const staff = await browser.newContext({ baseURL: origin });
+  const path = "/api/community/global/threads";
+  const editor = editorApi + "/global/threads";
   try {
-    const page = await learner.newPage();
-    const mod = await staff.newPage();
-    const denied = await employee.newPage();
-    const duplicateKeys: string[] = [];
-    page.on("console", (entry) => {
-      if (entry.text().includes("two children with the same key")) {
-        duplicateKeys.push(entry.text());
-      }
-    });
-    await Promise.all([setupPage(page), setupPage(mod), setupPage(denied)]);
-    await administrator(frontendDb, staff, "owner");
-    await administrator(frontendDb, employee, "employee");
-    const moderatorCsrf = await staff.request.post(adminApi + "/actions", {
-      headers: { ...csrf, origin: "https://foreign.invalid" },
-      data: {
-        actionId: randomUUID(),
-        reportId: randomUUID(),
-        action: "hide",
-        reason: "Cross-origin synthetic moderation attempt",
-      },
-    });
-    expect(moderatorCsrf.status()).toBe(403);
-    expect(moderatorCsrf.headers()["cache-control"]).toBe("private, no-store");
-
+    await customer(db, context);
+    await administrator(db, staff, "owner");
+    const author = await staff.newPage();
+    await Promise.all([setupPage(page), setupPage(author)]);
+    expect((await request.get(path)).status()).toBe(401);
+    expect(
+      (await (await page.request.get("/api/community/spaces")).json()).spaces,
+    ).toEqual([]);
     await page.goto("/community");
-    await expect(page).toHaveURL(
-      (url) =>
-        url.pathname === "/sign-in" &&
-        url.searchParams.get("callbackUrl") === "/community",
-    );
-    const anonymous = await learner.request.get("/api/community/spaces");
-    expect(anonymous.status()).toBe(401);
-    expect(anonymous.headers()["cache-control"]).toBe("private, no-store");
-    await denied.goto("/admin/community");
+    await page.getByRole("link", { name: "Global chat", exact: true }).click();
     await expect(
-      denied.getByRole("heading", { name: "Community moderation" }),
-    ).toHaveCount(0);
-    const forbidden = await employee.request.get(adminApi + "/reports");
-    expect(forbidden.status()).toBe(403);
-    expect(forbidden.headers()["cache-control"]).toBe("private, no-store");
-
-    await customer(frontendDb, learner);
-    await customer(frontendDb, peer);
-    const space = await staff.request.put(adminApi + "/spaces/" + mini, {
-      headers: csrf,
-      data: { title, enabled: true },
-    });
-    expect(space.status()).toBe(200);
-    expect((await enroll(learner.request, mini)).status()).toBe(200);
-    expect((await enroll(peer.request, mini)).status()).toBe(200);
+      page.getByRole("heading", { name: "Global chat", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Message to everyone")).toHaveCount(0);
     expect(
       (
-        await peer.request.put("/api/community/profile", {
+        await page.request.post(path, {
           headers: csrf,
-          data: { displayName: peerName },
+          data: { body: "Not allowed" },
         })
       ).status(),
-    ).toBe(200);
-    await deliverEnrollmentEvents();
-
-    await page.goto("/community");
-    const courseLink = page.getByRole("link", { name: title });
-    await tabTo(page, courseLink);
-    await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(origin + course);
-    await expect(page.getByRole("heading", { name: title })).toBeVisible();
-    await fitViewport(page);
-
-    const noCsrf = await learner.request.post(feed(mini), {
-      headers: { origin },
-      data: { body: message },
+    ).toBe(405);
+    expect([401, 403]).toContain(
+      (
+        await page.request.post(editor, {
+          headers: csrf,
+          data: { body: "Not allowed" },
+        })
+      ).status(),
+    );
+    await author.goto("/admin/community?global=1");
+    const text = "Question for everyone " + randomUUID();
+    await author.getByLabel("Message to everyone").fill(text);
+    const sent = author.waitForResponse(
+      (r) => r.url().endsWith(editor) && r.request().method() === "POST",
+    );
+    await author.getByRole("button", { name: "Start thread" }).click();
+    const root = await sent;
+    expect(root.status()).toBe(201);
+    const id = (await root.json()).id;
+    await expect(page.getByText(text)).toBeVisible({ timeout: 12000 });
+    await page
+      .getByRole("article")
+      .filter({ hasText: text })
+      .getByRole("link", { name: /Open thread/ })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Thread replies" }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Members" })).toHaveCount(0);
+    await page.getByLabel("Reply to thread").fill("No enrollment needed");
+    await page.getByRole("button", { name: "Send reply" }).click();
+    await expect(page.getByText("No enrollment needed")).toBeVisible();
+    const reply = (
+      await (await page.request.get("/api/community/discussions/" + id)).json()
+    ).comments[0];
+    expect(
+      (
+        await page.request.post(
+          "/api/community/discussions/" + reply.id + "/comments",
+          { headers: csrf, data: { body: "Nested" } },
+        )
+      ).status(),
+    ).toBe(404);
+    const another = await staff.request.post(editor, {
+      headers: csrf,
+      data: { body: "Second announcement" },
     });
-    expect(noCsrf.status()).toBe(403);
-    expect(noCsrf.headers()["cache-control"]).toBe("private, no-store");
-    await tabTo(page, page.getByLabel("New discussion"));
-    await page.keyboard.type(message);
-    await tabTo(page, page.getByRole("button", { name: "Post discussion" }));
-    const posted = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === feed(mini) &&
-        response.request().method() === "POST",
-    );
-    await page.keyboard.press("Enter");
-    const created = await posted;
-    expect(created.status()).toBe(201);
-    expect(created.headers()["cache-control"]).toBe("private, no-store");
-    const { id } = await created.json();
-    await tabTo(
-      page,
-      page.getByRole("link", { name: "Open posted discussion" }),
-    );
-    await page.keyboard.press("Enter");
-    await expect(page.getByRole("heading", { name: "Replies" })).toBeVisible();
-    await expect(page.getByText(message, { exact: true })).toBeVisible();
-    await page.reload();
-    await expect(page.getByText(message, { exact: true })).toBeVisible();
-
-    await test.step("reject a malformed upstream response", async (step) => {
-      step.skip(
-        process.env.COMMUNITY_E2E_INVALID_RESPONSE !== "1",
-        "Requires the scratch gateway fault injection",
-      );
-      await page.goto(course);
-      await tabTo(
-        page,
-        page.getByRole("searchbox", { name: "Search discussions" }),
-      );
-      await page.keyboard.type("p5-06-invalid-response");
-      const failed = page.waitForResponse((response) =>
-        response.url().endsWith(feed(mini) + "?search=p5-06-invalid-response"),
-      );
-      await page.keyboard.press("Enter");
-      const invalid = await failed;
-      expect(invalid.status()).toBe(503);
-      expect(invalid.headers()["cache-control"]).toBe("private, no-store");
-      expect(await invalid.text()).not.toContain(
-        "Must not render upstream payload",
-      );
-      await expect(
-        page
-          .getByRole("alert")
-          .filter({ hasText: "The service is temporarily unavailable." }),
-      ).toBeVisible();
-      await expect(page.getByText(message, { exact: true })).toHaveCount(0);
-      await page.goto(`/community/discussions/${id}`);
+    expect(
+      (
+        await (
+          await page.request.get(
+            "/api/community/discussions/" + (await another.json()).id,
+          )
+        ).json()
+      ).comments,
+    ).toEqual([]);
+    await author.goto("/admin/community?postId=" + id);
+    await expect(author.getByText("No enrollment needed")).toBeVisible();
+    await author.getByLabel("Reply to thread").fill("Hello from staff");
+    await author.getByRole("button", { name: "Send reply" }).click();
+    await expect(page.getByText("Hello from staff")).toBeVisible({
+      timeout: 12000,
     });
-
-    await expect(page.getByRole("heading", { name: "Replies" })).toBeVisible();
-    if (process.env.COMMUNITY_MEDIA_E2E === "1") {
-      await expect(page.getByLabel("Add images")).toBeVisible();
-    }
-    expect(duplicateKeys).toEqual([]);
-    await tabTo(page, page.getByRole("link", { name: "Back to discussions" }));
-    await page.keyboard.press("Enter");
-    await tabTo(page, page.getByRole("link", { name: "Members", exact: true }));
-    await page.keyboard.press("Enter");
-    await expect(
-      page.getByRole("heading", { name: "Members", exact: true }),
-    ).toBeVisible();
-    await fitViewport(page);
-    await tabTo(
-      page,
-      page.getByRole("searchbox", { name: "Search members by name" }),
-    );
-    await page.keyboard.type(peerName);
-    await page.keyboard.press("Enter");
-    await tabTo(page, page.getByRole("link", { name: peerName }));
-    await page.keyboard.press("Enter");
-    await expect(page.getByRole("heading", { name: peerName })).toBeVisible();
-    await fitViewport(page);
-
-    await page.goto("/community");
-    await tabTo(page, page.getByRole("link", { name: /^Notifications/u }));
-    await page.keyboard.press("Enter");
-    const preference = page.getByRole("checkbox", {
-      name: "Replies to my discussions",
-    });
-    await tabTo(page, preference);
-    await expect(preference).toBeChecked();
-    await page.keyboard.press("Space");
-    await expect(preference).not.toBeChecked();
-    await tabTo(page, page.getByRole("button", { name: "Save preferences" }));
-    await page.keyboard.press("Enter");
-    await expect(
-      page.getByRole("status").filter({ hasText: "Preferences saved." }),
-    ).toBeVisible();
-    await fitViewport(page);
-
-    const report = await peer.request.post(
-      "/api/community/content/" + id + "/reports",
-      {
-        headers: csrf,
-        data: { reason },
-      },
-    );
-    expect(report.status()).toBe(201);
-    await mod.goto("/admin/community");
-    await expect(
-      mod.getByRole("heading", { name: "Community moderation" }),
-    ).toBeVisible();
-    const article = mod.getByRole("article").filter({ hasText: reason });
-    const action = article.getByLabel("Action");
-    await tabTo(mod, action);
-    await expect(action).toHaveValue("hide");
-    await tabTo(mod, article.getByLabel("Moderation reason"));
-    await mod.keyboard.type("Hide a synthetic discussion by keyboard");
-    await tabTo(mod, article.getByRole("button", { name: "Apply action" }));
-    await mod.keyboard.press("Enter");
-    await expect(
-      mod
-        .getByRole("status")
-        .filter({ hasText: "Moderation action recorded." }),
-    ).toBeVisible();
-    await expect(
-      action.getByRole("option", { name: "Restore content" }),
-    ).toHaveCount(1);
-    await fitViewport(mod);
-
-    await page.goto("/community/discussions/" + id);
-    await expect(
-      page
-        .getByRole("alert")
-        .filter({ hasText: "This resource is unavailable." }),
-    ).toBeVisible();
-    await expect(page.getByText(message, { exact: true })).toHaveCount(0);
-    await tabTo(mod, action);
-    await mod.keyboard.press("Home");
-    await expect(action).toHaveValue("restore");
-    await tabTo(mod, article.getByLabel("Moderation reason"));
-    await mod.keyboard.type("Restore the synthetic discussion by keyboard");
-    await tabTo(mod, article.getByRole("button", { name: "Apply action" }));
-    const restored = mod.waitForResponse(
-      (response) =>
-        response.url().endsWith(adminApi + "/actions") &&
-        response.request().method() === "POST",
-    );
-    await mod.keyboard.press("Enter");
-    expect((await restored).status()).toBe(200);
-    await page.reload();
-    await expect(page.getByText(message, { exact: true })).toBeVisible();
-    await fitViewport(page);
   } finally {
-    await Promise.all([
-      learner.close(),
-      staff.close(),
-      employee.close(),
-      peer.close(),
-      frontendDb.end(),
-    ]);
+    await Promise.all([staff.close(), db.end()]);
   }
 });

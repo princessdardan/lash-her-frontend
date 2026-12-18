@@ -137,7 +137,7 @@ const list = z.object({
       z.object({
         id: z.string().uuid(),
         postId: z.string().uuid().nullable(),
-        kind: z.enum(["reply", "moderation"]),
+        kind: z.enum(["post", "reply", "moderation"]),
         read: z.boolean(),
       }),
     )

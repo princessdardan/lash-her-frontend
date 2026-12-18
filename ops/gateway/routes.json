@@ -265,39 +265,11 @@
     "stagingReviewMedia": true
   },
   {
-    "method": "POST",
-    "path": "/v1/discussions/{postId}/media",
-    "auth": "application",
-    "service": "community",
-    "stagingReviewMedia": true
-  },
-  {
     "method": "GET",
     "path": "/v1/media/{mediaId}/view",
     "auth": "application",
     "service": "community",
     "stagingReviewMedia": true
-  },
-  {
-    "method": "POST",
-    "path": "/v1/media/{mediaId}/complete",
-    "auth": "application",
-    "service": "community",
-    "stagingReviewMedia": true
-  },
-  {
-    "method": "DELETE",
-    "path": "/v1/media/{mediaId}",
-    "auth": "application",
-    "service": "community",
-    "stagingReviewMedia": true
-  },
-  {
-    "method": "POST",
-    "path": "/v1/spaces/{courseId}/posts",
-    "auth": "application",
-    "service": "community",
-    "stagingReviewDiscussions": true
   },
   {
     "method": "GET",
@@ -348,18 +320,27 @@
     "service": "community",
     "stagingReviewDiscussions": true
   },
-  {"method": "GET", "path": "/v1/notifications", "auth": "application", "service": "community", "stagingReviewNotifications": true},
-  {"method": "PUT", "path": "/v1/notifications/{notificationId}/read", "auth": "application", "service": "community", "stagingReviewNotifications": true},
+  {
+    "method": "GET",
+    "path": "/v1/notifications",
+    "auth": "application",
+    "service": "community",
+    "stagingReviewNotifications": true
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/notifications/{notificationId}/read",
+    "auth": "application",
+    "service": "community",
+    "stagingReviewNotifications": true
+  },
   {"method": "DELETE", "path": "/v1/content/{contentId}", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "PATCH", "path": "/v1/content/{contentId}", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "POST", "path": "/v1/content/{contentId}/reports", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "GET", "path": "/v1/discussions/{postId}", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "POST", "path": "/v1/discussions/{postId}/comments", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "GET", "path": "/v1/discussions/{postId}/media", "auth": "application", "service": "community", "communityApplication": true},
-  {"method": "POST", "path": "/v1/discussions/{postId}/media", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "PUT", "path": "/v1/discussions/{postId}/reaction", "auth": "application", "service": "community", "communityApplication": true},
-  {"method": "DELETE", "path": "/v1/media/{mediaId}", "auth": "application", "service": "community", "communityApplication": true},
-  {"method": "POST", "path": "/v1/media/{mediaId}/complete", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "GET", "path": "/v1/media/{mediaId}/view", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "POST", "path": "/v1/moderation/actions", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "GET", "path": "/v1/moderation/reports", "auth": "application", "service": "community", "communityApplication": true},
@@ -375,5 +356,24 @@
   {"method": "GET", "path": "/v1/spaces/{courseId}/members", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "GET", "path": "/v1/spaces/{courseId}/members/{memberId}", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "GET", "path": "/v1/spaces/{courseId}/posts", "auth": "application", "service": "community", "communityApplication": true},
-  {"method": "POST", "path": "/v1/spaces/{courseId}/posts", "auth": "application", "service": "community", "communityApplication": true}
+  {"method": "GET", "path": "/v1/global/threads", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/admin/global/threads", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/admin/global/threads", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "DELETE", "path": "/v1/admin/content/{contentId}", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "DELETE", "path": "/v1/admin/media/{mediaId}", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/admin/discussions/{postId}", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/admin/discussions/{postId}/media", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/admin/media/{mediaId}/view", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/admin/spaces", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/admin/spaces/{courseId}/chat", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/admin/spaces/{courseId}/posts", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/spaces/{courseId}/chat", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "PATCH", "path": "/v1/admin/content/{contentId}", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "PATCH", "path": "/v1/admin/discussions/{postId}", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/admin/discussions/{postId}/comments", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/admin/discussions/{postId}/media", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/admin/media/{mediaId}/complete", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/admin/spaces/{courseId}/chat", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/admin/spaces/{courseId}/posts", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/spaces/{courseId}/chat", "auth": "application", "service": "community", "communityApplication": true}
 ]

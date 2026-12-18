@@ -60,7 +60,9 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 ### Community domain, access enforcement, media, and notifications
 
 - Add profiles, one enabled space per course, posts, comments, reactions, reports, moderation actions, notifications, and media-processing jobs.
-- Support chronological feeds, cursor pagination, course-scoped search, post editing/deletion, comment threads, and pinned/locked discussions.
+- Global chat is available to all signed-in customers regardless of enrollment. Only course editors may start threads. Replies are text-only and belong to exactly one global message. There is no global member directory or unthreaded message composer.
+- Each enabled space has one persistent flat course chat and a separate feed of course editor posts with flat comments. Enrolled members may send text messages and comments, never create posts or upload files. Poll changes every five seconds while chat is visible. Keep history, search, reactions, reporting, moderation, unread status and post notification preferences.
+- Staff with courses:edit across all courses may publish, attach images, manage posts, comment and chat without customer enrollment. Community verifies the dedicated community-editor capability separately from community-moderator. Derive authorship from verified principals only.
 - Restrict profiles and member discovery to appropriate shared course spaces. Never expose login email, phone, payment information, or private enrollment history.
 - Use enrollment projections for discovery and synchronization. Require the existing online Course authority check for protected content reads, posting, reactions, member access, and media authorization.
 - Obtain the protected course ID from the stored resource. Never accept a client-supplied course ID as proof that a post or attachment is accessible.

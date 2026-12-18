@@ -47,7 +47,6 @@ export function checkReviewDiscussionsProof(scope, { method, target, body, autho
   const expires = Number(stamp);
   if (version !== "1" || !/^\d{10}$/u.test(stamp) || expires <= now ||
       expires > Math.min(now + 40, scope.end) || !uuid.test(nonce) || !hex.test(signature)) return false;
-  const create = target === `/community/v1/spaces/${scope.course}/posts`;
   const queryStart = target.indexOf("?");
   const match = (queryStart < 0 ? target : target.slice(0, queryStart)).match(thread);
   const query = queryStart < 0 ? "" : target.slice(queryStart);
@@ -56,7 +55,7 @@ export function checkReviewDiscussionsProof(scope, { method, target, body, autho
   const content = target.match(contentPath);
   const discussionMethod = match?.[2] === "/reaction" ? "PUT" : match?.[2] === "/comments" ? "POST" : "GET";
   const profile = target === "/community/v1/profile" && (method === "GET" || method === "PUT");
-  const allowed = profile || create && method === "POST" ||
+  const allowed = profile ||
     match && uuid.test(match[1]) && method === discussionMethod && allowedQuery ||
     content && uuid.test(content[1]) && (method === "PATCH" || method === "DELETE");
   if (!allowed) return false;

@@ -12,6 +12,7 @@ import { createMediaBindingFixture } from "./community-media-bindings.mjs";
 
 const bucket = "community-media-fixture";
 const signedOrigin = "http://127.0.0.1:4110";
+const editorKey = "synthetic-isolated-community-workload-editor-key";
 const memberKey = "synthetic-isolated-community-workload-member-key";
 const dbName = "community_media_worker_test";
 const dbPassword = "isolated-workload-postgres";
@@ -64,12 +65,13 @@ async function until(label, check, timeout = 15_000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function jwt(userId) {
+function jwt(userId, editor = false) {
   const iat = Math.floor(Date.now() / 1000);
   const payload = {
     version: 1,
     iss: "lash-her-frontend",
-    aud: "lash-her-community-api:member",
+    aud: editor ? "lash-her-community-api:admin" : "lash-her-community-api:member",
+    ...(editor ? { capabilities: ["community-editor"] } : {}),
     sub: userId,
     iat,
     exp: iat + 300,
@@ -79,7 +81,7 @@ function jwt(userId) {
   return (
     unsigned +
     "." +
-    createHmac("sha256", memberKey).update(unsigned).digest("base64url")
+    createHmac("sha256", editor ? editorKey : memberKey).update(unsigned).digest("base64url")
   );
 }
 
@@ -256,7 +258,7 @@ test(
       return response;
     };
     const call = async (user, path, status, method = "GET", body) => {
-      const headers = { authorization: `Bearer ${jwt(user)}` };
+      const headers = { authorization: `Bearer ${jwt(user, path.startsWith("/v1/admin/"))}` };
       if (body !== undefined) headers["content-type"] = "application/json";
       return (
         await request(api + path, status, {
@@ -365,6 +367,7 @@ test(
           workerDatabaseUrl: `postgresql://lash_her_community_media_worker:synthetic-worker-db-password@postgres:5432/${dbName}?sslmode=verify-full`,
           bucket,
           memberKey,
+          editorKey,
           signedOrigin,
         });
         t.diagnostic(
@@ -500,6 +503,8 @@ test(
           "-e",
           "COMMUNITY_READER_JWT_CURRENT_SECRET=synthetic-isolated-community-workload-reader-key",
           "-e",
+          `COMMUNITY_ADMIN_JWT_CURRENT_SECRET=${editorKey}`,
+          "-e",
           `COMMUNITY_MEMBER_JWT_CURRENT_SECRET=${memberKey}`,
           image,
           "node",
@@ -557,7 +562,7 @@ test(
         learners.slice(0, 3).map(
           async (owner) =>
             (
-              await call(owner, feed, 201, "POST", {
+              await call(owner, `/v1/admin/spaces/${course}/posts`, 201, "POST", {
                 body: "Synthetic worker workload",
               })
             ).id,
@@ -566,7 +571,7 @@ test(
       const queue = async (owner, post, bytes, id = randomUUID()) => {
         const ticket = await call(
           owner,
-          `/v1/discussions/${post}/media`,
+          `/v1/admin/discussions/${post}/media`,
           201,
           "POST",
           {
@@ -578,7 +583,7 @@ test(
         );
         assert.equal(ticket.id, id);
         assert.equal(await upload(ticket, bytes, store), 200);
-        await call(owner, `/v1/media/${id}/complete`, 202, "POST", {});
+        await call(owner, `/v1/admin/media/${id}/complete`, 202, "POST", {});
         return id;
       };
 
@@ -682,9 +687,9 @@ test(
         `9 images at ${width}x${height} and ${original.length} bytes each, 3 writers, ${requests} feed reads from 10 learners, ${((performance.now() - started) / 1000).toFixed(1)}s, peak ${(workloadSample.peak / 1024 ** 2).toFixed(1)} MiB (${workloadSample.arch})`,
       );
 
-      const owner = learners[0];
+      const owner = learners[9];
       const recoveryPost = (
-        await call(owner, feed, 201, "POST", {
+        await call(owner, `/v1/admin/spaces/${course}/posts`, 201, "POST", {
           body: "Synthetic recovery cases",
         })
       ).id;
@@ -823,7 +828,7 @@ test(
         );
       }
       await fixture(`fail-delete?key=${derivative}`);
-      await call(owner, `/v1/media/${interrupted}`, 200, "DELETE");
+      await call(owner, `/v1/admin/media/${interrupted}`, 200, "DELETE");
       const scheduledCleanup = await until(
         "durable cleanup retry",
         async () => {

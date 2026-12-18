@@ -3,7 +3,10 @@
 import { useEffect, useState } from "react";
 import { communityFetch, CommunityRequestError } from "@/lib/community/client";
 
-export function useCommunityResource<T>(url: string, recheck: boolean | number = false) {
+export function useCommunityResource<T>(
+  url: string,
+  recheck: boolean | number = false,
+) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     url: string;
@@ -35,12 +38,20 @@ export function useCommunityResource<T>(url: string, recheck: boolean | number =
     const verify = () => {
       if (document.visibilityState === "visible") void load();
     };
-    const timer = recheck ? window.setInterval(verify, typeof recheck === "number" ? recheck : 30_000) : undefined;
+    const timer = recheck
+      ? window.setInterval(
+          verify,
+          typeof recheck === "number" ? recheck : 30_000,
+        )
+      : undefined;
     if (recheck) window.addEventListener("focus", verify);
+    if (url.startsWith("/api/admin/community/editor/spaces"))
+      window.addEventListener("community-spaces-updated", verify);
     return () => {
       pending?.abort();
       window.clearInterval(timer);
       window.removeEventListener("focus", verify);
+      window.removeEventListener("community-spaces-updated", verify);
     };
   }, [url, attempt, recheck]);
 
