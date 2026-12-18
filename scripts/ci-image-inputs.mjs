@@ -77,7 +77,8 @@ function imageConfiguration(target, revision) {
 }
 
 function qualificationReason(target, eventName, event, preflight) {
-  if (target === "application" && eventName !== "pull_request") return "Full application checks outside pull requests";
+  if (target === "application" && eventName !== "pull_request" &&
+      !(eventName === "push" && event.ref === "refs/heads/staging")) return "Full application checks for release sources and manual runs";
   if (eventName === "workflow_dispatch") return "Explicit release qualification";
   if (target === "frontend" && eventName === "push" && event.ref === "refs/heads/main") {
     return "Main pushes require a source-bound PostgreSQL schema summary";

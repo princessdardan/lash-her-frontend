@@ -45,6 +45,10 @@ jobs:
       - if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         id: runtime-builder
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Select the reviewed shared Node runtime
+        id: shared-node
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        run: node ops/gateway/runtime/shared-node.mjs ci ops/platform/Dockerfile.frontend-migration linux/amd64
       - name: Build the immutable frontend migration image without publishing
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         timeout-minutes: 160
@@ -58,6 +62,7 @@ jobs:
           push: false
           load: true
           tags: lash-her-frontend-migration:ci
+          build-contexts: ${{ steps.shared-node.outputs.context }}
           sbom: true
           provenance: mode=max
           cache-from: type=gha,scope=frontend-migration
@@ -225,13 +230,16 @@ jobs:
       - name: Scan frontend migration image against verified backport evidence
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         env:
+          SHARED_NODE_CONTEXT: ${{ steps.shared-node.outputs.context }}
           BUILDX_BUILDER: ${{ steps.runtime-builder.outputs.name }}
           SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           FRONTEND_RUNTIME_IMAGE: migration
         run: |
           reference_cache="$RUNNER_TEMP/frontend-migration-reference-cache"
           trap 'rm -rf -- "$reference_cache"' EXIT
-          node ops/platform/prewarm-candidate-runtime.mjs migration . "$SOURCE_COMMIT" "$reference_cache"
+          if [[ -z "$SHARED_NODE_CONTEXT" ]]; then
+            node ops/platform/prewarm-candidate-runtime.mjs migration . "$SOURCE_COMMIT" "$reference_cache"
+          fi
           node ops/gateway/runtime/verify.mjs lash-her-frontend-migration:ci "$RUNNER_TEMP/frontend-runtime-raw.json" "$RUNNER_TEMP/frontend-runtime"
       - name: Retain frontend-runtime qualification
         if: ${{ !cancelled() && steps.image-inputs.outputs.changed == 'true' }}
@@ -318,6 +326,10 @@ jobs:
       - if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         id: runtime-builder
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Select the reviewed shared Node runtime
+        id: shared-node
+        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        run: node ops/gateway/runtime/shared-node.mjs ci ops/gateway/Dockerfile linux/amd64
       - name: Build gateway and private TLS artifact
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         timeout-minutes: 160
@@ -328,6 +340,7 @@ jobs:
           push: false
           load: true
           tags: lash-her-gateway:ci
+          build-contexts: ${{ steps.shared-node.outputs.context }}
           sbom: true
           provenance: mode=max
           cache-from: type=gha,scope=ci-platform-gateway
@@ -357,12 +370,15 @@ jobs:
       - name: Scan gateway image against verified backport evidence
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         env:
+          SHARED_NODE_CONTEXT: ${{ steps.shared-node.outputs.context }}
           BUILDX_BUILDER: ${{ steps.runtime-builder.outputs.name }}
           SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           reference_cache="$RUNNER_TEMP/ci-platform-gateway-reference-cache"
           trap 'rm -rf -- "$reference_cache"' EXIT
-          node ops/platform/prewarm-candidate-runtime.mjs gateway . "$SOURCE_COMMIT" "$reference_cache"
+          if [[ -z "$SHARED_NODE_CONTEXT" ]]; then
+            node ops/platform/prewarm-candidate-runtime.mjs gateway . "$SOURCE_COMMIT" "$reference_cache"
+          fi
           node ops/gateway/runtime/verify.mjs lash-her-gateway:ci "$RUNNER_TEMP/gateway-runtime-raw.json" "$RUNNER_TEMP/gateway-runtime"
       - name: Retain gateway-runtime qualification
         if: ${{ !cancelled() && steps.image-inputs.outputs.changed == 'true' }}
@@ -377,12 +393,12 @@ jobs:
   application-scope:
     runs-on: ubuntu-latest
     outputs:
-      required: ${{ steps.scope.outputs.changed }}
+      required: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'true' || steps.scope.outputs.changed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
           persist-credentials: false
       - id: scope
         run: node scripts/ci-image-inputs.mjs application
@@ -989,7 +1005,7 @@ jobs:
       - run: npm run audit:ci
   build:
     needs: application-scope
-    if: ${{ github.event_name != 'pull_request' || needs.application-scope.outputs.required != 'false' }}
+    if: ${{ needs.application-scope.outputs.required != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -1012,7 +1028,7 @@ jobs:
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
   browser-tests:
     needs: application-scope
-    if: ${{ github.event_name != 'pull_request' || needs.application-scope.outputs.required != 'false' }}
+    if: ${{ needs.application-scope.outputs.required != 'false' }}
     name: browser (${{ matrix.browser }})
     # The locked Playwright 1.59.1 distribution has no Ubuntu 26.04 browsers.
     runs-on: ubuntu-24.04
@@ -1103,7 +1119,7 @@ jobs:
           name: playwright-blob-${{ matrix.browser }}
           path: blob-report/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
       - name: Run isolated tracking consent coverage
         if: ${{ matrix.browser == 'chromium' }}
         run: npx playwright test --config tests/tracking-consent.playwright.config.ts
@@ -1125,7 +1141,7 @@ jobs:
       ]
     if: ${{ !cancelled() }}
     env:
-      EXPECTED_APP_RESULT: ${{ github.event_name == 'pull_request' && needs.application-scope.outputs.required == 'false' && 'skipped' || 'success' }}
+      EXPECTED_APP_RESULT: ${{ needs.application-scope.outputs.required == 'false' && 'skipped' || 'success' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
