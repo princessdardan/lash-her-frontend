@@ -429,6 +429,12 @@ export interface TLandingPage {
   heading: string;
   description: string;
   heroImage?: TSanityImage;
+  heroVideo?: {
+    isReady: boolean;
+    playbackId: string | null;
+    thumbTime: number | null;
+    aspectRatio: string | null;
+  } | null;
   body?: TPortableTextBlock[];
   signup?: {
     heading?: string;
@@ -688,10 +694,7 @@ export interface TTrainingProgramCatalogItem {
 
 export type TPromotionDiscountType = "percentage" | "fixed";
 export type TPromotionAppliesTo =
-  | "all"
-  | "products"
-  | "trainingPrograms"
-  | "specificItems";
+  "all" | "products" | "trainingPrograms" | "specificItems";
 
 export interface TPromotionCode {
   _id: string;
