@@ -214,7 +214,7 @@ test("host watchdog uses the stock Python runtime and a bounded hardened systemd
 
 test("candidate publication accepts only trusted automatic or operator events and never deploys", () => {
   const workflow = parse(readFileSync(new URL("../../.github/workflows/platform-artifacts.yml", import.meta.url), "utf8"));
-  assert.deepEqual(workflow.on.workflow_run, { workflows: ["CI"], types: ["completed"] });
+  assert.deepEqual(workflow.on.workflow_run, { workflows: ["CI"], types: ["completed"], branches: ["main"] });
   assert.deepEqual(workflow.on.repository_dispatch, { types: ["source-ci-passed"] });
   const job = workflow.jobs.candidate;
   assert.equal(job["runs-on"], "ubuntu-24.04");

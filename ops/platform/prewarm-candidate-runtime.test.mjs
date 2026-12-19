@@ -56,6 +56,16 @@ test("prewarm refuses a missing cache, wrong source, or same-byte mode drift bef
   assert.deepEqual(calls, []);
 });
 
+for (const kind of ["gateway", "migration"]) {
+  test(`${kind} still prewarms zlib in the isolated builder when using the shared Node image`, t => {
+    const { options, calls } = fixture(t, kind);
+    const sharedNodeContext = "node-runtime=docker-image://ghcr.io/princessdardan/lash-her-patched-node-runtime@sha256:" + "a".repeat(64);
+    assert.throws(() => prewarmRuntimeReferences({ ...options, sharedNodeContext: sharedNodeContext + ":latest" }));
+    prewarmRuntimeReferences({ ...options, sharedNodeContext });
+    assert.deepEqual(calls.map(([, args]) => args[5]), ["zlib-build"]);
+  });
+}
+
 function sharedFixture(t) {
   const { options, calls } = fixture(t, "api");
   const pool = join(dirname(options.cache), "native-pool");

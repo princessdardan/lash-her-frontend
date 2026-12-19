@@ -1,0 +1,45 @@
+name: Shared Node runtime draft verification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main, codex/phase5-production-deployment]
+    paths:
+      - ops/gateway/runtime/shared-node-authority.pub
+      - ops/gateway/runtime/shared-node.pin.json
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'princessdardan/lash-her-frontend' && github.repository_id == '1114139712' &&
+      github.repository_owner_id == '8996309' && github.event.repository.private == false &&
+      github.event.pull_request.head.repo.id == 1114139712 &&
+      github.event.pull_request.user.id == 8996309 && github.actor_id == '8996309' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.ref == 'codex/ci-efficiency' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ops/gateway/Dockerfile
+            /ops/gateway/runtime/
+            /ops/platform/Dockerfile.frontend-migration
+            /scripts/release-qualification/check-shared-node-context.mjs
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify the public runtime with both frontend recipes
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          node scripts/release-qualification/check-shared-node-context.mjs ops/gateway/Dockerfile ops/platform/Dockerfile.frontend-migration

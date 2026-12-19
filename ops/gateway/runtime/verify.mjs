@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { selectSharedNode, verifySharedNodeReference } from './shared-node.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const sha = value => /^[a-f0-9]{64}$/u.test(value ?? '');
@@ -177,6 +178,12 @@ export function verifyRecordedRuntime(directory, prefix, expectedImage, sourceDi
   const libc6Lock = readLibc6Lock(join(sourceDirectory, 'ops/gateway/runtime'));
   const nodeLockPath = join(sourceDirectory, 'ops/gateway/runtime/node-inputs.lock.json');
   const nodeLock = existsSync(nodeLockPath) ? readNodeLock(dirname(nodeLockPath)) : undefined;
+  if (record.sharedNode !== undefined) {
+    const selected = selectSharedNode(join(sourceDirectory, ['frontend', 'frontend-migration'].includes(prefix) ? 'ops/platform/Dockerfile.frontend-migration' : 'ops/gateway/Dockerfile'), join(sourceDirectory, 'ops/gateway/runtime'), 'linux/' + record.image.Architecture);
+    assert.ok(selected);
+    assert.deepEqual(record.sharedNode, selected);
+    verifySharedNodeReference(selected, record.nodeBuild);
+  }
   return validateQualifiedRuntimeScan({ nodeLock, libc6Lock, lock: JSON.parse(lockBytes), lockSha256: hash(lockBytes), record,
     rawScan: load(rawPath), sbom: load(sbomPath), vex: load(vexPath), filteredScan: load(scanPath), expectedImage });
 }
@@ -233,13 +240,17 @@ export function verifyRuntimeImage({ imageRef, rawScan, output, migration = fals
     build = JSON.parse(run('docker', ['run', '--rm', '--network', 'none', '--read-only',
       '--entrypoint', 'cat', zlibReference, '/out/evidence/zlib.json']));
   } finally { try { run('docker', ['image', 'rm', zlibReference]); } catch { /* original failure remains authoritative */ } }
+  const sharedNode = process.env.SHARED_NODE_CONTEXT ? selectSharedNode(migration ? join(context, 'ops/platform/Dockerfile.frontend-migration') : join(context, 'Dockerfile'), runtime, platform) : null;
+  if (process.env.SHARED_NODE_CONTEXT) assert.equal(sharedNode?.context, process.env.SHARED_NODE_CONTEXT);
+  const nodeContext = sharedNode ? ['--build-context', sharedNode.context] : [];
   const nodeReference = mkdtempSync(join(output, 'node-reference-'));
   let nodeBuild, libc6ProbeSha256;
   try {
     // Export the small receipt from the same Buildx stage used for the candidate.
-    run('docker', ['buildx', 'build', '--platform', platform, '--target', 'node-reference', ...recipe,
+    run('docker', ['buildx', 'build', '--platform', platform, '--target', 'node-reference', ...recipe, ...nodeContext,
       '--output', `type=local,dest=${nodeReference}`, context]);
     nodeBuild = JSON.parse(readFileSync(join(nodeReference, 'node.json')));
+    verifySharedNodeReference(sharedNode, nodeBuild);
     if (libc6Lock) libc6ProbeSha256 = hash(readFileSync(join(nodeReference, 'libc6-conversion-scope')));
   } finally { rmSync(nodeReference, { recursive: true, force: true }); }
   let image;
@@ -259,7 +270,7 @@ export function verifyRuntimeImage({ imageRef, rawScan, output, migration = fals
     '--format', 'json', '--output', join(output, 'scan.json'), immutable]);
   const record = { version: 1, status: 'PATCHED_RUNTIME_VERIFIED',
     image: { Id: image.Id, RepoDigests: image.RepoDigests, Os: image.Os, Architecture: image.Architecture },
-    binding, build, nodeBuild, observed, libc6ProbeSha256, rawScanSha256: hash(readFileSync(rawScan)), sbomSha256: hash(readFileSync(sbomPath)),
+    binding, build, nodeBuild, observed, libc6ProbeSha256, ...(sharedNode ? { sharedNode } : {}), rawScanSha256: hash(readFileSync(rawScan)), sbomSha256: hash(readFileSync(sbomPath)),
     vexSha256: hash(readFileSync(vexPath)), scanSha256: hash(readFileSync(join(output, 'scan.json'))) };
   // Also validate the raw/filtered finding correspondence before retaining qualification.
   validateQualifiedRuntimeScan({ nodeLock, libc6Lock, lock, lockSha256: hash(lockBytes), record,

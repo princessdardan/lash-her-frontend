@@ -35,7 +35,7 @@ function referenceStageKey(target, kind, dockerfile, nativeInputs, runtimePath) 
   return { kind, recipe: byteHash(dockerfile), files: nativeInputs };
 }
 
-export function prewarmRuntimeReferences({ kind, source, sourceCommit, cache, pool, pending, execute = execFileSync }) {
+export function prewarmRuntimeReferences({ kind, source, sourceCommit, cache, pool, pending, sharedNodeContext, execute = execFileSync }) {
   assert.ok(["gateway", "migration", "api"].includes(kind));
   assert.match(sourceCommit, /^(?!0+$)[a-f0-9]{40}$/u);
   assert.ok(safePath(cache), "MISSING_REFERENCE_BUILD_CACHE");
@@ -44,6 +44,10 @@ export function prewarmRuntimeReferences({ kind, source, sourceCommit, cache, po
   const local = indexPresent(cache);
   assert.ok(local || shared, "MISSING_REFERENCE_BUILD_CACHE");
   const runtimePath = kind === "api" ? "ops/runtime" : "ops/gateway/runtime";
+  // The image verifier independently revalidates the signature and exact
+  // target before building node-reference with the selected context.
+  if (sharedNodeContext) assert.ok(kind !== "api" && !shared &&
+    /^node-runtime=docker-image:\/\/ghcr\.io\/princessdardan\/lash-her-patched-node-runtime@sha256:[a-f0-9]{64}$/u.test(sharedNodeContext));
   const git = (...args) => execute("git", args, { cwd: source, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   assert.equal(git("rev-parse", "HEAD").trim(), sourceCommit, "RUNTIME_REFERENCE_SOURCE_MISMATCH");
   assert.equal(git("status", "--porcelain", "--untracked-files=all", "--", runtimePath), "", "RUNTIME_REFERENCE_SOURCE_CHANGED");
@@ -68,6 +72,7 @@ export function prewarmRuntimeReferences({ kind, source, sourceCommit, cache, po
     }))}`,
   ])) : {};
   for (const target of targets) {
+    if (sharedNodeContext && target === "node-reference") continue;
     const build = ["buildx", "build", "--platform", "linux/amd64", "--target", target, ...recipe, "--output", "type=cacheonly"];
     const compatible = shared ? join(pool, cacheKeys[target]) : null;
     const reused = compatible && indexPresent(compatible);
@@ -117,7 +122,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     assert.match(process.env.BUILDX_BUILDER ?? "", /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u);
     const [kind, source, sourceCommit, cache] = process.argv.slice(2);
     prewarmRuntimeReferences({ kind, source: resolve(source), sourceCommit, cache,
-      pool: process.env.SHARED_NATIVE_CACHE_ROOT, pending: process.env.NATIVE_REFERENCE_PENDING });
+      pool: process.env.SHARED_NATIVE_CACHE_ROOT, pending: process.env.NATIVE_REFERENCE_PENDING,
+      sharedNodeContext: process.env.SHARED_NODE_CONTEXT });
   } catch (error) {
     const reason = /^(?:MISSING_REFERENCE_BUILD_CACHE|INVALID_REFERENCE_CACHE_POOL|RUNTIME_REFERENCE_SOURCE_[A-Z_]+|(?:NODE|ZLIB)_REFERENCE_PREWARM_FAILED)$/u.test(error?.message ?? "")
       ? error.message : "RUNTIME_REFERENCE_PREWARM_REFUSED";

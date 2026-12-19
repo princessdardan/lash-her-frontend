@@ -39,6 +39,10 @@ test("the frontend publisher is disabled by default and builds only the two publ
   assert.ok(names.indexOf("Verify the native runtime and enforce HIGH/CRITICAL scan") < names.indexOf("Publish and verify the exact frontend index"));
   assert.ok(names.indexOf("Publish and verify the exact frontend index") < names.indexOf("Attest the exact frontend index"));
   assert.equal(job.steps.find(step => step.id === "image").with.push, false);
+  assert.equal(job.steps.find(step => step.id === "image").with["build-contexts"], "${{ steps.shared-node.outputs.context }}");
+  const verify = job.steps.find(step => step.name === "Verify the native runtime and enforce HIGH/CRITICAL scan");
+  assert.equal(verify.env.SHARED_NODE_CONTEXT, "${{ steps.shared-node.outputs.context }}");
+  assert.match(verify.run, /^bash ops\/platform\/qualify-isolated-runtime\.sh/u);
 });
 
 test("private signing requires the one first-attempt owner workflow on canonical private main", () => {
