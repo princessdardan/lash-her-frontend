@@ -15,3 +15,20 @@ export function localImageId(command, reference) {
   }
   return [...ids][0];
 }
+
+// A container can restart while retaining its ID. Bind the stop to the actual
+// process that was observed running and, on a second read, to the same exit.
+export function verifyCleanContainerStop(running, stopped, expectedFinishedAt) {
+  const state = stopped?.state;
+  const started = Date.parse(running?.startedAt), finished = Date.parse(state?.FinishedAt);
+  if (running?.running !== true || !/^(?!0+$)[a-f0-9]{64}$/u.test(running.containerId ?? "") ||
+    typeof running.reference !== "string" || running.reference.length === 0 ||
+    stopped?.containerId !== running.containerId || stopped.reference !== running.reference ||
+    state?.Running !== false || state.ExitCode !== 0 || state.OOMKilled !== false ||
+    state.StartedAt !== running.startedAt || !Number.isFinite(started) || started <= 0 ||
+    !Number.isFinite(finished) || finished < started ||
+    (expectedFinishedAt !== undefined && state.FinishedAt !== expectedFinishedAt)) {
+    throw new Error("Published exact process failed graceful stop verification");
+  }
+  return state.FinishedAt;
+}

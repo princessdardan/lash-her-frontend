@@ -10,10 +10,40 @@ import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
 import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { sourceFixture } from "../../ops/platform/release-inputs.fixture.mjs";
 import { nativeNodeInputs } from "../../ops/gateway/runtime/shared-node.mjs";
+import { verifyCleanContainerStop } from "../../ops/platform/local-images.mjs";
 import { readPublicFrontendBundles } from "./collect-frontend-release-evidence.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
 import { privateScanNodeContext, qualificationDockerHost } from "./run-private-qualification.mjs";
 import { PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
+
+test("the deliberately stopped publisher stays bound to its last observed process and finish time", () => {
+  const firstStart = "2026-12-19T01:00:00.123456789Z";
+  const restartedAt = "2026-12-19T01:02:00.123456789Z";
+  const stoppedAt = "2026-12-19T01:04:00.123456789Z";
+  const reference = `ghcr.io/princessdardan/lash-her-private-course-runtime@sha256:${"a".repeat(64)}`;
+  const running = { service: "course-publisher", containerId: "1".repeat(64), reference, running: true, startedAt: firstStart };
+  const lastRunning = { ...running, startedAt: restartedAt };
+  const stopped = { containerId: lastRunning.containerId, reference, state: {
+    Running: false, ExitCode: 0, OOMKilled: false, StartedAt: restartedAt, FinishedAt: stoppedAt,
+  } };
+  assert.equal(verifyCleanContainerStop(lastRunning, stopped), stoppedAt);
+  assert.equal(verifyCleanContainerStop(lastRunning, stopped, stoppedAt), stoppedAt);
+  assert.throws(() => verifyCleanContainerStop(running, stopped));
+  for (const mutate of [
+    value => { value.containerId = "2".repeat(64); },
+    value => { value.reference = reference.replace("private", "platform"); },
+    value => { value.state.Running = true; },
+    value => { value.state.ExitCode = 143; },
+    value => { value.state.OOMKilled = true; },
+    value => { value.state.StartedAt = "2026-12-19T01:03:00Z"; },
+    value => { value.state.FinishedAt = "2026-12-19T01:05:00Z"; },
+  ]) {
+    const changed = structuredClone(stopped);
+    mutate(changed);
+    assert.throws(() => verifyCleanContainerStop(lastRunning, changed, stoppedAt));
+  }
+  assert.throws(() => verifyCleanContainerStop({ ...lastRunning, running: false }, stopped, stoppedAt));
+});
 
 test("public-only source verification cannot request a private API", async () => {
   const f = sourceFixture();
