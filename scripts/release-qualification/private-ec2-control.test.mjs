@@ -166,3 +166,37 @@ test("expiry readiness requires the exact Lambda digest, schedule and read-only 
   await assert.rejects(invoke());
   assert.equal(called,2);
 });
+
+test("host proof rejects incomplete worker evidence and any reused container across rollback rounds", async () => {
+  const {verifyPrivateEc2HostProof}=await import("./private-ec2-launch.mjs");
+  const names=["gateway","courseRuntime","communityRuntime","frontendMigration","courseMigration","communityMigration"];
+  const side=value=>Object.fromEntries(names.map(name=>[name,{indexDigest:"sha256:"+value.repeat(64),
+    manifestDigest:"sha256:"+(value==="a"?"d":"e").repeat(64),image:`fixture/${name}@sha256:${value.repeat(64)}`}]));
+  const images={current:side("a"),historical:side("b")};
+  const services={"gateway":"gateway","course-api":"courseRuntime","community-api":"communityRuntime",
+    "course-tls":"gateway","community-tls":"gateway"};
+  const workers=["community-worker","course-export-cleanup","course-media","course-publisher","course-snapshot"];
+  const time=n=>new Date(Date.parse("2030-01-01T00:00:00Z")+n*1000).toISOString();
+  const item=(pin,n)=>({id:n.toString(16).padStart(64,"0"),image:pin.indexDigest,platform:pin.manifestDigest,startedAt:time(n)});
+  const round=(lane,n)=>Object.fromEntries(Object.entries(services).map(([service,key],i)=>[service,item(images[lane][key],n+i)]));
+  const workerRound=(n)=>Object.fromEntries(workers.map((service,i)=>[service,
+    item(images.current[i===0?"communityRuntime":"courseRuntime"],n+i)]));
+  const native={migrationLoginClosed:true,runtimeRoleVerified:true,readOnlyPostflight:true,serverMajor:18};
+  const receipt={launchNonce:plan.launchNonce,expiresAt:plan.expiresAt,privateRollback:{
+    state:"private-ec2-forward-historical-restore-passed",historicalIngress:"closed",
+    before:round("current",10),historical:round("historical",20),restored:round("current",30),
+  },acceptance:{workerRestartVerified:true,workers,privateWorkerRestart:{state:"private-ec2-worker-restart-verified",
+    before:workerRound(40),after:workerRound(50)},migrations:Object.fromEntries(["course","community","frontend"].map(name=>
+    [name,{native,applied:1,image:images.current[name+"Migration"].image}]))}};
+  verifyPrivateEc2HostProof(receipt,plan,images);
+  for (const tamper of [
+    value=>{value.acceptance.privateWorkerRestart.before={};},
+    value=>{delete value.acceptance.privateWorkerRestart.after["course-media"];},
+    value=>{value.acceptance.privateWorkerRestart.before["course-media"].id=value.acceptance.privateWorkerRestart.before["course-publisher"].id;},
+    value=>{value.privateRollback.restored.gateway.id=value.privateRollback.before.gateway.id;},
+  ]) {
+    const copy=structuredClone(receipt);
+    tamper(copy);
+    assert.throws(()=>verifyPrivateEc2HostProof(copy,plan,images));
+  }
+});

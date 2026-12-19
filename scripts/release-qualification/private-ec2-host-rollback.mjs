@@ -98,6 +98,9 @@ export function observePrivateEc2Workers({ project, images, compose, execute }) 
 export function privateEc2WorkerRestart(before, after) {
   assert.deepEqual(Object.keys(before).sort(),Object.keys(workers).sort());
   assert.deepEqual(Object.keys(after).sort(),Object.keys(workers).sort());
+  const observations=[...Object.values(before),...Object.values(after)];
+  assert.ok(observations.every(row=>id.test(row.id ?? "") && digest.test(row.image ?? "") && digest.test(row.platform ?? "")) &&
+    new Set(observations.map(row=>row.id)).size === observations.length,"Unique owned worker starts required");
   for (const [service,prior] of Object.entries(before)) {
     const current=after[service];
     assert.ok(current.id!==prior.id && current.image===prior.image && current.platform===prior.platform &&

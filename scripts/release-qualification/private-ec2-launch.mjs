@@ -10,6 +10,7 @@ import { RELEASE_LIFETIME, creationPlan } from "../../ops/platform/ephemeral-sta
 import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 import { createPrivateEc2BootstrapPacket } from "./private-ec2-bootstrap.mjs";
 import { readPreparedPrivateEc2Delivery, uploadPrivateEc2Archives } from "./private-ec2-delivery.mjs";
+import { privateEc2WorkerRestart } from "./private-ec2-host-rollback.mjs";
 import { verifyOfflinePrivateRollback } from "./private-image-evidence.mjs";
 import { verifyCompletedPrivateQualification } from "./private-candidate-qualification.mjs";
 import { verifyCurrentPrivateStagingDelivery } from "./private-staging-delivery.mjs";
@@ -26,7 +27,7 @@ export function privateEc2LaunchPlan({candidate, checked, nonce, reviewedTemplat
   return {...plan,launchNonce:nonce};
 }
 
-function requireHostProof(receipt, plan, images) {
+export function verifyPrivateEc2HostProof(receipt, plan, images) {
   assert.equal(receipt.launchNonce,plan.launchNonce);
   assert.equal(receipt.expiresAt,plan.expiresAt);
   const rollback=receipt.privateRollback;
@@ -34,19 +35,26 @@ function requireHostProof(receipt, plan, images) {
   assert.equal(rollback.historicalIngress,"closed");
   const components={"gateway":"gateway","course-api":"courseRuntime","community-api":"communityRuntime",
     "course-tls":"gateway","community-tls":"gateway"};
+  const observed = new Set();
   for (const [round,lane] of [["before","current"],["historical","historical"],["restored","current"]]) {
     assert.deepEqual(Object.keys(rollback[round]).sort(),Object.keys(components).sort());
     for (const [service,component] of Object.entries(components)) {
       const item=rollback[round][service];
       assert.equal(item.image,images[lane][component].indexDigest);
       assert.equal(item.platform,images[lane][component].manifestDigest);
-      assert.match(item.id,/^[a-f0-9]{64}$/u);
+      assert.match(item.id,/^(?!0{64}$)[a-f0-9]{64}$/u);
+      assert.ok(!observed.has(item.id) && Number.isFinite(Date.parse(item.startedAt)));
+      observed.add(item.id);
     }
-    assert.equal(new Set(Object.values(rollback[round]).map(row=>row.id)).size,5);
+  }
+  for (const service of Object.keys(components)) {
+    assert.ok(Date.parse(rollback.before[service].startedAt)<Date.parse(rollback.historical[service].startedAt) &&
+      Date.parse(rollback.historical[service].startedAt)<Date.parse(rollback.restored[service].startedAt));
   }
   assert.equal(receipt.acceptance?.workerRestartVerified,true);
   const restart=receipt.acceptance.privateWorkerRestart;
   assert.equal(restart.state,"private-ec2-worker-restart-verified");
+  privateEc2WorkerRestart(restart.before,restart.after);
   for (const [service, prior] of Object.entries(restart.before)) {
     const selected=images.current[service === "community-worker" ? "communityRuntime" : "courseRuntime"];
     const current=restart.after[service];
@@ -143,7 +151,7 @@ export async function launchPrivateEc2Staging({
   const bootstrap=createPrivateEc2BootstrapPacket({approvedOperatorRoot,approvedOperatorRevision,settings,plan,host,receipt,
     candidateBytes,clientRequest:readFileSync(csr,"utf8"),directory:join(directory,"bootstrap"),now:now()});
   const hosted=await configureEphemeralHost({aws,settings,plan,host,packet:bootstrap.packet,toolchain,directory});
-  requireHostProof(hosted,plan,receipt);
+  verifyPrivateEc2HostProof(hosted,plan,receipt);
   assert.deepEqual(await requireEvidence(),checked);
   return {state:"owned-private-ec2-host-verified",host,plan,hosted,clientKeyFile:key,
     acceptanceSigning:bootstrap.input.acceptanceSigning,liveProductionAuthorized:false};

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 const sources = [
@@ -27,6 +27,7 @@ export function createPrivateExpiryPacket({ checkout, approvedRevision, director
     const output=join(source,path);
     mkdirSync(dirname(output),{recursive:true,mode:0o700});
     writeFileSync(output,git(["show",`${approvedRevision}:${path}`]),{mode:0o600,flag:"wx"});
+    chmodSync(output,0o644);
   }
   const packet=join(directory,"private-ec2-expiry.zip");
   execFileSync("zip",["-X","-q",packet,...sources],{cwd:source,timeout:15_000,stdio:"ignore"});
