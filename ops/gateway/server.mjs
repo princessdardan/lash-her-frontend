@@ -74,8 +74,12 @@ export function createGateway(input, options = {}) {
   const admitted = { newWork: 0, recovery: 0 };
   const uncertain = { newWork: 0, recovery: 0 };
   const counters = { requests: 0, rejected: 0, upstream_failures: 0 };
+  const cert = readFileSync(config.tlsCertFile);
+  if (config.ephemeralExistingHost && new X509Certificate(cert).subjectAltName !== `DNS:${config.publicHost}`) {
+    throw new Error("Exact existing-host synthetic certificate SAN required");
+  }
   const server = createServer({
-    key: readFileSync(config.tlsKeyFile), cert: readFileSync(config.tlsCertFile),
+    key: readFileSync(config.tlsKeyFile), cert,
     ...(config.ephemeralClientCaFile ? { ca: readFileSync(config.ephemeralClientCaFile), requestCert: true, rejectUnauthorized: true } : {}),
     minVersion: "TLSv1.2", maxHeaderSize: 24 * 1024,
     headersTimeout: 5000, requestTimeout: 10_000, connectionsCheckingInterval: 1000,
@@ -126,7 +130,13 @@ export function createGateway(input, options = {}) {
         if (names.has(name)) return refuse(400, "ambiguous_headers");
         names.add(name);
       }
-      if (req.headers.host !== config.publicHost || (req.socket.servername && req.socket.servername !== config.publicHost.split(":")[0])) return refuse(421, "invalid_host");
+      const wrongSni = config.ephemeralExistingHost
+        ? req.socket.servername !== config.publicHost
+        : req.socket.servername && req.socket.servername !== config.publicHost.split(":")[0];
+      if (req.headers.host !== config.publicHost || wrongSni) return refuse(421, "invalid_host");
+      if (config.ephemeralExistingHost && (!req.socket.authorized || Date.now() >= Date.parse(config.ephemeralAcceptance.expiresAt))) {
+        return refuse(403, "acceptance_scope_refused");
+      }
       const acceptance = ephemeralAcceptanceOperation(config, req.method, req.url);
       if (acceptance) {
         const hold = currentAdmission();

@@ -1,11 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { validateEphemeralFrontend } from "../../../src/lib/env/ephemeral-frontend.mjs";
+import { EXISTING_HOST_SYNTHETIC_PROJECT, validateEphemeralFrontend } from "../../../src/lib/env/ephemeral-frontend.mjs";
 import { isRevision } from "../source-policy.mjs";
 
 export function writeFrontendProfile(directory, identity, settings) {
-  const profile = validateEphemeralFrontend({ version: 1, releaseId: identity.releaseId, launchNonce: identity.launchNonce,
+  if ((identity.existingHost !== undefined && identity.existingHost !== true) ||
+    ((settings.existingHostGatewayIp !== undefined) !== (identity.existingHost === true)) ||
+    (identity.existingHost === true && (identity.gatewayIp !== settings.existingHostGatewayIp ||
+    settings.vercelTarget !== "dedicated-synthetic" ||
+    settings.vercelProjectId !== EXISTING_HOST_SYNTHETIC_PROJECT || settings.vercelProjectSlug !== "lash-her-ephemeral-synthetic" ||
+    settings.vercelTeamSlug !== "dardan-demiris-projects"))) throw new Error("Exact existing-host synthetic deployment required");
+  const profile = validateEphemeralFrontend({ version: identity.existingHost === true ? 2 : 1,
+    releaseId: identity.releaseId, launchNonce: identity.launchNonce,
     candidateSha256: identity.candidateSha256, frontendCommit: identity.frontendCommit, expiresAt: identity.expiresAt,
     gatewayIp: identity.gatewayIp, slug: identity.slug, ca: identity.ca, clientCert: identity.clientCert,
     teamId: settings.vercelTeamId, projectId: settings.vercelProjectId,
