@@ -57,7 +57,8 @@ export function validatePrivateImageManifest(candidate) {
   const qualification = candidate.qualificationWorkflow;
   assert.deepEqual(candidate.buildWorkflow, { repository: SOURCE_REPOSITORIES.frontend, path: qualification ? PRIVATE_FRONTEND_WORKFLOW : SOURCE_WORKFLOW,
     ref: githubMain, commit: candidate.sources.frontend.commit, runId: qualification ? candidate.buildWorkflow.runId : candidate.sourceApproval.runId,
-    attempt: qualification ? "1" : String(candidate.sourceApproval.runAttempt) });
+    attempt: qualification ? "1" : String(candidate.sourceApproval.runAttempt),
+    ...(qualification?.event && candidate.buildWorkflow.event === "workflow_run" ? { event: "workflow_run" } : {}) });
   assert.ok(isGithubId(candidate.buildWorkflow.runId) && isGithubId(candidate.buildWorkflow.attempt));
   const release = qualification ?? candidate.buildWorkflow;
   assert.equal(candidate.releaseId, `p1-${release.runId}-${release.attempt}`);
@@ -147,8 +148,8 @@ export function assertOfflineImageAttestation(entries, { workflow, subjectName, 
   assert.equal(certificate.sourceRepositoryRef, githubMain);
   assert.equal(certificate.runnerEnvironment, "github-hosted");
   assert.equal(certificate.sourceRepositoryVisibilityAtSigning, privateRepository ? "private" : "public");
-  if (privateRepository) assert.equal(certificate.buildTrigger, qualification ? "workflow_dispatch" : "push");
-  else if (workflow.path === PRIVATE_FRONTEND_WORKFLOW) assert.equal(certificate.buildTrigger, "workflow_dispatch");
+  if (privateRepository) assert.equal(certificate.buildTrigger, qualification ? (workflow.event ?? "workflow_dispatch") : "push");
+  else if (workflow.path === PRIVATE_FRONTEND_WORKFLOW) assert.equal(certificate.buildTrigger, workflow.event ?? "workflow_dispatch");
 }
 
 function privateBundle(bundleBytes) {
@@ -259,6 +260,11 @@ function verifyManifest(record, bundleFile, expectedHash, trust, historical = fa
   return manifest;
 }
 
+export function verifySealedCandidateSignature({ file, bundle, expectedHash, trust }) {
+  validateOfflineTrustRoots(trust);
+  return verifyManifest(file, bundle, expectedHash, trust);
+}
+
 export function verifyOfflinePrivateManifest({ file, bundle, expectedHash, trust, sourceRoot, evidence }) {
   validateOfflineTrustRoots(trust);
   const candidate = verifyManifest(file, bundle, expectedHash, trust);
@@ -269,6 +275,11 @@ export function verifyOfflinePrivateManifest({ file, bundle, expectedHash, trust
   readPinned(join(frontend, "contracts/api-integration/v1/manifest.json"), candidate.contractManifestSha256);
   readPinned(join(frontend, "ops/platform/compose.yaml"), candidate.runtime.composeSha256);
   readPinned(join(frontend, "ops/platform/compose.production-postgres.yaml"), candidate.runtime.productionPostgresComposeSha256);
+  if (candidate.qualificationWorkflow?.event) {
+    readPinned(join(frontend, PRIVATE_FRONTEND_WORKFLOW), candidate.sourceApproval.frontendWorkflowSha256);
+    readPinned(join(sourceDirectory(sourceRoot, "course"), PRIVATE_QUALIFICATION_WORKFLOW),
+      candidate.sourceApproval.qualificationWorkflowSha256);
+  }
   const inputs = artifactBuildInputs(sourceRoot, candidate);
   for (const [service, selected] of Object.entries(candidate.sources)) {
     readPinned(join(sourceDirectory(sourceRoot, service), SOURCE_CI_WORKFLOW), selected.ciWorkflowSha256);

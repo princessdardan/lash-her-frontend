@@ -4,8 +4,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } fro
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertCompatibilityReviewRecord, compatibilityReviewFile } from "../../scripts/api-contract-compatibility-review.mjs";
-import { hasCandidateSourceApproval, isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL,
-  PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, validContractRevisions } from "./source-policy.mjs";
+import { hasCandidateSourceApproval, isGithubId, isRevision, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL,
+  PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, privateSourceTuple, validContractRevisions } from "./source-policy.mjs";
 import { decodeQualificationTargetJson, parseQualificationTargetProfileRef, QualificationTargetProfileError,
   requireQualificationTargetProfile, resolveQualificationTargetProfile,
   STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
@@ -55,11 +55,33 @@ function profiledCandidateCarriers(value) {
 
 function hasPrivateCandidateAuthority(value) {
   const workflow = value.qualificationWorkflow, approval = value.sourceApproval;
-  return workflow?.repository === SOURCE_REPOSITORIES.course && workflow.path === PRIVATE_QUALIFICATION_WORKFLOW &&
+  if (!(workflow?.repository === SOURCE_REPOSITORIES.course && workflow.path === PRIVATE_QUALIFICATION_WORKFLOW &&
     workflow.ref === "refs/heads/main" && isRevision(workflow.commit) && workflow.commit === value.sources?.course?.commit &&
-    isGithubId(workflow.runId) && workflow.attempt === "1" && approval?.mode === PRIVATE_QUALIFICATION_APPROVAL &&
-    approval.operatorGithubUserId === SOURCE_OPERATOR_ID && approval.runId === workflow.runId && approval.runAttempt === 1 &&
-    value.buildWorkflow?.path === PRIVATE_FRONTEND_WORKFLOW;
+    isGithubId(workflow.runId) && workflow.attempt === "1" && approval?.runId === workflow.runId && approval.runAttempt === 1 &&
+    value.buildWorkflow?.path === PRIVATE_FRONTEND_WORKFLOW)) return false;
+  if (approval.mode === PRIVATE_QUALIFICATION_APPROVAL) {
+    return approval.operatorGithubUserId === SOURCE_OPERATOR_ID && !Object.hasOwn(workflow, "event") &&
+      !Object.hasOwn(value.buildWorkflow, "event");
+  }
+  if (approval.mode !== PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL || Object.hasOwn(approval, "operatorGithubUserId") ||
+      !digest(approval.frontendWorkflowSha256) || !digest(approval.qualificationWorkflowSha256) ||
+      !isGithubId(workflow.actorGithubUserId) || !Number.isFinite(Date.parse(approval.verifiedAt)) ||
+      ![undefined, "workflow_run"].includes(value.buildWorkflow.event)) return false;
+  const trigger = workflow.trigger;
+  if (!Object.hasOwn(SOURCE_REPOSITORIES, trigger?.service) || !isGithubId(trigger.runId)) return false;
+  if (trigger.service === "course" ? workflow.event !== "workflow_run" || workflow.actorGithubUserId !== SOURCE_OPERATOR_ID :
+    workflow.event !== "workflow_dispatch" || workflow.actorGithubUserId === SOURCE_OPERATOR_ID ||
+    !isGithubId(trigger.notificationRunId) || !["automatic", "owner-redelivery"].includes(trigger.delivery)) return false;
+  if (trigger.commit !== value.sources[trigger.service]?.commit ||
+      trigger.runId !== (trigger.service === "frontend" ? value.buildWorkflow.runId : value.sources[trigger.service]?.ciRunId)) return false;
+  const revisions = {};
+  for (const service of Object.keys(SOURCE_REPOSITORIES)) {
+    const source = value.sources?.[service];
+    if (!isRevision(source?.commit) || source.ciAttempt !== 1 || source.ciEvent !== "push" ||
+        source.sourceProtection !== "signed-owner-merge-and-ci") return false;
+    revisions[service] = source.commit;
+  }
+  return approval.sourceTupleSha256 === privateSourceTuple(revisions);
 }
 
 function validatePlatformManifest(value, expectedQualificationTargetProfile, offlinePrivate = false) {

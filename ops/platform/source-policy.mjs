@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export const SOURCE_REPOSITORIES = Object.freeze({
   frontend: "princessdardan/lash-her-frontend",
   course: "princessdardan/lash-her-course-api",
@@ -10,6 +12,16 @@ export const SOURCE_CI_WORKFLOW = ".github/workflows/ci.yml";
 export const PRIVATE_QUALIFICATION_WORKFLOW = ".github/workflows/private-release-qualification.yml";
 export const PRIVATE_FRONTEND_WORKFLOW = ".github/workflows/frontend-release-images.yml";
 export const PRIVATE_QUALIFICATION_APPROVAL = "private-operator-dispatch";
+export const PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL = "private-automatic-ci-v1";
+
+export function privateSourceTuple(revisions) {
+  const repositories = Object.keys(SOURCE_REPOSITORIES);
+  if (Object.keys(revisions ?? {}).length !== repositories.length ||
+      !repositories.every(service => isRevision(revisions[service]))) throw new Error("Exact source tuple required");
+  const bytes = JSON.stringify([1, ...repositories.map(service => revisions[service])]);
+  return "sha256:" + createHash("sha256").update(bytes).digest("hex");
+}
+
 export const SOURCE_DISPATCH_TYPE = "source-ci-passed";
 const signedApiJobs = Object.freeze(["quality", "postgres", "containers", "trusted-containers", "attest-private-platform-images"]);
 export const SKIPPED_SIGNED_API_JOBS = Object.freeze(["private-registry-seed", "unprivileged-containers"]);

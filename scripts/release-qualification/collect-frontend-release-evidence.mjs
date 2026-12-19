@@ -62,7 +62,8 @@ export function readPublicFrontendBundles({ component, index, fetch }) {
 export function collectFrontendReleaseEvidence({ workflow, evidence, trust }) {
   const repository = SOURCE_REPOSITORIES.frontend;
   assert.deepEqual(workflow, { repository, path: PRIVATE_FRONTEND_WORKFLOW, ref: "refs/heads/main",
-    commit: workflow.commit, runId: workflow.runId, attempt: "1" });
+    commit: workflow.commit, runId: workflow.runId, attempt: "1",
+    ...(workflow.event === "workflow_run" ? { event: "workflow_run" } : {}) });
   assert.ok(isRevision(workflow.commit) && isGithubId(workflow.runId));
   const directory = mkdtempSync(join(tmpdir(), "frontend-release-attestations-"));
   try {
