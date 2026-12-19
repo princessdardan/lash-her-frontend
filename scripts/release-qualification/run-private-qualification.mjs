@@ -14,6 +14,7 @@ import { privateRegistryReader } from "./private-registry-evidence.mjs";
 import { githubSourceApi, readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
 import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
+import { selectSharedNode } from "../../ops/gateway/runtime/shared-node.mjs";
 
 const recoveryPostgres = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6";
 
@@ -120,17 +121,34 @@ function requireCachedImages({ config, evidence, frontend, env, qualificationWor
   return selected;
 }
 
+export function privateScanNodeContext({ sourceRoot, component, env, execute = run }) {
+  const root = sourceDirectory(sourceRoot, component.source);
+  const frontend = component.source === "frontend";
+  const runtime = join(root, frontend ? "ops/gateway/runtime" : "ops/runtime");
+  const recipe = join(root, component.key === "gateway" ? "ops/gateway/Dockerfile"
+    : component.key === "frontendMigration" ? "ops/platform/Dockerfile.frontend-migration" : "Dockerfile");
+  const selected = selectSharedNode(recipe, runtime, ARTIFACT_PLATFORM);
+  assert.ok(selected, "Private scans require the signed Node context for the selected source");
+  const bytes = execute("docker", ["buildx", "imagetools", "inspect", "--raw", selected.image], root, env);
+  assert.ok(bytes.length > 0 && bytes.length <= 262_144 && artifactHash(bytes) === selected.image.split("@")[1],
+    "Anonymous signed Node manifest mismatch");
+  return selected.context;
+}
+
 function privateScans({ sourceRoot, evidence, emptyConfig, ...binding }) {
   const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
   const images = requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
-  for (const component of ARTIFACT_COMPONENTS) {
+  // Resolve every checked-out recipe before scanning. The source-specific
+  // verifier then independently checks this context and the installed binary.
+  const contexts = ARTIFACT_COMPONENTS.map(component => privateScanNodeContext({ sourceRoot, component, env }));
+  for (const [index, component] of ARTIFACT_COMPONENTS.entries()) {
     const local = component.local, image = images[component.key];
     const raw = fileFor(evidence, `${local}-raw-scan.json`), output = fileFor(evidence, `${local}-runtime`);
     run("trivy", ["image", "--image-src", "docker", "--format", "json", "--exit-code", "0", "--output", raw, image], frontend, env);
     const root = sourceDirectory(sourceRoot, component.source);
     const verify = join(root, component.source === "frontend" ? "ops/gateway/runtime/verify.mjs" : "ops/runtime/verify.mjs");
     run(process.execPath, [verify, image, raw, output], root,
-      { ...env, ...(component.key === "frontendMigration" ? { FRONTEND_RUNTIME_IMAGE: "migration" } : {}) });
+      { ...env, SHARED_NODE_CONTEXT: contexts[index], ...(component.key === "frontendMigration" ? { FRONTEND_RUNTIME_IMAGE: "migration" } : {}) });
     copyFileSync(join(output, "scan.json"), fileFor(evidence, `${local}-scan.json`));
   }
 }

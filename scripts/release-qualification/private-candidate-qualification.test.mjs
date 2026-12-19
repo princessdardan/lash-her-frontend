@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
+import { ARTIFACT_COMPONENTS, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { sourceFixture } from "../../ops/platform/release-inputs.fixture.mjs";
+import { nativeNodeInputs } from "../../ops/gateway/runtime/shared-node.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
-import { qualificationDockerHost } from "./run-private-qualification.mjs";
+import { privateScanNodeContext, qualificationDockerHost } from "./run-private-qualification.mjs";
 import { PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 
 test("public-only source verification cannot request a private API", async () => {
@@ -29,6 +33,7 @@ test("the frontend publisher is disabled by default and builds only the two publ
   const workflow = parse(source);
   assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
   const job = workflow.jobs.build;
+  assert.equal(job.name, "build (${{ matrix.component }})");
   assert.match(job.if, /vars\.FRONTEND_RELEASE_IMAGES_ENABLED == 'true'/u);
   assert.match(job.if, /github\.event\.repository\.private == false/u);
   assert.match(job.if, /github\.ref == 'refs\/heads\/main'/u);
@@ -43,6 +48,69 @@ test("the frontend publisher is disabled by default and builds only the two publ
   const verify = job.steps.find(step => step.name === "Verify the native runtime and enforce HIGH/CRITICAL scan");
   assert.equal(verify.env.SHARED_NODE_CONTEXT, "${{ steps.shared-node.outputs.context }}");
   assert.match(verify.run, /^bash ops\/platform\/qualify-isolated-runtime\.sh/u);
+});
+
+test("private scans require the exact signed anonymous runtime for all six components", t => {
+  const sourceRoot = mkdtempSync(join(realpathSync("/tmp"), "private-scan-context-"));
+  t.after(() => rmSync(sourceRoot, { recursive: true, force: true }));
+  const gateway = new URL("../../ops/gateway/Dockerfile", import.meta.url);
+  const migration = new URL("../../ops/platform/Dockerfile.frontend-migration", import.meta.url);
+  const originalRuntime = new URL("../../ops/gateway/runtime/", import.meta.url);
+  const { files, inputs } = nativeNodeInputs(gateway, fileURLToPath(originalRuntime));
+  const apiRecipe = readFileSync(gateway, "utf8")
+    .replaceAll("node-runtime", "node-build").replaceAll("/node-build/", "/node-runtime/")
+    .replace("COPY runtime/build-node.sh runtime/node-inputs.lock.json runtime/*-cve-*.patch",
+      "COPY ops/runtime/build-node.sh ops/runtime/node-inputs.lock.json ops/runtime/*-cve-*.patch");
+  const manifest = Buffer.from('{"schemaVersion":2,"localFixture":true}');
+  const digest = createHash("sha256").update(manifest).digest("hex");
+  const image = "ghcr.io/princessdardan/lash-her-patched-node-runtime@sha256:" + digest;
+  const authority = generateKeyPairSync("ed25519");
+  const pin = (source, value = inputs) => {
+    const root = sourceDirectory(sourceRoot, source);
+    const runtime = join(root, source === "frontend" ? "ops/gateway/runtime" : "ops/runtime");
+    const bytes = Buffer.from(JSON.stringify({ version: 1, platform: "linux/amd64", image, inputs: value, nodeSha256: "d".repeat(64) }));
+    const path = join(runtime, "shared-node.pin.json");
+    writeFileSync(path, JSON.stringify({ receipt: bytes.toString("base64"),
+      signature: sign(null, bytes, authority.privateKey).toString("base64") }));
+    return path;
+  };
+  for (const source of ["frontend", "course", "community"]) {
+    const root = sourceDirectory(sourceRoot, source);
+    const runtime = join(root, source === "frontend" ? "ops/gateway/runtime" : "ops/runtime");
+    mkdirSync(runtime, { recursive: true });
+    for (const file of files) copyFileSync(new URL(file, originalRuntime), join(runtime, file));
+    writeFileSync(join(runtime, "shared-node-authority.pub"), authority.publicKey.export({ type: "spki", format: "pem" }));
+    if (source === "frontend") {
+      mkdirSync(join(root, "ops/platform"));
+      copyFileSync(gateway, join(root, "ops/gateway/Dockerfile"));
+      copyFileSync(migration, join(root, "ops/platform/Dockerfile.frontend-migration"));
+    } else writeFileSync(join(root, "Dockerfile"), apiRecipe);
+    pin(source);
+  }
+  const env = { DOCKER_CONFIG: join(sourceRoot, "empty"), DOCKER_HOST: "unix:///owned/docker.sock" };
+  const seen = [];
+  const execute = (program, args, root, actualEnv) => {
+    assert.equal(program, "docker");
+    assert.deepEqual(args, ["buildx", "imagetools", "inspect", "--raw", image]);
+    assert.equal(actualEnv, env);
+    seen.push(root);
+    return manifest;
+  };
+  for (const component of ARTIFACT_COMPONENTS) {
+    const stage = component.source === "frontend" ? "node-runtime" : "node-build";
+    assert.equal(privateScanNodeContext({ sourceRoot, component, env, execute }), stage + "=docker-image://" + image);
+  }
+  assert.deepEqual(seen, ARTIFACT_COMPONENTS.map(component => sourceDirectory(sourceRoot, component.source)));
+  const component = ARTIFACT_COMPONENTS.find(item => item.key === "communityMigration");
+  for (const response of [Buffer.from("wrong"), Buffer.alloc(0), Buffer.alloc(262_145)]) {
+    assert.throws(() => privateScanNodeContext({ sourceRoot, component, env, execute: () => response }), /manifest mismatch/u);
+  }
+  assert.throws(() => privateScanNodeContext({ sourceRoot, component, env, execute: () => { throw new Error("no anonymous pull"); } }), /no anonymous pull/u);
+  const refuse = () => assert.fail("Missing or mismatched pin reached Docker");
+  const stale = pin("community", "f".repeat(64));
+  assert.throws(() => privateScanNodeContext({ sourceRoot, component, env, execute: refuse }), /require the signed Node context/u);
+  rmSync(stale);
+  assert.throws(() => privateScanNodeContext({ sourceRoot, component, env, execute: refuse }), /require the signed Node context/u);
 });
 
 test("private signing requires the one first-attempt owner workflow on canonical private main", () => {

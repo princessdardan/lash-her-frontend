@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   build:
+    name: build (${{ matrix.component }})
     if: >-
       vars.FRONTEND_RELEASE_IMAGES_ENABLED == 'true' && github.event_name == 'workflow_dispatch' &&
       github.repository == 'princessdardan/lash-her-frontend' && github.repository_id == '1114139712' &&
