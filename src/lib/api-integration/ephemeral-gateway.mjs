@@ -1,8 +1,9 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { request } from "node:https";
-import { ephemeralFrontend, ephemeralFrontendActive, ephemeralVercelIdentity } from "../env/ephemeral-frontend.mjs";
+import { ephemeralFrontend, ephemeralFrontendActive, ephemeralVercelIdentity, validateEphemeralFrontend } from "../env/ephemeral-frontend.mjs";
 
 export function ephemeralGatewayFetch(profile, clientKey, connect = request) {
+  const name = profile.version === 2 ? `p5-${validateEphemeralFrontend(profile).launchNonce}.invalid` : undefined;
   const fixturePath = `/course/v1/courses/${profile.slug}`;
   const routes = new Set([`GET ${fixturePath}`]);
   if (profile.acceptance) {
@@ -19,11 +20,15 @@ export function ephemeralGatewayFetch(profile, clientKey, connect = request) {
       !routes.has(`${method} ${path}`) || options.body) throw new Error("Ephemeral gateway route refused");
     const headers = new Headers(options.headers);
     const outbound = { accept: "application/json" };
+    if (name) outbound.host = name;
     for (const name of ["x-lash-workload-token", "x-request-id"]) {
       if (headers.has(name)) outbound[name] = headers.get(name);
     }
     if (path !== fixturePath && headers.has("authorization")) outbound.authorization = headers.get("authorization");
-    const req = connect({ hostname: profile.gatewayIp, path, method, ca: profile.ca, cert: profile.clientCert, key,
+    // The synthetic hostname is sent only in SNI and Host. The TCP dial still
+    // uses the exact IPv4 address in the immutable release profile.
+    const req = connect({ hostname: profile.gatewayIp, ...(name ? { servername: name, port: 443 } : {}),
+      path, method, ca: profile.ca, cert: profile.clientCert, key,
       rejectUnauthorized: true, agent: false, headers: outbound,
       signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
     }, res => {
