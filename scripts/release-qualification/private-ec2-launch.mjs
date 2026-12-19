@@ -31,7 +31,9 @@ export function verifyPrivateEc2HostProof(receipt, plan, images) {
   assert.equal(receipt.launchNonce,plan.launchNonce);
   assert.equal(receipt.expiresAt,plan.expiresAt);
   const rollback=receipt.privateRollback;
-  assert.equal(rollback?.state,"private-ec2-forward-historical-restore-passed");
+  assert.equal(rollback?.version,1);
+  assert.equal(rollback.state,"private-ec2-forward-historical-restore-passed");
+  assert.match(rollback.fixtureSha256,/^sha256:(?!0{64}$)[a-f0-9]{64}$/u);
   assert.equal(rollback.historicalIngress,"closed");
   const components={"gateway":"gateway","course-api":"courseRuntime","community-api":"communityRuntime",
     "course-tls":"gateway","community-tls":"gateway"};

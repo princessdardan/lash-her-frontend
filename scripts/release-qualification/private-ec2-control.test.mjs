@@ -66,6 +66,7 @@ test("private SSM starts only after separately proven toolchain readiness for th
   let stored=false;
   let supplied=marker;
   let absent=true;
+  let carrier=JSON.stringify({...plan,gatewayIp:host.gatewayIp})+"\n";
   const markerKey=`bootstrap/${plan.releaseId}/${plan.launchNonce}.ready.json`;
   const aws=async (service,operation,args)=>{
     counters.push(operation);
@@ -98,13 +99,17 @@ test("private SSM starts only after separately proven toolchain readiness for th
         return {Command:{CommandId:"12345678-1234-1234-1234-123456789abc"}};
       case "get-command-invocation":
         return {InstanceId:host.instanceId,CommandId:readArg("--command-id"),DocumentName:"lash-her-ephemeral-private-bootstrap-v2",
-          DocumentVersion:"1",Status:"Success",ResponseCode:0,StandardOutputContent:JSON.stringify({...plan,gatewayIp:host.gatewayIp})};
+          DocumentVersion:"1",Status:"Success",ResponseCode:0,StandardOutputContent:carrier};
       default: assert.fail(operation);
     }
   };
   const result=await configureEphemeralHost({aws,settings,plan,host,packet,pause:async()=>{},toolchain,directory});
   assert.equal(result.gatewayIp,host.gatewayIp);
   assert.deepEqual(counters.slice(0,5),["list-objects-v2","list-objects-v2","head-object","get-object","put-object"]);
+  carrier=carrier.trimEnd();
+  await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory}),/Complete private EC2 host receipt/u);
+  carrier=" ".repeat(24_000)+"\n";
+  await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory}),/Complete private EC2 host receipt/u);
   supplied={...marker,instanceId:"i-77777777777777777"};
   counters.length=0;
   await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory}));
@@ -183,17 +188,22 @@ test("host proof rejects incomplete worker evidence and any reused container acr
     item(images.current[i===0?"communityRuntime":"courseRuntime"],n+i)]));
   const native={migrationLoginClosed:true,runtimeRoleVerified:true,readOnlyPostflight:true,serverMajor:18};
   const receipt={launchNonce:plan.launchNonce,expiresAt:plan.expiresAt,privateRollback:{
-    state:"private-ec2-forward-historical-restore-passed",historicalIngress:"closed",
+    version:1,state:"private-ec2-forward-historical-restore-passed",historicalIngress:"closed",fixtureSha256:"sha256:"+"c".repeat(64),
     before:round("current",10),historical:round("historical",20),restored:round("current",30),
   },acceptance:{workerRestartVerified:true,workers,privateWorkerRestart:{state:"private-ec2-worker-restart-verified",
     before:workerRound(40),after:workerRound(50)},migrations:Object.fromEntries(["course","community","frontend"].map(name=>
     [name,{native,applied:1,image:images.current[name+"Migration"].image}]))}};
   verifyPrivateEc2HostProof(receipt,plan,images);
+  const hostCarrier={...receipt,releaseId:plan.releaseId,candidateSha256:plan.candidateSha256,
+    gatewayIp:"192.0.2.1",slug:"fixture-course",ca:"a".repeat(2_500),clientCert:"b".repeat(2_500)};
+  assert.ok(Buffer.byteLength(JSON.stringify(hostCarrier)+"\n")<24_000);
   for (const tamper of [
     value=>{value.acceptance.privateWorkerRestart.before={};},
     value=>{delete value.acceptance.privateWorkerRestart.after["course-media"];},
     value=>{value.acceptance.privateWorkerRestart.before["course-media"].id=value.acceptance.privateWorkerRestart.before["course-publisher"].id;},
     value=>{value.privateRollback.restored.gateway.id=value.privateRollback.before.gateway.id;},
+    value=>{value.privateRollback.version=2;},
+    value=>{value.privateRollback.fixtureSha256="sha256:"+"0".repeat(64);},
   ]) {
     const copy=structuredClone(receipt);
     tamper(copy);

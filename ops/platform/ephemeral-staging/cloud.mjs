@@ -236,7 +236,11 @@ export async function configureEphemeralHost({ aws, settings, plan, host, packet
   if (invocation.InstanceId !== host.instanceId || invocation.CommandId !== id ||
     invocation.DocumentName !== documentName || invocation.DocumentVersion !== "1" ||
     invocation.ResponseCode !== 0) throw new Error("Exact owned bootstrap result required");
-  const receipt = JSON.parse(invocation.StandardOutputContent);
+  const carrier = invocation.StandardOutputContent;
+  if (privateV4 && (typeof carrier !== "string" || Buffer.byteLength(carrier) >= 24_000 || !carrier.endsWith("\n"))) {
+    throw new Error("Complete private EC2 host receipt required");
+  }
+  const receipt = JSON.parse(carrier);
   if (receipt.releaseId !== plan.releaseId || receipt.candidateSha256 !== plan.candidateSha256 ||
     receipt.gatewayIp !== host.gatewayIp) throw new Error("Host bootstrap receipt belongs to another release");
   return receipt;

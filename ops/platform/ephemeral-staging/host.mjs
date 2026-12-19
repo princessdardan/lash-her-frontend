@@ -403,7 +403,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     const value = startHost(base, input);
     if (input.nativeOperators === true) value.acceptance.operatorEvidence = await retainNativeOperatorEvidence(base, input, value);
-    process.stdout.write(JSON.stringify(value) + "\n");
+    const carrier = JSON.stringify(value) + "\n";
+    if (input.privateOci && Buffer.byteLength(carrier) >= 24_000) throw new Error("SSM host receipt exceeds carrier bounds");
+    process.stdout.write(carrier);
   } catch {
     process.stderr.write("Ephemeral host bootstrap failed\n");
     process.exitCode = 1;

@@ -14,6 +14,12 @@ const exec = promisify(execFile);
 const hostPattern = /^[a-z0-9-]+\.vercel\.app$/u;
 const sha = bytes => "sha256:"+createHash("sha256").update(bytes).digest("hex");
 const project = "prj_g0158c5rJJcTIkzxLefwE4oXBp6z";
+const reviewedCliVersion = "66.2.0";
+
+function cliEnvironment() {
+  return {PATH:process.env.PATH,HOME:process.env.HOME,CI:"true",VERCEL_TELEMETRY_DISABLED:"1",
+    __VERCEL_NATIVE_DOWNLOAD:"0"};
+}
 
 function checkTarget(settings) {
   assert.ok(approvedVercelTarget(settings) && settings.vercelTarget==="dedicated-synthetic" &&
@@ -159,7 +165,7 @@ export async function vercelReadOnly({ cli, directory, settings, deploymentHost,
     assert.deepEqual([...url.searchParams.keys()].sort(),keys);
     const {stdout}=await execute(cli,["api",url.pathname+url.search,"-X","GET","--scope",settings.vercelTeamSlug],
       {cwd:directory,timeout:15_000,maxBuffer:1_000_000,encoding:"utf8",
-        env:{PATH:process.env.PATH,HOME:process.env.HOME,CI:"true",VERCEL_TELEMETRY_DISABLED:"1"}});
+        env:cliEnvironment()});
     return Response.json(JSON.parse(stdout));
   };
   return verifyVercelProject({settings,token:"operator-cli-read-only",fetch:reader});
@@ -179,6 +185,10 @@ export async function deployVerifiedEc2Prebuilt({
   assert.deepEqual(readdirSync(join(directory,".vercel")).sort(),["output","project.json"]);
   assert.equal(realpathSync(directory),directory);
   assert.equal(lstatSync(directory).mode&0o077,0);
+  assert.ok(isAbsolute(cli));
+  const version=await execute(cli,["--version"],{cwd:directory,timeout:5_000,maxBuffer:1024,encoding:"utf8",
+    env:cliEnvironment()});
+  assert.equal(version.stdout.trim(),reviewedCliVersion,"Reviewed protected deployment CLI version required");
   const fresh=async()=>{
     assert.ok(Date.parse(identity.expiresAt)>Date.now()+7*60_000);
     const current=await verifyCurrent();
@@ -214,7 +224,7 @@ export async function deployVerifiedEc2Prebuilt({
       "--project",settings.vercelProjectId,"--regions",settings.vercelFunctionRegion,
       "--env","EPHEMERAL_TLS_CLIENT_KEY","--env","EPHEMERAL_ACCEPTANCE_KEY","--env","EPHEMERAL_ACCEPTANCE_SIGNING",
       ...Object.entries(meta).flatMap(([key,value])=>["--meta",`${key}=${value}`])],{cwd:directory,timeout:300_000,maxBuffer:1_000_000,
-      encoding:"utf8",env:{PATH:process.env.PATH,HOME:process.env.HOME,CI:"true",VERCEL_TELEMETRY_DISABLED:"1",
+      encoding:"utf8",env:{...cliEnvironment(),
         VERCEL_ORG_ID:settings.vercelTeamId,VERCEL_PROJECT_ID:settings.vercelProjectId,EPHEMERAL_TLS_CLIENT_KEY:key.toString("base64"),
         EPHEMERAL_ACCEPTANCE_KEY:acceptanceKey,EPHEMERAL_ACCEPTANCE_SIGNING:JSON.stringify(signing)}});
   } catch { throw new Error("Private EC2 Vercel upload requires reconciliation before retry"); }

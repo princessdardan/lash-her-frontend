@@ -13,16 +13,24 @@ function oneId(value) {
 }
 
 function admitContainer({ execute, project, containerId, service, pin, closed }) {
-  const format='{{.ID}}|{{.Image}}|{{.ImageManifestDescriptor.Digest}}|{{.State.Running}}|{{.State.StartedAt}}|' +
-    '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|' +
-    '{{json .HostConfig.PortBindings}}';
-  const fields=execute("docker",["container","inspect","--format",format,containerId]).trim().split("|");
-  assert.equal(fields.length,8);
-  assert.deepEqual(fields.slice(0,4),[containerId,pin.indexDigest,pin.manifestDigest,"true"]);
-  assert.ok(Number.isFinite(Date.parse(fields[4])));
-  assert.deepEqual(fields.slice(5,7),[project,service]);
-  if (closed) assert.ok(fields[7]==="null" || fields[7]==="{}","Historical container exposes a host port");
-  return {id:containerId,image:fields[1],platform:fields[2],startedAt:fields[4]};
+  // Read JSON directly because Docker clients expose different field
+  // capitalizations in their Go template contexts.
+  const results=JSON.parse(execute("docker",["container","inspect",containerId]));
+  assert.ok(Array.isArray(results) && results.length===1);
+  const {Id,Image,ImageManifestDescriptor,State,Config,HostConfig}=results[0];
+  assert.equal(Id,containerId);
+  assert.equal(Image,pin.indexDigest);
+  assert.equal(ImageManifestDescriptor?.digest,pin.manifestDigest);
+  assert.equal(State?.Running,true);
+  assert.ok(Number.isFinite(Date.parse(State.StartedAt)));
+  assert.equal(Config?.Labels?.["com.docker.compose.project"],project);
+  assert.equal(Config?.Labels?.["com.docker.compose.service"],service);
+  if (closed) {
+    const ports=HostConfig?.PortBindings;
+    assert.ok(ports===null || (ports && Object.getPrototypeOf(ports)===Object.prototype &&
+      Object.keys(ports).length===0),"Historical container exposes a host port");
+  }
+  return {id:Id,image:Image,platform:ImageManifestDescriptor.digest,startedAt:State.StartedAt};
 }
 
 function ready(execute, admitted, service) {
