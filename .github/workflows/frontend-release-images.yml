@@ -127,7 +127,10 @@ jobs:
             (.repository == null or (.repository.id == 1114139712 and .repository.private == false))' >/dev/null
           tag="$IMAGE:frontend-ci-$GITHUB_RUN_ID-1-$GITHUB_SHA"
           if docker buildx imagetools inspect --raw "$tag" >"$RUNNER_TEMP/frontend-existing.json" 2>"$RUNNER_TEMP/frontend-existing.error"; then exit 1; fi
-          rg -qi 'manifest unknown|not found' "$RUNNER_TEMP/frontend-existing.error"
+          diagnostic=$(<"$RUNNER_TEMP/frontend-existing.error")
+          prefix="ERROR: $tag: "
+          [[ "$diagnostic" != *$'\n'* && "$diagnostic" == "$prefix"* ]] || exit 1
+          printf '%s\n' "${diagnostic#"$prefix"}" | grep -Eiq '^(manifest unknown(: manifest unknown)?|not found)$'
           docker image tag "$LOCAL_IMAGE" "$tag"
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
           docker push "$tag"

@@ -34,7 +34,10 @@ case "$operation" in
       paths+=(sealed)
     fi
     if oras resolve "$tag" >"$metadata/prior" 2>"$metadata/prior.error"; then exit 1; fi
-    rg -qi 'manifest unknown|not found' "$metadata/prior.error"
+    diagnostic=$(<"$metadata/prior.error")
+    prefix="Error response from registry: failed to resolve digest: $tag: "
+    [[ "$diagnostic" != *$'\n'* && "$diagnostic" == "$prefix"* ]] || exit 1
+    printf '%s\n' "${diagnostic#"$prefix"}" | grep -Eiq '^(manifest unknown(: manifest unknown)?|not found)$'
     # Only these qualification outputs leave the runner, in the owning private package.
     tar -czf "$metadata/evidence.tar.gz" -C "$workspace" "${paths[@]}"
     [[ $(wc -c < "$metadata/evidence.tar.gz") -le 268435456 ]] || exit 1
