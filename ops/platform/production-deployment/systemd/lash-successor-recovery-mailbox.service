@@ -1,0 +1,19 @@
+[Unit]
+Description=Serve signed successor recovery messages to the pinned restore peer
+ConditionPathExists=/etc/lash-her/automatic-production/recovery-mailbox.enabled
+After=network-online.target
+
+[Service]
+Type=simple
+UMask=0077
+Environment=LASH_SUCCESSOR_RECOVERY_SPOOL_ENABLED=true
+Environment=LASH_SUCCESSOR_RECOVERY_MAILBOX_ENABLED=true
+ExecStart=/usr/local/bin/node /usr/local/libexec/lash-her/automatic-production/production-deployment/recovery-spool-service.mjs serve
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/lash-her/automatic-production/recovery-spool/restore
+
+[Install]
+WantedBy=multi-user.target

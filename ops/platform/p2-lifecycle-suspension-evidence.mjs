@@ -1,5 +1,6 @@
 // Source-parent browser/pending composition. A plan or caller JSON is not an
 // issued browser artifact. Live authority comes from this fixed child process.
+import { hasCandidateSourceApproval } from "./source-policy.mjs";
 import { P2_CANONICAL_BROWSER_ORIGIN } from "./p2-canonical-browser-origin.mjs";
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -74,8 +75,7 @@ export function prepareP2LifecycleSuspensionPlan(candidate, input, expectedProfi
   const persistencePlan = prepareP2LifecyclePersistencePlan(Object.fromEntries(fields.map(name => [name, input.persistencePlan?.[name]])), profile), sourceCommit = persistencePlan.sources.frontend;
   demand(isDeepStrictEqual(input.persistencePlan, persistencePlan));
   demand(candidate?.version === (profile ? 3 : 2) && candidate.environment === "staging" && candidate.contractPhase === "p2"
-    && candidate.integration?.state === "passed" && candidate.sourceApproval?.mode === "single-operator-dispatch"
-    && candidate.sourceApproval.operatorGithubUserId === "8996309" && candidate.releaseId === persistencePlan.releaseId
+    && candidate.integration?.state === "passed" && hasCandidateSourceApproval(candidate) && candidate.releaseId === persistencePlan.releaseId
     && candidate.sources?.frontend?.repository === "https://github.com/princessdardan/lash-her-frontend.git"
     && candidate.sources.frontend.requiredChecks === "passed" && candidate.sources.frontend.commit === sourceCommit
     && input.candidateSha256 === persistencePlan.candidateSha256 && input.operatorSourceCommit === sourceCommit

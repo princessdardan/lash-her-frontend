@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -35,5 +35,26 @@ exit "$VERIFY"
       ...(prewarm ? [] : ["node clean-reference-builder verify.mjs"]),
       "docker buildx rm clean-reference-builder",
     ]);
+  });
+}
+
+for (const status of [0, 17]) {
+  test(`shared reference cache publishes only after a successful verifier (exit ${status})`, t => {
+    const tmp = mkdtempSync(join(tmpdir(), "isolated-cache-test-"));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const log = join(tmp, "calls"), pool = join(tmp, "platform-native-reference-cache");
+    writeFileSync(join(tmp, "docker"), '#!/bin/bash\nif [[ "$2" == create ]]; then echo clean-reference-builder; fi\n', { mode: 0o755 });
+    writeFileSync(join(tmp, "node"), `#!/bin/bash
+[[ "$NATIVE_REFERENCE_PENDING" == "$SHARED_NATIVE_CACHE_ROOT"/pending.* ]] || exit 2
+if [[ "$2" == --publish ]]; then echo published >> "$CALLS"; exit 0; fi
+if [[ "$1" == *prewarm-candidate-runtime.mjs ]]; then echo prewarmed >> "$CALLS"; exit 0; fi
+echo scanned >> "$CALLS"; exit "$VERIFY"
+`, { mode: 0o755 });
+    const result = spawnSync("bash", [helper, "api", "/source", "a".repeat(40), "/cache", "node", "verify.mjs"],
+      { env: { ...process.env, PATH: tmp + delimiter + process.env.PATH, CALLS: log,
+        RUNNER_TEMP: tmp, SHARED_NATIVE_CACHE_ROOT: pool, VERIFY: String(status) }, encoding: "utf8" });
+    assert.equal(result.status, status, result.stderr);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["prewarmed", "scanned", ...(status ? [] : ["published"])]);
+    assert.deepEqual(readdirSync(pool), []);
   });
 }

@@ -1,4 +1,5 @@
 // Staging role preparation only. No application SQL, admission or provider authority.
+import { hasCandidateSourceApproval } from "./source-policy.mjs";
 import { createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, readFileSync, writeFileSync, fsyncSync, linkSync, unlinkSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -45,7 +46,7 @@ export function prepareFrontendRolesPlan(candidate, job, specification, expected
     if (expectedProfile !== undefined) parseQualificationTargetProfileRef(expectedProfile);
     const profile = profileContext(expectedProfile, candidate, candidate?.frontendMigration, job, job?.target, specification);
     demand(candidate?.version === (profile ? 3 : 2) && candidate.environment === "staging" && candidate.integration?.state === "passed" &&
-      candidate.sourceApproval?.mode === "single-operator-dispatch" && candidate.sourceApproval.operatorGithubUserId === "8996309" &&
+      hasCandidateSourceApproval(candidate) &&
       candidate.sources?.frontend?.repository === "https://github.com/princessdardan/lash-her-frontend.git" && candidate.sources.frontend.requiredChecks === "passed" &&
       candidate.contractPhase === "p2" && /^sha256:[a-f0-9]{64}$/u.test(candidate.phase2ContractManifestSha256 ?? "") &&
       job?.version === (profile ? 2 : 1) && job.operator === "Dardan" && job.environment === "staging" && job.releaseId === candidate.releaseId &&

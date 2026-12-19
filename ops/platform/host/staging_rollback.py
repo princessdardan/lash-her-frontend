@@ -25,13 +25,8 @@ COMPATIBILITY_CHECKS = {"frontend-sdk-oidc-catalog-tls", *runtime.PROBE_CHECKS, 
     "worker-recovered-after-restart", "maintenance-holds-application-writes"}
 
 
-def compatibility(directory, previous_sha256, proof_sha256, selected):
-    staging_state.outside_checkout(directory)
-    previous_raw = migrate.read_input(directory, "compatible.candidate.json", 2_000_000)
-    proof_raw = migrate.read_input(directory, "compatibility-proof.json", 2_000_000)
-    demand(migrate.file_hash(previous_raw) == previous_sha256 and migrate.file_hash(proof_raw) == proof_sha256,
-           "ROLLBACK_REVIEWED_COMPATIBILITY_HASHES_REQUIRED")
-    previous, proof = json.loads(previous_raw), json.loads(proof_raw)
+def verify_compatibility_rounds(previous, proof, selected, *, service_count=8):
+    """Read-only compatibility checks shared with offline registry validation."""
     images = {key: info["image"] for key, info in selected["artifacts"].items()}
     demand(proof.get("status") == "PUBLISHED_APPLICATION_ROLLBACK_AND_DURABLE_RECOVERY_PASS"
            and proof.get("cleanupPassed") is True and proof.get("actualStagingChanged") is False
@@ -42,14 +37,14 @@ def compatibility(directory, previous_sha256, proof_sha256, selected):
     demand(len(rounds) == 3 and [r.get("phase") for r in rounds] == ["current", "compatible-rollback", "restore-current"]
            and all(len(r.get("records", [])) == 15 and {c.get("name") for c in r["records"]} == COMPATIBILITY_CHECKS
                    and all(c.get("passed") is True for c in r["records"])
-                   and r.get("preservedPriorBusinessRows") is True and len(r.get("gracefulStop", {}).get("processes", [])) == 8
+                   and r.get("preservedPriorBusinessRows") is True and len(r.get("gracefulStop", {}).get("processes", [])) == service_count
                    and all(c.get("running") is False and c.get("exitCode") == 0 and c.get("oomKilled") is False
                            for c in r["gracefulStop"]["processes"]) for r in rounds), "ROLLBACK_COMPLETE_OWNED_ROUNDS_REQUIRED")
     for index, round_value in enumerate(rounds):
         refs = previous["images"] if index == 1 else images
         actual = round_value.get("runningImages", [])
-        demand(len(actual) == 8 and {c.get("service") for c in actual} == set(runtime.SERVICES)
-               and len({c.get("containerId") for c in actual}) == 8
+        demand(len(actual) == service_count and {c.get("service") for c in actual} == set(runtime.SERVICES)
+               and len({c.get("containerId") for c in actual}) == service_count
                and all(c.get("reference") == refs[runtime.IMAGE_KEYS[c["service"]]] for c in actual)
                and (index == 0 or round_value.get("recoveredPendingEvents") == 2), "ROLLBACK_ACTUAL_IMAGE_AND_RECOVERY_PROOF_REQUIRED")
     fixture = rounds[0].get("ordinaryAdminFixture", {})
@@ -57,6 +52,17 @@ def compatibility(directory, previous_sha256, proof_sha256, selected):
            and fixture.get("retainedWork", {}).get("status") == "STAGING_DURABLE_WORK_RETAINED"
            and fixture.get("recoveredWork", {}).get("status") == "STAGING_DURABLE_WORK_RECOVERED"
            and fixture.get("recoveredWork", {}).get("eventsRecovered") == 2, "ROLLBACK_ACTUAL_FIXTURE_COORDINATOR_PROOF_REQUIRED")
+    return images
+
+
+def compatibility(directory, previous_sha256, proof_sha256, selected):
+    staging_state.outside_checkout(directory)
+    previous_raw = migrate.read_input(directory, "compatible.candidate.json", 2_000_000)
+    proof_raw = migrate.read_input(directory, "compatibility-proof.json", 2_000_000)
+    demand(migrate.file_hash(previous_raw) == previous_sha256 and migrate.file_hash(proof_raw) == proof_sha256,
+           "ROLLBACK_REVIEWED_COMPATIBILITY_HASHES_REQUIRED")
+    previous, proof = json.loads(previous_raw), json.loads(proof_raw)
+    images = verify_compatibility_rounds(previous, proof, selected)
     for key in RUNTIME_KEYS:
         reference = previous["images"].get(key)
         demand(isinstance(reference, str) and re.fullmatch(re.escape(images[key].split("@")[0]) + r"@sha256:[a-f0-9]{64}", reference)

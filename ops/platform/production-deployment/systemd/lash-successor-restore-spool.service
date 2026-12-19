@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore an authenticated local successor checkpoint in isolation
+ConditionPathExists=/etc/lash-her/automatic-production/restore-spool.enabled
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=LASH_SUCCESSOR_RECOVERY_SPOOL_ENABLED=true
+ExecStart=/usr/local/bin/node /usr/local/libexec/lash-her/automatic-production/production-deployment/recovery-spool-service.mjs restore
+TimeoutStartSec=9min
+NoNewPrivileges=true

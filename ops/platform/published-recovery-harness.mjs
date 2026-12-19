@@ -14,8 +14,14 @@ import { verifyRecoveredWork } from "./host/staging_work.mjs";
 const { values: args } = parseArgs({ options: {
   "source-root": { type: "string" }, candidate: { type: "string" }, "rollback-candidate": { type: "string" },
   "docker-host": { type: "string" }, output: { type: "string" },
+  "cached-only": { type: "boolean" },
+  "private-images": { type: "boolean" },
 } });
-if (Object.values(args).length !== 5 || !args["docker-host"]?.startsWith("unix://") || existsSync(args.output)) throw new Error("Explicit source/candidates/local socket and new receipt required");
+const cachedOnly = args["cached-only"] === true;
+const privateImages = args["private-images"] === true;
+if (privateImages && !cachedOnly) throw new Error("Private compatibility requires a cached isolated runner");
+if (!["source-root", "candidate", "rollback-candidate", "docker-host", "output"].every(name => args[name]) ||
+  !args["docker-host"]?.startsWith("unix://") || existsSync(args.output)) throw new Error("Explicit source/candidates/local socket and new receipt required");
 const root = resolve(args["source-root"]);
 const selected = JSON.parse(readFileSync(args.candidate, "utf8"));
 const previous = JSON.parse(readFileSync(args["rollback-candidate"], "utf8"));
@@ -26,8 +32,13 @@ if (execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" })
 execFileSync("git", ["-C", root, "diff", "--quiet", "HEAD"]);
 const { privateTlsPolicies } = await import(join(root, "ops/platform/configuration.mjs"));
 const component = { gateway: "gateway", "course-runtime": "courseRuntime", "course-migration": "courseMigration", "community-runtime": "communityRuntime", "community-migration": "communityMigration" };
-for (const candidate of [selected, previous]) for (const key of Object.values(component)) {
-  if (!/^ghcr\.io\/princessdardan\/lash-her-platform-[a-z-]+@sha256:[a-f0-9]{64}$/u.test(candidate.images?.[key] ?? "")) throw new Error("Immutable reviewed images required");
+for (const candidate of [selected, previous]) for (const [name, key] of Object.entries(component)) {
+  const namespace = privateImages && candidate === selected && key !== "gateway" ? "private" : "platform";
+  const prefix = `ghcr.io/princessdardan/lash-her-${namespace}-${name}@sha256:`;
+  const reference = candidate.images?.[key];
+  if (typeof reference !== "string" || !reference.startsWith(prefix) || !/^(?!0+$)[a-f0-9]{64}$/u.test(reference.slice(prefix.length))) {
+    throw new Error("Immutable reviewed images required");
+  }
 }
 const postgresImage = "postgres@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6";
 const runId = randomUUID();
@@ -43,8 +54,10 @@ const cached = (reference) => localImageId((command, commandArgs) => execFileSyn
   ["--host", args["docker-host"], ...commandArgs], { encoding: "utf8" }), reference);
 const image = (name) => cached(selected.images[component[name]]);
 for (const key of ["gateway", "courseRuntime", "communityRuntime"]) cached(previous.images[key]);
+if (cachedOnly) cached(postgresImage);
 const images = Object.fromEntries(["gateway", "course-runtime", "course-migration", "community-runtime", "community-migration"].map((name) => [name, image(name)]));
 const environment = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG"].filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
+if (cachedOnly && process.env.DOCKER_CONFIG) environment.DOCKER_CONFIG = process.env.DOCKER_CONFIG;
 Object.assign(environment, {
   OWNED_DOCKER_SOCKET: args["docker-host"], APP_ENV: "staging", RELEASE_DIR: directory, GATEWAY_IMAGE: images.gateway,
   COURSE_RUNTIME_IMAGE: images["course-runtime"], COURSE_MIGRATION_IMAGE: images["course-migration"],
@@ -146,9 +159,13 @@ try {
   // Refuse a topology with any host publication before starting a container.
   const config = JSON.parse(compose(["config", "--format", "json"], { stdio: ["ignore", "pipe", log] }).stdout);
   if (Object.values(config.services).some((service) => service.ports?.length)) throw new Error("Owned fixture must publish no host port");
+  if (cachedOnly && (Object.values(config.networks).some(network => network.internal !== true || network.external) ||
+    Object.values(config.services).some(service => service.network_mode || service.privileged || service.build))) {
+    throw new Error("Owned compatibility services require strictly isolated cached inputs");
+  }
   // The media fixture uses another PostgreSQL variant; never assume this exact
   // compatibility-test digest was populated by an earlier workflow step.
-  run("docker", ["pull", "--platform", "linux/amd64", postgresImage]);
+  if (!cachedOnly) run("docker", ["pull", "--platform", "linux/amd64", postgresImage]);
   compose(["up", "--pull", "never", "-d", "postgres"]);
   await waitFor("postgres", () => spawnSync("docker", [...composeArgs, "exec", "-T", "postgres", "pg_isready", "-U", "postgres"], { env: environment, stdio: "ignore" }).status === 0);
   const sql = (name, statement) => JSON.parse(compose(["exec", "-T", "postgres", "psql", "-U", "postgres", "-d", `lash_her_${name}_p1_test`, "-v", "ON_ERROR_STOP=1", "-A", "-t", "-c", statement], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim());
@@ -169,6 +186,10 @@ try {
     community: sql("community", `SELECT json_build_object('projections',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT stream_id,user_id,course_id,state,applied_version,highest_observed_version,status FROM course_enrollment_projections ORDER BY stream_id) t),'inbox',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT event_id,canonical_digest,status FROM course_enrollment_inbox ORDER BY event_id) t))`),
   });
   const preserves = (before, after) => Object.entries(before).every(([owner, tables]) => Object.entries(tables).every(([table, rows]) => rows.every((row) => after[owner][table].some((value) => JSON.stringify(value) === JSON.stringify(row)))));
+  const journalHashes = () => Object.fromEntries(["course", "community"].map(name => [name,
+    createHash("sha256").update(JSON.stringify(sql(name,
+      "SELECT json_agg(json_build_array(hash,created_at::text) ORDER BY id) FROM drizzle.__drizzle_migrations"))).digest("hex")]));
+  const postMigrationJournals = cachedOnly ? journalHashes() : undefined;
   let priorData, carriedEvents, fixture = { userId, courseId };
   seed(fixture);
   for (const [index, candidate] of [selected, previous, selected].entries()) {
@@ -209,6 +230,7 @@ try {
       return { service, containerId: id, ...actual };
     });
     const data = snapshots();
+    if (cachedOnly && JSON.stringify(journalHashes()) !== JSON.stringify(postMigrationJournals)) throw new Error("Owned post-migration journals changed during runtime rehearsal");
     if (priorData && !preserves(priorData, data)) throw new Error("Prior business data changed during application replacement");
     let recovered = [];
     if (carriedEvents) {
@@ -272,6 +294,16 @@ try {
       run("docker", [...composeArgs.slice(2), "-f", join(directory, "gateway-daemon.yaml"), "up", "--pull", "never", "-d", "--no-deps", "gateway"]);
       await waitFor("replacement gateway daemon health", () => spawnSync("docker", [...composeArgs, "exec", "-T", "gateway", "node", "-e", "fetch('http://127.0.0.1:9100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], { env: environment, stdio: "ignore" }).status === 0);
     }
+    const stopReadyImages = privateImages ? services.map(service => {
+      const id = compose(["ps", "-q", service], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim();
+      const observed = JSON.parse(run("docker", ["inspect", "--format",
+        '{"containerId":{{json .Id}},"reference":{{json .Config.Image}},"running":{{json .State.Running}}}', id],
+      { stdio: ["ignore", "pipe", log] }).stdout);
+      const first = runningImages.find(value => value.service === service);
+      if (observed.running !== true || observed.reference !== first.reference ||
+        (service !== "gateway" && observed.containerId !== first.containerId)) throw new Error("Published terminal running set changed");
+      return { service, ...observed };
+    }) : runningImages;
     const beforeStop = Date.now();
     compose(["stop", "-t", "30", ...services]);
     const statuses = services.map((service) => {
@@ -279,19 +311,21 @@ try {
       const stopped = JSON.parse(run("docker", ["inspect", "--format",
         '{"reference":{{json .Config.Image}},"state":{{json .State}}}', id], { stdio: ["ignore", "pipe", log] }).stdout);
       const state = stopped.state;
-      const running = runningImages.find(instance => instance.service === service);
-      if (stopped.reference !== running.reference || (service !== "gateway" && id !== running.containerId))
+      const running = stopReadyImages.find(instance => instance.service === service);
+      if (stopped.reference !== running.reference || ((privateImages || service !== "gateway") && id !== running.containerId))
         throw new Error("Published stopping image differs from the reviewed round");
       return { service, containerId: id, reference: stopped.reference, running: state.Running, exitCode: state.ExitCode, oomKilled: state.OOMKilled,
         startedAt: state.StartedAt, finishedAt: state.FinishedAt };
     });
-    rounds.at(-1).gracefulStop = { durationMs: Date.now() - beforeStop, processes: statuses };
+    rounds.at(-1).gracefulStop = { durationMs: Date.now() - beforeStop, processes: statuses,
+      ...(privateImages ? { observedRunning: stopReadyImages } : {}) };
     const failed = statuses.filter((state) => state.running || state.exitCode !== 0 || state.oomKilled);
     if (failed.length) throw new Error(`Process failed graceful stop: ${failed.map((state) => state.service).join(",")}`);
   }
   resultReceipt = { ...resultReceipt, status: "PUBLISHED_APPLICATION_ROLLBACK_AND_DURABLE_RECOVERY_PASS", images: selected.images, rollbackImages: previous.images,
     rounds, transitions, ownedMigrations: sqlReceipts, applicationVersionOverlapped: false, strategy: "maintenance window: stop all current processes before replacing images", frontendSource: selected.sources.frontend,
-    actualStagingChanged: false, productionChanged: false, vmRecreationVerified: false, nativeSchedulerVerified: false };
+    actualStagingChanged: false, productionChanged: false, vmRecreationVerified: false, nativeSchedulerVerified: false,
+    ...(cachedOnly ? { cachedOnly: true, postMigrationJournals } : {}) };
 
 } catch (error) {
   resultReceipt = { ...resultReceipt, rounds, transitions, ownedMigrations: sqlReceipts, reason: error instanceof Error && /^(?:Published|Owned|Prior|Durable|Process|Isolated|Harness)/u.test(error.message) ? error.message : "Owned recovery fixture failed" };
@@ -311,5 +345,5 @@ resultReceipt.fixtureHashes = Object.fromEntries(["owned-image-migrate", "owned-
 resultReceipt.stagingFixtureSha256 = createHash("sha256").update(readFileSync(join(import.meta.dirname, "host/staging_fixture.mjs"))).digest("hex");
 resultReceipt.stagingWorkSha256 = createHash("sha256").update(readFileSync(join(import.meta.dirname, "host/staging_work.mjs"))).digest("hex");
 resultReceipt.runnerSha256 = createHash("sha256").update(readFileSync(import.meta.filename)).digest("hex");
-writeFileSync(args.output, JSON.stringify(resultReceipt, null, 2) + "\n", { flag: "wx", mode: 0o644 });
-process.stdout.write(JSON.stringify(resultReceipt) + "\n");
+writeFileSync(args.output, JSON.stringify(resultReceipt, null, 2) + "\n", { flag: "wx", mode: cachedOnly ? 0o600 : 0o644 });
+if (!cachedOnly) process.stdout.write(JSON.stringify(resultReceipt) + "\n");

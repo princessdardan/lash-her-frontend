@@ -28,17 +28,23 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   assert.equal(steps[preflight].run, "node scripts/ci-image-inputs.mjs frontend --preflight");
   assert.equal(steps[install].if, "${{ steps.image-preflight.outputs.changed != 'false' }}");
   assert.equal(steps[selector].run, "node scripts/ci-image-inputs.mjs frontend");
+  const summary = steps.find(step => step.with?.name === "frontend-operator-schema-summary");
+  assert.equal(summary.if, "${{ steps.image-inputs.outputs.changed == 'true' }}");
+  assert.match(summary.with.path, /frontend-schema-summary\.json/u);
+  assert.equal(summary.with["if-no-files-found"], "error");
   const rehearsal = ci.jobs["quality-and-unit"].steps.find(step => step.run === "python3 ops/platform/host/frontend_transfer_test.py --pull");
   assert.ok(rehearsal && !rehearsal.if && !ci.jobs["quality-and-unit"].if);
   const gate = ci.jobs.browser.steps.find(step => step.name === "Require expected CI dependency results");
+  assert.match(ci.jobs["application-scope"].outputs.required,
+    /github\.ref == 'refs\/heads\/main' \|\| github\.event_name == 'workflow_dispatch'/u);
   assert.equal(gate.env.EXPECTED_PLATFORM_RESULT, "${{ github.event_name == 'pull_request' && 'skipped' || 'success' }}");
   for (const job of [ci.jobs.build, ci.jobs["browser-tests"]]) {
     assert.equal(job.needs, "application-scope");
-    assert.equal(job.if, "${{ github.event_name != 'pull_request' || needs.application-scope.outputs.required != 'false' }}");
+    assert.equal(job.if, "${{ needs.application-scope.outputs.required != 'false' }}");
   }
   assert.ok(ci.jobs.browser.needs.includes("application-scope"));
   assert.match(gate.env.DEPENDENCIES_PASSED, /needs\.application-scope\.result == 'success'/u);
-  assert.equal(ci.jobs.browser.env.EXPECTED_APP_RESULT, "${{ github.event_name == 'pull_request' && needs.application-scope.outputs.required == 'false' && 'skipped' || 'success' }}");
+  assert.equal(ci.jobs.browser.env.EXPECTED_APP_RESULT, "${{ needs.application-scope.outputs.required == 'false' && 'skipped' || 'success' }}");
   const check = (expected, migration, platform, dependencies = "true", app = "success", build = app, browsers = app) =>
     spawnSync("bash", ["-e", "-c", gate.run], { env: {
       ...process.env,
@@ -102,21 +108,22 @@ test("image qualification follows the changed inputs and full release dispatch",
     });
     assert.deepEqual(results, [install, ...expected, app].map(changed => `changed=${changed}`));
   };
-  const push = (before, after, expected, install) => check("push", { before, after }, expected, install);
+  const push = (before, after, expected, install, app) => check("push", { before, after, ref: "refs/heads/staging" }, expected, install, app);
 
   git("init", "-q");
   try {
     const initial = commit(workflowPath, workflow);
     const documentation = commit("API-INTEGRATION-EXECUTION.md", "Documentation only\n");
-    push(initial, documentation, [false, false]);
+    push(initial, documentation, [false, false], false, false);
+    check("push", { before: initial, after: documentation, ref: "refs/heads/main" }, [true, false]);
     const ui = commit("src/app/page.tsx", "export default function Page() { return null; }\n");
     push(documentation, ui, [false, false]);
     const transfer = commit("ops/platform/host/frontend_transfer.py", "# transfer\n");
     const rehearsal = commit("ops/platform/host/frontend_transfer_test.py", "# rehearsal\n");
     const guide = commit("ops/platform/source-gate.md", "Guide\n");
-    push(ui, transfer, [false, false]);
-    push(transfer, rehearsal, [false, false]);
-    push(ui, guide, [false, false]);
+    push(ui, transfer, [false, false], false, false);
+    push(transfer, rehearsal, [false, false], false, false);
+    push(ui, guide, [false, false], false, false);
     const ledger = commit("ops/platform/frontend-admission.sql", "-- ledger\n");
     push(ui, ledger, [true, false]);
     const fixture = commit("ops/platform/host/p2_rotation_owned_rehearsal_test.py", "# fixture\n");

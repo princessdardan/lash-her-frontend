@@ -1,0 +1,21 @@
+# Incremental artifact qualification (Phase 2)
+
+The frontend candidate workflow selects up to six immutable images. Source verification, the latest passing CI on each exact main revision, reviewed contract bytes, fresh runtime scans, the isolated harness, rollback checks and the signed candidate manifest remain required.
+
+## Image selection
+
+The first run with the new evidence format builds all six images. Later runs look at the latest 12 successful main workflow runs and consider up to two verified catalogs. A catalog contains the signed candidate manifest and original image bundles. The workflow binds it to GitHub's canonical repository, successful run, attempt and workflow commit. It verifies the manifest and image attestations against the exact workflow and ref. The verified certificate and statement must both identify the recorded run and attempt.
+
+An image is eligible when its build input fingerprint matches and the immutable digest, original builder source, SBOM, bundle and registry provenance can all be verified. The fingerprint includes tracked file paths, bytes and modes, the reviewed recipe and its digest-pinned base images, lockfiles, runtime verifier inputs, architecture, workflow configuration and both released contract hashes. A changed or unsupported recipe builds until its input inventory is reviewed. A missing, expired, unauthenticated or incompatible catalog entry also builds. Select **full_rebuild** on a manual candidate dispatch to build all six images without querying reuse history.
+
+Gateway and API runtime images can survive a source change outside their reviewed build inputs. Every migration image stays tied to the exact job source SHA. The frontend migration image embeds the SHA in its packaged manifest. API migration jobs also require the producer's image label to match the selected source. A candidate records the selected source SHA, the original image producer and workflow run, and the prior signed manifest used to justify reuse. Registry tags do not authorize reuse.
+
+## Current verification and caching
+
+Both paths scan the chosen digest with the current native runtime verifier and enforce the same scan policy. Fresh images get fresh build provenance and SBOMs. Reused images retain and verify their originals without signing them as a new build. The workflow pulls the exact digests, checks their producer labels and architecture, runs the existing PostgreSQL and six-image harness, checks the published rollback pair, revalidates the current source tuple and signs the new candidate manifest. New vulnerabilities fail qualification even when the historical scan passed.
+
+Fresh builds retain their runner-local BuildKit cache. On mixed or all-reuse runs, an isolated reference worker also exports the intermediate Node and zlib stages to runner-local caches with `mode=max`. Those directories become visible to other workers only after the source reference comparisons and the image scan pass. A compatible worker uses the exact recipe, native input bytes and modes, target and architecture to select a cache. The reviewed Course and Community recipes share the Node cache because their Node stage graph, COPY paths and files match. Gateway and frontend migration use different COPY paths and have separate cache keys. Sibling image builds can import the verified reference caches if their predecessor was reused. A bad or unavailable reference cache falls back to a cold reference build. Nothing publishes the intermediate cache layers to a registry or to a GitHub Actions cache.
+
+Catalog discovery and immutable image verification run with at most two concurrent workers. Image builds and native verification remain ordered to retain cache and bound Docker disk and CPU use. The full six-image harness runs regardless of the selection. A duplicate Phase 1 notification can finish successfully without producing a new candidate. Later deployment automation needs the signed candidate artifact to proceed.
+
+The hosted cache hit rate, runtime, registry support and end-to-end reuse remain to be measured after a reviewed GitHub run. This phase changes candidate construction. The [Phase 1 setup guide](automatic-release-coordination-setup.md) still owns the enablement order. Keep existing staging resources and Vercel Git settings in place.

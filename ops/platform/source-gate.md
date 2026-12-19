@@ -1,6 +1,6 @@
 # Source candidate publication
 
-The [single-operator release policy](../../docs/api-integration/release-policy.md) supersedes the November 1 external signing procedure. Dardan's authenticated manual workflow dispatch approves building the specified source revisions. No separate approval key, identity enrollment, signed permit, GitHub App or GitHub environment reviewer is required.
+The [single-operator release policy](../../docs/api-integration/release-policy.md) supersedes the November 1 external signing procedure. Dardan can dispatch the workflow manually for the specified source revisions. The [Phase 1 setup guide](../../docs/api-integration/automatic-release-coordination-setup.md) covers automatic candidate publication after a trusted main push CI completion.
 
 ## One-time preparation
 
@@ -13,6 +13,8 @@ Private API images require a GitHub-signed owner merge with a passing pull reque
 
 Private API CI publishes the operator-required PostgreSQL 18 schema report to a private package linked to its own repository in GHCR. CI checks its source/run/attempt labels and verifies retrieval by digest before passing. The existing native image checks and enforced scans remain part of the containers job. The operator retrieves the schema through `ops/platform/pull-api-schemas.mjs` using the selected candidate's passing source CI identities. Frontend CI and candidate artifacts retain their current retrieval path.
 
+The workflow validates any available frontend CI schema summary before publishing images. Its existing isolated rehearsal of the exact frontend migration image now runs before the other five builds. If GitHub reports the CI summary missing or expired, the candidate binds the rehearsal digest and schema baseline without dispatching another CI run. If the summary is available, its schema baseline must match the rehearsal.
+
 ## Each candidate
 
 1. In frontend Actions, manually run **Platform artifact candidate** as `princessdardan`, choosing `main` for both the workflow ref and source branch and the exact three reviewed commit IDs. The frontend commit must match the workflow revision. This dispatch is the build approval; there is no second approval click.
@@ -24,7 +26,7 @@ Every image retains its raw exact-digest scan before qualification. The gateway 
 
 Before accepting any API artifact, the collector verifies the clean exact source checkouts and invokes that API's `--recorded` CLI with the same source directory. It validates the retained raw/filtered scans, SBOM, VEX and native proof against that repository's `ops/runtime/inputs.lock.json`; missing, forged or mismatched evidence refuses collection. BuildKit provenance, SPDX SBOMs and GitHub attestations remain separately required and bound to the selected repository, commit and immutable image digest. Per-image runtime artifacts are retained even when qualification refuses; the successful candidate artifact retains all evidence. Candidate preparation does not deploy or constitute staging acceptance.
 
-New P2 candidates use source proof version 4 and add `contractPhase: "p2"` / `phase2ContractManifestSha256`. `contractManifestSha256` and API migration `contractSha256` still identify the immutable v1 bundle. The source gate requires a reviewed `released` P2 manifest, verifies its three artifact revision pins against the selected Course/Community commits and compares the exact API contract bytes before image publication. The frontend SQL image packages the P2 manifest, four JSON artifacts and README; its source inventory binds every file. The separate P2 hash follows the candidate, frontend migration artifact/job, schema summary and database/terminal receipts. New P2 source cannot enter historical P1 recovery by omitting these fields. Historical v3/P1 proofs and receipts keep their original source and v1 hash semantics.
+P2 proofs retain `contractPhase: "p2"` and `phase2ContractManifestSha256`. Exact manual contract pins use proof v4. Automatic candidates and manual candidates with API descendants use v5, which carries the reviewed contract revisions separately from the source pins. Before building, the source gate checks the released manifest, the compatibility review, ancestry from the approved API baselines and identical contract bytes at those baselines and at the selected commits. `contractManifestSha256` and API migration `contractSha256` still identify the immutable v1 bundle. The frontend SQL image packages and binds the P2 contract files. The P2 hash follows the candidate, frontend migration artifact/job, schema summary and database receipts. Historical v3/P1 proofs and receipts keep their original source and v1 hash semantics.
 
 After the P2 harness passes on `main`, the publisher adds the fixed `staging-current` profile and writes the version 3 candidate before attesting the manifest. The migration bundle preparer consumes those attested bytes. The build leaves release approval pending.
 

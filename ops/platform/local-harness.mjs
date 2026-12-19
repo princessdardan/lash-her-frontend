@@ -11,9 +11,13 @@ import { courseHarnessAuth, disabledCourseWorkerEnvironment, phase2Workers } fro
 
 import { parseArgs } from "node:util";
 
-const { values: options } = parseArgs({ options: { phase: { type: "string", default: "p1" } } });
+const { values: options } = parseArgs({ options: { phase: { type: "string", default: "p1" }, "docker-host": { type: "string" } } });
 const phase = options.phase;
 if (!["p1", "p2"].includes(phase)) throw new Error("Explicit harness contract phase required");
+const dockerConnection = options["docker-host"];
+if (dockerConnection !== undefined && (!dockerConnection.startsWith("unix:///") || dockerConnection !== process.env.DOCKER_HOST)) {
+  throw new Error("Explicit local Docker socket required");
+}
 const additionalWorkers = phase === "p2" ? phase2Workers : [];
 const muxEnvironment = "owned-fixture";
 const root = resolve(import.meta.dirname, "../..");
@@ -29,6 +33,10 @@ const courseId = randomUUID(), userId = randomUUID();
 const image = (name) => localImageId((command, args) => execFileSync(command, args, { encoding: "utf8" }), `lash-her-${name}:p1-local`);
 const images = Object.fromEntries(["gateway", "course-runtime", "course-migration", "community-runtime", "community-migration"].map((name) => [name, image(name)]));
 const environment = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG"].filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
+if (dockerConnection !== undefined) {
+  environment.DOCKER_HOST = dockerConnection;
+  environment.DOCKER_CONFIG = process.env.DOCKER_CONFIG;
+}
 Object.assign(environment, {
   APP_ENV: "staging", RELEASE_DIR: directory, GATEWAY_IMAGE: images.gateway,
   COURSE_RUNTIME_IMAGE: images["course-runtime"], COURSE_MIGRATION_IMAGE: images["course-migration"],

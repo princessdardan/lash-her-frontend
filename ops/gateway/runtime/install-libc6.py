@@ -1,4 +1,4 @@
-"""Extract Debian's fixed libc6 into a Distroless filesystem layer."""
+"""Extract the pinned Debian libc6 package without changing its package identity."""
 
 import hashlib
 import json
@@ -10,6 +10,9 @@ import tempfile
 
 def main():
     lock = json.loads(Path(__file__).with_name("libc6-inputs.lock.json").read_text())
+    for name, expected in lock["conversionScope"].items():
+        if hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() != expected:
+            raise SystemExit("libc6 converter scope input mismatch")
     architecture = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
     source = lock["architectures"].get(architecture)
     if source is None:

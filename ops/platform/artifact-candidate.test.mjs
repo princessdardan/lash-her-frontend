@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertBuilderSource, assertSbom, qualifyHarness, assertCandidateSourceApproval, bindStagingCandidateProfile, ARTIFACT_COMPONENTS, verifyFrontendSchemaSummary, verifyArtifactRuntime } from "./artifact-candidate.mjs";
+import { assertBuilderSource, assertSbom, qualifyHarness, assertCandidateSourceApproval, bindStagingCandidateProfile,
+  ARTIFACT_COMPONENTS, bindFrontendSchemaEvidence, hasFrontendCiSchemaSummary, verifyFrontendSchemaSummary,
+  verifyArtifactRuntime } from "./artifact-candidate.mjs";
+import { verifyPrivateApiPackages } from "./artifact-visibility.mjs";
 import { verifyReleaseInputs } from "./release-inputs.mjs";
 import { sourceFixture } from "./release-inputs.fixture.mjs";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,10 +11,37 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { validateRuntimeEvidence, runtimeVex, verifyRecordedRuntime } from "../gateway/runtime/verify.mjs";
+import { validateRuntimeEvidence, runtimeVex, verifyRecordedRuntime, readLibc6Lock } from "../gateway/runtime/verify.mjs";
 import { assertSourceCheckout } from "./source-checkout.mjs";
 import { frontendRehearsalFixture } from "./frontend-rehearsal.fixture.mjs";
 import { STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE as profile } from "./qualification-target-profile.mjs";
+
+test("publication requires exact private visibility for all four API packages", async () => {
+  const packages = ARTIFACT_COMPONENTS.filter(item => item.source !== "frontend").map(item => ({
+    name: item.image, package_type: "container", visibility: "private", owner: { login: "princessdardan", id: 8996309 },
+  }));
+  const queried = [];
+  const query = (change = {}, status = 200) => verifyPrivateApiPackages("synthetic-token", async (url, request) => {
+    const entry = packages.find(row => url === `https://api.github.com/users/princessdardan/packages/container/${row.name}`);
+    assert.ok(entry);
+    queried.push(entry.name);
+    assert.equal(request.headers.authorization, "Bearer synthetic-token");
+    assert.equal(request.redirect, "error");
+    return Response.json(entry === packages[0] ? { ...entry, ...change } : entry, { status: entry === packages[0] ? status : 200 });
+  });
+  await query();
+  assert.deepEqual(queried, packages.map(entry => entry.name));
+  for (const visibility of ["public", "internal", undefined]) {
+    await assert.rejects(query({ visibility }), /must be private/u);
+  }
+  for (const change of [{ name: packages[1].name }, { package_type: "npm" },
+    { owner: { ...packages[0].owner, id: 123 } }, { owner: { ...packages[0].owner, login: "wrong-owner" } }]) {
+    await assert.rejects(query(change), /exact API package identity/iu);
+  }
+  await assert.rejects(query({}, 403), /Bounded JSON/u);
+  await assert.rejects(query({}, 404), /Bounded JSON/u);
+  await assert.rejects(verifyPrivateApiPackages("", () => assert.fail("unauthenticated read")));
+});
 
 test("frontend CI schema evidence must match source SQL, contracts and the full owned rehearsal", () => {
   const candidate = {}, summary = frontendRehearsalFixture(candidate), artifact = candidate.frontendMigration;
@@ -24,6 +54,38 @@ test("frontend CI schema evidence must match source SQL, contracts and the full 
   artifact.phase2ContractManifestSha256 = summary.phase2ContractManifestSha256 = `sha256:${"b".repeat(64)}`;
   assert.doesNotThrow(() => verifyFrontendSchemaSummary(summary, artifact, "a".repeat(40)));
   for (const value of [undefined, `sha256:${"c".repeat(64)}`]) assert.throws(() => verifyFrontendSchemaSummary({ ...summary, phase2ContractManifestSha256: value }, artifact, "a".repeat(40)));
+});
+
+test("only a proven missing or expired CI schema artifact selects a fresh candidate rehearsal", async () => {
+  const source = { ciRunId: "100", commit: "a".repeat(40) };
+  const artifact = { name: "frontend-operator-schema-summary", expired: false, size_in_bytes: 100,
+    workflow_run: { id: 100, head_sha: source.commit, head_branch: "main", repository_id: 1114139712, head_repository_id: 1114139712 } };
+  const check = (artifacts, total_count = artifacts.length) => hasFrontendCiSchemaSummary(source, async path => {
+    assert.match(path, /\/actions\/runs\/100\/artifacts\?name=frontend-operator-schema-summary/u);
+    return { artifacts, total_count };
+  });
+  assert.equal(await check([artifact]), true);
+  assert.equal(await check([]), false);
+  assert.equal(await check([{ ...artifact, expired: true }]), false);
+  await assert.rejects(check([artifact, artifact]), /Ambiguous/u);
+  await assert.rejects(check([artifact], 3), /history unavailable/u);
+  await assert.rejects(check([{ ...artifact, workflow_run: { ...artifact.workflow_run, id: 101 } }]), /Exact frontend/u);
+  await assert.rejects(hasFrontendCiSchemaSummary(source, async () => { throw new Error("unavailable"); }), /unavailable/u);
+});
+
+test("an expired summary can use the exact candidate rehearsal while wrong source, digest or schema refuses", () => {
+  const candidate = {}, report = frontendRehearsalFixture(candidate), artifact = candidate.frontendMigration;
+  const bound = (summary, rehearsal = report, digest = report.migrationImageDigest) =>
+    bindFrontendSchemaEvidence(summary, rehearsal, artifact, "a".repeat(40), digest);
+  const fallback = bound(undefined);
+  assert.equal(fallback.schemaBaselines[18], report.schemaBaselineSha256);
+  assert.match(fallback.candidateRehearsalSha256, /^sha256:/u);
+  assert.equal(fallback.ciSummarySha256, undefined);
+  assert.match(bound(JSON.stringify(report)).ciSummarySha256, /^sha256:/u);
+  assert.throws(() => bound(JSON.stringify({ ...report, schemaBaselineSha256: "f".repeat(64) })), /baseline mismatch/u);
+  assert.throws(() => bound(JSON.stringify({ ...report, sourceCommit: "f".repeat(40) })), /CI schema summary required/u);
+  assert.throws(() => bound(undefined, { ...report, packagedCliVerified: false }), /CI schema summary required/u);
+  assert.throws(() => bound(undefined, report, `sha256:${"e".repeat(64)}`), /Exact candidate frontend migration rehearsal/u);
 });
 
 test("builder evidence requires the exact repository and source revision", () => {
@@ -123,15 +185,27 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateQualifiedRuntimeScan } from ${JSON.stringify(new URL("../gateway/runtime/verify.mjs", import.meta.url).href)};
+import { readLibc6Lock, validateQualifiedRuntimeScan } from ${JSON.stringify(new URL("../gateway/runtime/verify.mjs", import.meta.url).href)};
 const hash = value => createHash('sha256').update(value).digest('hex');
-${verifyRecordedRuntime.toString().replace("ops/gateway/runtime/inputs.lock.json", "ops/runtime/inputs.lock.json")}
+${verifyRecordedRuntime.toString().replaceAll("ops/gateway/runtime", "ops/runtime")}
 assert.equal(process.argv.length, 7);
 assert.equal(process.argv[2], '--recorded');
 assert.equal(realpathSync(process.argv[6]), resolve(fileURLToPath(new URL('../../', import.meta.url))));
 verifyRecordedRuntime(...process.argv.slice(3));
 console.log('PATCHED_RUNTIME_RECORD_VERIFIED');
 `;
+
+function makeLibc6Fixture(lock, { observed, raw, sbom, libc6ProbeSha256 }) {
+  const purl = `pkg:deb/debian/libc6@${encodeURIComponent(lock.version)}?arch=amd64`;
+  observed.libc6Scope = { probeSha256: libc6ProbeSha256, status: "legacy-converters-absent",
+    packageStatus: `Package: libc6\nVersion: ${lock.version}\n` };
+  sbom.components.push({ name: "libc6", version: lock.version, purl });
+  raw.Results[0].Packages.push({ Name: "libc6", ID: `libc6@${lock.version}`, Identifier: { PURL: purl } });
+  const finding = { VulnerabilityID: "CVE-2026-146838", PkgName: "libc6",
+    InstalledVersion: lock.version, PkgIdentifier: { PURL: purl }, Severity: "HIGH" };
+  raw.Results[0].Vulnerabilities.push(finding);
+  return finding;
+}
 
 function runtimeFixture(component, run, apiSource = undefined) {
   const directory = mkdtempSync(join(tmpdir(), "artifact-api-runtime-"));
@@ -166,10 +240,25 @@ function runtimeFixture(component, run, apiSource = undefined) {
   const raw = { ArtifactName: image, Metadata: { ImageID: imageId, RepoDigests: [image], ImageConfig: { architecture: "amd64" },
     OS: { Family: "debian", Name: "13.7" } }, Results: [{ Packages: [{ Name: "zlib1g", ID: `zlib1g@${lock.packageVersion}`, Identifier: { PURL: purl } }], Vulnerabilities: [finding] }] };
   const sbom = { metadata: { component: { purl: product } }, components: [{ name: "zlib1g", version: lock.packageVersion, purl }] };
-  const binding = validateRuntimeEvidence({ lock, lockSha256: hash(lockBytes), build, observed, image: imageRecord, scan: raw, sbom });
-  const filtered = { ...raw, Results: [{ ExperimentalModifiedFindings: [{ Type: "vulnerability", Status: "fixed", Finding: structuredClone(finding) }] }] };
+  const apiRuntime = apiSource ? join(apiSource, "ops/runtime") : null;
+  const nodeLock = apiRuntime ? JSON.parse(readFileSync(join(apiRuntime, "node-inputs.lock.json"))) : undefined;
+  const nodeBuild = nodeLock ? { version: 1, inputs: nodeLock, nodeSha256: digest } : undefined;
+  if (nodeLock) {
+    observed.nodeRuntime = { evidence: nodeBuild, executableSha256: digest, nodeVersion: `v${nodeLock.nodeVersion}`,
+      opensslVersion: nodeLock.opensslVersion, zstdVersion: nodeLock.zstdVersion,
+      sharedOpenSSL: false, sharedZstd: false, quic: false };
+  }
+  const libc6Lock = apiRuntime ? readLibc6Lock(apiRuntime) : undefined;
+  const libc6ProbeSha256 = libc6Lock ? digest : undefined;
+  const scoped = libc6Lock ? makeLibc6Fixture(libc6Lock, { observed, raw, sbom, libc6ProbeSha256 }) : null;
+  const binding = validateRuntimeEvidence({ lock, lockSha256: hash(lockBytes), build, observed, image: imageRecord,
+    scan: raw, sbom, nodeLock, nodeBuild, libc6Lock, libc6ProbeSha256 });
+  const filtered = { ...raw, Results: [{ ExperimentalModifiedFindings: [
+    { Type: "vulnerability", Status: "fixed", Finding: structuredClone(finding) },
+    ...(scoped ? [{ Type: "vulnerability", Status: "not_affected", Finding: structuredClone(scoped) }] : []),
+  ] }] };
   const f = { directory: evidence, sourceRoot, sourceDirectory, image, raw, sbom, filtered, vex: runtimeVex(binding, lock),
-    record: { status: "PATCHED_RUNTIME_VERIFIED", image: imageRecord, build, observed, binding } };
+    record: { status: "PATCHED_RUNTIME_VERIFIED", image: imageRecord, build, observed, binding, nodeBuild, libc6ProbeSha256 } };
   const runtime = join(evidence, `${component.local}-runtime`);
   mkdirSync(runtime);
   f.retain = () => {

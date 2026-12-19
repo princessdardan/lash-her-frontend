@@ -32,6 +32,7 @@ const admitsCommunityApplication = admission => admission?.valid === true && adm
 const emptyMuxEvidence = () => ({ admitted: 0, managedAcks: [] });
 
 import { createProductionPostgresRelay } from "./production-postgres-relay.mjs";
+import { ephemeralAcceptanceOperation, requestEphemeralAcceptance, verifyEphemeralPrincipal } from "./ephemeral-acceptance.mjs";
 
 export function createGateway(input, options = {}) {
   const config = validateConfig(input);
@@ -75,6 +76,7 @@ export function createGateway(input, options = {}) {
   const counters = { requests: 0, rejected: 0, upstream_failures: 0 };
   const server = createServer({
     key: readFileSync(config.tlsKeyFile), cert: readFileSync(config.tlsCertFile),
+    ...(config.ephemeralClientCaFile ? { ca: readFileSync(config.ephemeralClientCaFile), requestCert: true, rejectUnauthorized: true } : {}),
     minVersion: "TLSv1.2", maxHeaderSize: 24 * 1024,
     headersTimeout: 5000, requestTimeout: 10_000, connectionsCheckingInterval: 1000,
   }, (req, res) => {
@@ -125,6 +127,27 @@ export function createGateway(input, options = {}) {
         names.add(name);
       }
       if (req.headers.host !== config.publicHost || (req.socket.servername && req.socket.servername !== config.publicHost.split(":")[0])) return refuse(421, "invalid_host");
+      const acceptance = ephemeralAcceptanceOperation(config, req.method, req.url);
+      if (acceptance) {
+        const hold = currentAdmission();
+        if (!req.socket.authorized || req.headers["transfer-encoding"] ||
+          (req.headers["content-length"] && req.headers["content-length"] !== "0") ||
+          !hold?.valid || hold.version !== 1 || hold.newWork || hold.recovery) return refuse(403, "acceptance_scope_refused");
+        const limited = budgets.consume("preauth");
+        if (limited) return refuse(429, "rate_limit_exceeded", limited);
+        try { await verify(req.headers["x-lash-workload-token"]); }
+        catch { return refuse(401, "invalid_workload"); }
+        const authorization = req.headers.authorization;
+        if (!await verifyEphemeralPrincipal(config.ephemeralAcceptance, acceptance, authorization)) {
+          return refuse(403, "acceptance_scope_refused");
+        }
+        const { status, value } = await requestEphemeralAcceptance(config, acceptance, authorization, agent);
+        res.writeHead(status, { "content-type": "application/json", "x-lash-ephemeral-launch": config.ephemeralAcceptance.launchNonce });
+        return res.end(JSON.stringify(value));
+      }
+      if (config.ephemeralCourseSlug && (req.method !== "GET" || req.url !== `/course/v1/courses/${config.ephemeralCourseSlug}`)) {
+        return refuse(404, "route_not_allowed");
+      }
       const applicationSelection = req.headers[COMMUNITY_APPLICATION_HEADER];
       if (applicationSelection !== undefined && applicationSelection !== "1") return refuse(400, "invalid_route_selection");
       const communityApplication = applicationSelection === "1";

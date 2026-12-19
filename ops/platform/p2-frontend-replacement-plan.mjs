@@ -11,7 +11,7 @@ import { frontendPrivateReceiptDirectory, readFrontendReleaseEvidence } from "./
 import { FRONTEND_PREPARATION_ROLES } from "./frontend-role-preparation.mjs";
 import { decodeQualificationTargetJson, requireQualificationTargetProfile,
   STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE as profile } from "./qualification-target-profile.mjs";
-import { phase2ContractManifestBinding, validatePlatformRelease, validateStagingReplacementCandidate } from "./release.mjs";
+import { matchesContractRevisionPins, phase2ContractManifestBinding, validatePlatformRelease, validateStagingReplacementCandidate } from "./release.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const refusal = "P2_FRONTEND_REPLACEMENT_PLAN_REFUSED";
@@ -123,9 +123,7 @@ export function prepareP2FrontendReplacementPlan(options) {
     exact(job, jobFields) && exact(job.target, [...fullTargetFields, "qualificationTargetProfile", "allowEmptyBootstrap", "approvedPendingTags"]) &&
     job.releaseId === review.releaseId && job.sourceCommit === review.sourceCommit && job.recoveryRef === replacement.recoveryRef);
   const { phase2ContractRevisions } = phase2ContractManifestBinding(root, { requireReleased: true });
-  demand(candidate.sources.course.commit === phase2ContractRevisions.course &&
-    candidate.sources.community.commit === phase2ContractRevisions.community &&
-    candidate.sources.community.commit === phase2ContractRevisions.enrollmentEvent);
+  demand(matchesContractRevisionPins(candidate, phase2ContractRevisions));
   const { artifact } = prepareFrontendMigration(candidate, job, baseline, undefined, profile);
   const target = select(job.target, fullTargetFields);
   const predecessorTarget = predecessor.target;

@@ -2,6 +2,8 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { getVercelOidcToken } from "@vercel/oidc";
+import { ephemeralFrontend } from "@/lib/env/ephemeral-frontend.mjs";
+import { selectedEphemeralGateway } from "./ephemeral-gateway.mjs";
 import { OWNER_AUTHORING_HEADER } from "../../../ops/gateway/staging-owner-authoring.mjs";
 import { REVIEW_NOTIFICATIONS_HEADER } from "../../../ops/gateway/staging-review-notifications.mjs";
 import routes from "../../../ops/gateway/routes.json";
@@ -173,6 +175,16 @@ async function abortableToken(getToken: () => Promise<string>, signal: AbortSign
 }
 
 export function getGatewayTransport() {
+  if (ephemeralFrontend) {
+    return createGatewayTransport({
+      origin: `https://${ephemeralFrontend.gatewayIp}`,
+      fetch: selectedEphemeralGateway(),
+      getWorkloadToken: async () => {
+        const { headers } = await import("next/headers");
+        return (await headers()).get("x-vercel-oidc-token") ?? "";
+      },
+    });
+  }
   const environment = getApplicationEnvironment();
   const origin = process.env[environment === "production" ? "API_GATEWAY_PRODUCTION_ORIGIN" : "API_GATEWAY_STAGING_ORIGIN"];
   if (!origin || environment === "local") throw new GatewayTransportError("configuration");

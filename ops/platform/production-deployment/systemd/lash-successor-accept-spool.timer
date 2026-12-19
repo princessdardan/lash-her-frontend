@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the local inbox for a signed independent restore receipt
+ConditionPathExists=/etc/lash-her/automatic-production/accept-spool.enabled
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+Persistent=false
+Unit=lash-successor-accept-spool.service
+
+[Install]
+WantedBy=timers.target

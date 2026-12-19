@@ -25,5 +25,9 @@
       "url": "https://snapshot.debian.org/file/f23280dc13ac703443cd753d70ece6bb9fabd211",
       "sha256": "d82056bfd3e668550347d868a215da1a781ccedc3a284aae26931a44c8f611c3"
     }
+  },
+  "conversionScope": {
+    "conversion-scope.c": "bd8689d36265a890bc14eb82524308c5032ea385b1f4241da7dc2b4e89db42bc",
+    "build-libc6-scope.py": "dc571aeea0d4895fb1cc179b8a10022682459edd2f0dc6ee4063f871e9d25fb2"
   }
 }

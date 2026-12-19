@@ -4,6 +4,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } fro
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertCompatibilityReviewRecord, compatibilityReviewFile } from "../../scripts/api-contract-compatibility-review.mjs";
+import { hasCandidateSourceApproval, isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL,
+  PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, validContractRevisions } from "./source-policy.mjs";
 import { decodeQualificationTargetJson, parseQualificationTargetProfileRef, QualificationTargetProfileError,
   requireQualificationTargetProfile, resolveQualificationTargetProfile,
   STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
@@ -14,16 +16,53 @@ const REPOSITORIES = {
   community: "https://github.com/princessdardan/lash-her-community-api.git",
 };
 const ARTIFACTS = ["courseRuntime", "courseMigration", "communityRuntime", "communityMigration", "gateway", "frontendMigration"];
+const ARTIFACT_SOURCES = {
+  gateway: "frontend", frontendMigration: "frontend", courseRuntime: "course", courseMigration: "course",
+  communityRuntime: "community", communityMigration: "community",
+};
 
 const ownProfile = (value) => value && typeof value === "object" && Object.hasOwn(value, "qualificationTargetProfile");
 const digest = (value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value) && !/^sha256:0+$/u.test(value);
+
+function imageWorkflow(value) {
+  return value?.repository === SOURCE_REPOSITORIES.frontend && value.ref === "refs/heads/main" &&
+    isRevision(value.commit) && isGithubId(value.runId) && isGithubId(value.attempt);
+}
+
+function validImageProducer(value, name) {
+  const artifact = value.artifacts?.[name], producer = artifact?.producer, source = ARTIFACT_SOURCES[name];
+  const selected = value.sources?.[source]?.commit, workflow = value.buildWorkflow;
+  const historical = artifact?.reusedFrom;
+  if (!artifact || artifact.selectedSourceCommit !== selected || !isRevision(producer?.sourceCommit) ||
+      !imageWorkflow(producer.workflow) || !imageWorkflow(workflow) || workflow.commit !== value.sources?.frontend?.commit ||
+      artifact.platform !== "linux/amd64" || !digest(artifact.builderProvenanceSha256) || !digest(artifact.verificationSha256) ||
+      !["built", "reused"].includes(artifact.buildMode) ||
+      ((source === "frontend") && producer.workflow.commit !== producer.sourceCommit) ||
+      (name.endsWith("Migration") && producer.sourceCommit !== selected)) return false;
+  if (artifact.buildMode === "built") return historical === undefined && producer.sourceCommit === selected &&
+    Object.keys(workflow).every(key => producer.workflow[key] === workflow[key]) &&
+    (artifact.buildInputsSha256 === null || digest(artifact.buildInputsSha256));
+  return digest(artifact.buildInputsSha256) && digest(historical?.manifestSha256) && imageWorkflow(historical.workflow) &&
+    typeof historical.releaseId === "string" && /^p1-[1-9][0-9]*-[1-9][0-9]*$/u.test(historical.releaseId) &&
+    historical.releaseId === `p1-${historical.workflow.runId}-${historical.workflow.attempt}` &&
+    historical.workflow.runId !== workflow.runId;
+}
 
 function profiledCandidateCarriers(value) {
   return [value, value?.sourceApproval, value?.integration, ...Object.values(value?.sources ?? {}), value?.workload,
     value?.approval, ...(value?.frontendMigration === undefined ? [] : [value.frontendMigration])];
 }
 
-function validatePlatformManifest(value, expectedQualificationTargetProfile) {
+function hasPrivateCandidateAuthority(value) {
+  const workflow = value.qualificationWorkflow, approval = value.sourceApproval;
+  return workflow?.repository === SOURCE_REPOSITORIES.course && workflow.path === PRIVATE_QUALIFICATION_WORKFLOW &&
+    workflow.ref === "refs/heads/main" && isRevision(workflow.commit) && workflow.commit === value.sources?.course?.commit &&
+    isGithubId(workflow.runId) && workflow.attempt === "1" && approval?.mode === PRIVATE_QUALIFICATION_APPROVAL &&
+    approval.operatorGithubUserId === SOURCE_OPERATOR_ID && approval.runId === workflow.runId && approval.runAttempt === 1 &&
+    value.buildWorkflow?.path === PRIVATE_FRONTEND_WORKFLOW;
+}
+
+function validatePlatformManifest(value, expectedQualificationTargetProfile, offlinePrivate = false) {
   const failures = [];
   const require = (condition, message) => { if (!condition) failures.push(message); };
   const commit = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value) && !/^0+$/u.test(value);
@@ -40,7 +79,9 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile) {
   } catch (error) {
     failures.push(error instanceof QualificationTargetProfileError ? error.code : "QUALIFICATION_TARGET_PROFILE_REFUSED");
   }
-  require(value.version === (expected === undefined ? 2 : 3), "Unsupported release version");
+  require(value.version === (offlinePrivate ? 4 : expected === undefined ? 2 : 3), "Unsupported release version");
+  require(offlinePrivate ? value.artifactRegistryProfile === "private-api-v1" : !Object.hasOwn(value, "artifactRegistryProfile"),
+    "Unsupported artifact registry profile");
   require(["staging", "production"].includes(value.environment), "Explicit environment required");
   require(typeof value.releaseId === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(value.releaseId), "Invalid release identifier");
   for (const [name, repository] of Object.entries(REPOSITORIES)) {
@@ -53,15 +94,27 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile) {
       value.frontendMigration?.contractPhase === "p2" && value.frontendMigration.phase2ContractManifestSha256 === value.phase2ContractManifestSha256,
     "Phase 2 contract artifact binding required");
   }
-  require(value.sourceApproval?.mode === "single-operator-dispatch" && value.sourceApproval?.operatorGithubUserId === "8996309" &&
+  require((offlinePrivate && Object.hasOwn(value, "qualificationWorkflow") ? hasPrivateCandidateAuthority(value) : hasCandidateSourceApproval(value)) &&
     typeof value.sourceApproval?.runId === "string" && /^[1-9][0-9]{0,19}$/u.test(value.sourceApproval.runId) &&
     Number.isSafeInteger(value.sourceApproval?.runAttempt) && value.sourceApproval.runAttempt > 0 &&
     Number.isFinite(Date.parse(value.sourceApproval?.verifiedAt)), "Operator dispatch and CI evidence required");
+  if (Object.hasOwn(value, "phase2ContractRevisions")) require(value.contractPhase === "p2" &&
+    validContractRevisions(value.phase2ContractRevisions), "Reviewed contract revisions required");
   for (const name of ARTIFACTS) {
     const artifact = value.artifacts?.[name];
     require(typeof artifact?.image === "string" && /^(?:ghcr\.io\/princessdardan\/[a-z0-9-]+|prom\/(?:prometheus|node-exporter))@sha256:[0-9a-f]{64}$/u.test(artifact.image) && !/@sha256:0+$/u.test(artifact.image), `${name} immutable image required`);
     require(digest(artifact?.sbomSha256) && digest(artifact?.provenanceSha256), `${name} SBOM and verified provenance required`);
     require(artifact?.scan === "passed", `${name} dependency/image scan must pass`);
+    if (offlinePrivate) {
+      require(value.imageEvidenceVersion === 2, "Private image evidence version required");
+    } else {
+      // A private manifest stripped of its version/profile must still be
+      // refused by every existing release and staging entry point.
+      require(typeof artifact?.image !== "string" || !artifact.image.startsWith("ghcr.io/princessdardan/lash-her-private-"), "Private registry profile is offline only");
+      if (value.imageEvidenceVersion !== undefined || artifact?.producer !== undefined) {
+        require(value.imageEvidenceVersion === 1 && validImageProducer(value, name), `${name} immutable image producer required`);
+      }
+    }
   }
   require(value.artifacts?.courseRuntime?.image !== value.artifacts?.courseMigration?.image, "Course runtime and migration artifacts must differ");
   require(value.artifacts?.communityRuntime?.image !== value.artifacts?.communityMigration?.image, "Community runtime and migration artifacts must differ");
@@ -105,12 +158,17 @@ export function validatePlatformRelease(value, now = new Date(), expectedQualifi
 
 // A replacement plan binds a qualified build before live receipts can exist.
 export function validateStagingReplacementCandidate(value) {
-  const failures = validatePlatformManifest(value, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE);
+  return validateQualifiedStagingCandidate(value, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE);
+}
+
+function validateQualifiedStagingCandidate(value, expectedProfile, offlinePrivate = false) {
+  const failures = validatePlatformManifest(value, expectedProfile, offlinePrivate);
   if (failures.length) return failures;
   const { buildWorkflow, sourceApproval, integration, approval, migrations, recovery, scheduler, staging } = value;
-  if (value.contractPhase !== "p2" || buildWorkflow?.repository !== "princessdardan/lash-her-frontend" ||
+  if (value.environment !== "staging" || value.contractPhase !== "p2" || buildWorkflow?.repository !== "princessdardan/lash-her-frontend" ||
       buildWorkflow?.ref !== "refs/heads/main" || buildWorkflow.commit !== value.sources.frontend.commit ||
-      buildWorkflow.runId !== sourceApproval.runId || buildWorkflow.attempt !== String(sourceApproval.runAttempt) ||
+      (!(offlinePrivate && Object.hasOwn(value, "qualificationWorkflow")) &&
+        (buildWorkflow.runId !== sourceApproval.runId || buildWorkflow.attempt !== String(sourceApproval.runAttempt))) ||
       integration?.state !== "passed" || !digest(integration.reportSha256) || !digest(integration.frontendMigrationRehearsalSha256)) {
     failures.push("Qualified staging candidate build required");
   }
@@ -122,6 +180,15 @@ export function validateStagingReplacementCandidate(value) {
     failures.push("Unapplied staging candidate required");
   }
   return failures;
+}
+
+// Shared candidate shape checks for offline evidence inspection only. Live
+// entry points continue to select the existing profile and legacy validator.
+export function validateOfflineStagingCandidateEnvelope(value, profile) {
+  if (profile === "private-api-v1") return validateQualifiedStagingCandidate(value, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE, true);
+  if (profile === "historical") return validateQualifiedStagingCandidate(value,
+    value?.version === 3 ? STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE : undefined);
+  return ["Unknown offline registry profile"];
 }
 
 function readCarrier(file) {
@@ -145,6 +212,15 @@ function readCarrier(file) {
 
 export function contractManifestHash() {
   return `sha256:${createHash("sha256").update(readFileSync(new URL("../../contracts/api-integration/v1/manifest.json", import.meta.url))).digest("hex")}`;
+}
+
+export function matchesContractRevisionPins(candidate, approved) {
+  if (candidate.phase2ContractRevisions !== undefined) {
+    const recorded = candidate.phase2ContractRevisions;
+    return validContractRevisions(recorded) && Object.keys(recorded).every(name => recorded[name] === approved[name]);
+  }
+  return candidate.sources?.course?.commit === approved.course &&
+    candidate.sources?.community?.commit === approved.community && candidate.sources?.community?.commit === approved.enrollmentEvent;
 }
 
 // This additive identity never changes the frozen v1 contract hash semantics.

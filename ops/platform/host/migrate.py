@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit operator migration execution; no source builds or traffic activation."""
 import argparse
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -240,8 +241,55 @@ def write_exact_bytes(directory, name, raw):
         temporary.unlink(missing_ok=True)
 
 
-def make_plan(bundle, *, expected_profile=None):
+def has_source_ci_receipt(release):
+    approval = release.get("sourceApproval", {})
+    if not isinstance(approval, dict):
+        return False
+    if approval.get("mode") == "single-operator-dispatch":
+        return approval.get("operatorGithubUserId") == "8996309"
+    revisions = release.get("phase2ContractRevisions")
+    if (approval.get("mode") != "trusted-main-ci" or "operatorGithubUserId" in approval
+            or release.get("contractPhase") != "p2" or not isinstance(revisions, dict)
+            or set(revisions) != {"course", "community", "enrollmentEvent"}
+            or not all(source_commit(sha) for sha in revisions.values())
+            or revisions["enrollmentEvent"] != revisions["community"]):
+        return False
+    run_id, attempt, verified_at = (approval.get(field) for field in ("runId", "runAttempt", "verifiedAt"))
+    if (not isinstance(run_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", run_id)
+            or type(attempt) is not int or not 1 <= attempt <= 9007199254740991
+            or not isinstance(verified_at, str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", verified_at)):
+        return False
+    try:
+        datetime.fromisoformat(verified_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    sources, workflow = release.get("sources"), release.get("buildWorkflow")
+    if not isinstance(sources, dict) or not isinstance(workflow, dict) or not isinstance(sources.get("frontend"), dict):
+        return False
+    if (workflow.get("repository") != "princessdardan/lash-her-frontend" or workflow.get("ref") != "refs/heads/main"
+            or not source_commit(workflow.get("commit")) or workflow["commit"] != sources["frontend"].get("commit")
+            or workflow.get("runId") != run_id or workflow.get("attempt") != str(attempt)):
+        return False
+    trigger = approval.get("trigger")
+    if not isinstance(trigger, dict) or trigger.get("source") not in ("frontend", "course", "community"):
+        return False
+    name = trigger["source"]
+    source = sources.get(name)
+    return (isinstance(source, dict) and trigger.get("event") == ("workflow_run" if name == "frontend" else "repository_dispatch")
+            and isinstance(trigger.get("actorGithubUserId"), str)
+            and re.fullmatch(r"[1-9][0-9]{0,19}", trigger["actorGithubUserId"]) is not None
+            and source_commit(trigger.get("commit")) and trigger["commit"] == source.get("commit")
+            and isinstance(trigger.get("ciRunId"), str)
+            and re.fullmatch(r"[1-9][0-9]{0,19}", trigger["ciRunId"]) is not None
+            and trigger["ciRunId"] == source.get("ciRunId")
+            and type(trigger.get("ciAttempt")) is int and trigger["ciAttempt"] > 0
+            and trigger["ciAttempt"] == source.get("ciAttempt") and source.get("ciEvent") == "push")
+
+
+def make_plan(bundle, *, expected_profile=None, native_successor_binding=None):
     expected = profile_context(expected_profile)
+    demand(native_successor_binding is None or expected is None, "NATIVE_SUCCESSOR_PROFILE_REFUSED")
     demand(bundle.is_dir() and not bundle.is_symlink(), "BUNDLE_DIRECTORY_REQUIRED")
     release = read_json(bundle, "release.candidate.json", expected_profile=expected)
     candidate_profile(release, expected)
@@ -250,8 +298,7 @@ def make_plan(bundle, *, expected_profile=None):
            and isinstance(release_id, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", release_id), "RELEASE_IDENTITY_REFUSED")
     demand(digest(release.get("contractManifestSha256")) and release.get("integration", {}).get("state") == "passed", "QUALIFIED_CANDIDATE_REQUIRED")
     contract_identity(release)
-    approval = release.get("sourceApproval", {})
-    demand(approval.get("mode") == "single-operator-dispatch" and approval.get("operatorGithubUserId") == "8996309", "SOURCE_CI_RECEIPT_REQUIRED")
+    demand(has_source_ci_receipt(release), "SOURCE_CI_RECEIPT_REQUIRED")
     for name, repository in (("frontend", "lash-her-frontend"), ("course", "lash-her-course-api"), ("community", "lash-her-community-api")):
         source = release.get("sources", {}).get(name, {})
         demand(source.get("repository") == f"https://github.com/princessdardan/{repository}.git"
@@ -307,7 +354,10 @@ def make_plan(bundle, *, expected_profile=None):
         jobs[name] = {"job": job, "schema": schema, "image": images["migration"], "service": service}
     if "frontendMigration" in release.get("artifacts", {}) or (bundle / "jobs/frontend.json").exists():
         jobs["frontend"] = frontend_plan(bundle, release, expected_profile=expected)
-    if environment == "production":
+    if environment == "production" and native_successor_binding is not None:
+        from successor_bundle_check import verify_native
+        verify_native(bundle, release, jobs, native_successor_binding)
+    elif environment == "production":
         acceptance = read_json(bundle, "staging/acceptance.json")
         require_contract_identity(release, acceptance)
         demand(acceptance.get("status") == "STAGING_VERIFIED" and acceptance.get("environment") == "staging"
@@ -471,7 +521,7 @@ def profiled_current_attempt(scope, results, selected, kind):
 
 
 def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/run/lock/lash-her-release.lock"), after_migrations=None, docker_env=None, before_frontend_migration=None, _p2_scope=None, *, expected_profile=None, _profiled_current_scope=None, _profiled_replacement_scope=None,
-            production_postgres_ca=None, close_production_migration_logins=None):
+            production_postgres_ca=None, close_production_migration_logins=None, _successor_scope=None):
     expected = profile_context(expected_profile)
     replacement = _profiled_replacement_scope is not None
     demand(not replacement or _profiled_current_scope is None, "QUALIFICATION_TARGET_PROFILE_POLICY_REFUSED")
@@ -495,9 +545,24 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                "PROFILED_CURRENT_FIXED_RUNTIME_CONTINUATION_REQUIRED")
         profiled_scope.verify()
     active_scope = profiled_scope if profiled_scope is not None else _p2_scope
-    release, jobs = make_plan(bundle, expected_profile=expected)
+    native_successor_binding = None
+    if _successor_scope is not None:
+        from successor_migration import SuccessorMigrationScope
+        demand(type(_successor_scope) is SuccessorMigrationScope, "SUCCESSOR_READ_ONLY_FRONTEND_SCOPE_REQUIRED")
+        if (bundle / "binding.json").exists():
+            native_successor_binding = _successor_scope.binding
+    release, jobs = make_plan(bundle, expected_profile=expected, native_successor_binding=native_successor_binding)
     environment, release_id = release["environment"], release["releaseId"]
     frontend_read_only = "frontend" in jobs and jobs["frontend"]["job"]["target"]["approvedPendingTags"] == []
+    if _successor_scope is not None:
+        demand(apply and environment == "production"
+               and active_scope is None and expected is None and frontend_read_only
+               and before_frontend_migration is None and production_postgres_ca is None
+               and close_production_migration_logins is None and after_migrations is None,
+               "SUCCESSOR_READ_ONLY_FRONTEND_SCOPE_REQUIRED")
+        _successor_scope.validate_release(release, jobs)
+        production_postgres_ca = _successor_scope.certificate
+        close_production_migration_logins = _successor_scope.close
     plan = {"releaseId": release_id, "environment": environment, "operator": "Dardan", "operation": "migrations-only",
             "targets": {name: {"host": info["job"]["target"].get("host"), "database": info["job"]["target"].get("database"),
                                "pendingTags": info["job"]["target"].get("approvedPendingTags"), "image": info["image"]} for name, info in jobs.items()},
@@ -514,7 +579,7 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
     private_postgres = any(info["job"]["target"]["host"] == "postgres.production.lashher.internal" for info in jobs.values())
     if private_postgres:
         demand(environment == "production" and active_scope is None and expected is None
-               and production_postgres_ca is not None and callable(before_frontend_migration)
+               and production_postgres_ca is not None and (callable(before_frontend_migration) or _successor_scope is not None)
                and callable(close_production_migration_logins) and set(jobs) == {"frontend", "course", "community"}
                and all(info["job"]["target"]["host"] == "postgres.production.lashher.internal" for info in jobs.values()),
                "PRODUCTION_POSTGRES_COORDINATOR_REQUIRED")
@@ -537,7 +602,8 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                    "PROFILED_CURRENT_FRONTEND_CURRENT_ONLY_REQUIRED")
         active_scope.require_release(release, jobs)
         active_scope.require_frontend(release, jobs["frontend"])
-    lock_fd = (active_scope.descriptor if active_scope is not None else
+    inherited = _successor_scope if _successor_scope is not None else active_scope
+    lock_fd = (inherited.descriptor if inherited is not None else
                os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600))
     try:
         demand(stat.S_ISREG(os.fstat(lock_fd).st_mode) and os.fstat(lock_fd).st_uid == os.getuid(), "RELEASE_LOCK_REFUSED")
@@ -613,19 +679,24 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                     if profiled_scope is None or name != "frontend":
                         os.chown(receipts, uid, gid)
                 prepared.append((name, info, inputs, receipts))
-                runner = active_scope.run if active_scope is not None else subprocess.run
-                runner(["docker", "pull", info["image"]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=base_env, timeout=180)
+                runner = inherited.run if inherited is not None else subprocess.run
+                if _successor_scope is not None:
+                    _successor_scope.verify_cached_image(info["image"])
+                else:
+                    runner(["docker", "pull", info["image"]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=base_env, timeout=180)
                 preflight_name = (f"lash-p2-profiled-current-image-check-{uuid4().hex}"
                                   if profiled_scope is not None else f"lash-check-{name}-{release_id}")
                 args = docker_arguments(info["image"], inputs.resolve(), receipts.resolve(), environment, release_id, f"{uid}:{gid}", preflight_name, True, info.get("frontend", False), expected_profile=expected)
-                if profiled_scope is not None:
+                if profiled_scope is not None or _successor_scope is not None:
                     args[2:2] = ["--pull", "never", "--platform", "linux/amd64"]
                 if replacement:
                     args[2:2] = ["--label", active_scope.runtime_cleanup_label]
                 try:
                     runner(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=base_env, timeout=30)
                 finally:
-                    if replacement:
+                    if _successor_scope is not None:
+                        _successor_scope.cleanup(preflight_name, base_env)
+                    elif replacement:
                         active_scope.cleanup_runtime_helper(preflight_name, base_env)
                     elif profiled_scope is not None:
                         cleanup_migration_container(runner, preflight_name, base_env)
@@ -656,7 +727,11 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                 # An empty reviewed list alone never establishes a no-op.
                 prepared.sort(key=lambda item: item[0] != "frontend")
             outcome["phase"] = "suspend-runtime"
-            if profiled_scope is not None:
+            if _successor_scope is not None:
+                outcome["phase"] = "open-successor-migration-logins"
+                _successor_scope.arm(credentials)
+                outcome["stoppedRuntimeContainers"] = []
+            elif profiled_scope is not None:
                 outcome["stoppedRuntimeContainers"] = active_scope.suspend_api_runtime(environment, base_env)
             else:
                 if active_scope is not None:
@@ -666,6 +741,8 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                     active_scope.after_api_suspension()
             outcome["runtimeResumed"] = False
             for name, info, inputs, receipts in prepared:
+                if _successor_scope is not None:
+                    _successor_scope.verify()
                 if active_scope is not None:
                     active_scope.verify()
                     if name == "frontend":
@@ -708,18 +785,20 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
                 action = profiled_current_action_id(profiled_scope, release) if profiled_scope is not None else release_id
                 container_name = f"lash-migrate-{name}-{action}"
                 args = docker_arguments(info["image"], inputs.resolve(), receipts.resolve(), environment, release_id, f"{uid}:{gid}", container_name, frontend=info.get("frontend", False), expected_profile=expected, production_postgres_ca=production_postgres_ca)
-                if profiled_scope is not None:
+                if profiled_scope is not None or _successor_scope is not None:
                     args[2:2] = ["--pull", "never", "--platform", "linux/amd64"]
                 if replacement:
                     args[2:2] = ["--label", active_scope.runtime_cleanup_label]
                 log_fd = os.open(receipts / "container.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 try:
-                    runner = active_scope.run if active_scope is not None else subprocess.run
+                    runner = inherited.run if inherited is not None else subprocess.run
                     runner(args, check=True, stdout=log_fd, stderr=log_fd, env=env, timeout=1260)
                 finally:
                     os.close(log_fd)
                     # Also cleans up a container left running by a timed-out/interrupted Docker CLI.
-                    if replacement:
+                    if _successor_scope is not None:
+                        _successor_scope.cleanup(container_name, base_env)
+                    elif replacement:
                         active_scope.cleanup_runtime_helper(container_name, base_env)
                     else:
                         cleanup = active_scope.run if profiled_scope is not None else subprocess.run
@@ -780,7 +859,7 @@ def execute(bundle, results, apply=False, confirmation=None, lock_path=Path("/ru
             return after_migrations(attempt, release, outcome)
         return outcome
     finally:
-        if active_scope is None:
+        if inherited is None:
             os.close(lock_fd)
 
 

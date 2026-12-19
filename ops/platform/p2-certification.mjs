@@ -1,4 +1,5 @@
 // Fixed source parent for bounded certification stages. No release replay.
+import { matchesContractRevisionPins } from "./release.mjs";
 import {isDeepStrictEqual} from 'node:util';
 import {P2_FIRST_OWNER_SELECTION_HANDOFF,validP2FirstOwnerDiscoverySelection,validP2FirstOwnerSelection} from './p2-first-owner-identity.mjs';
 import {frontendCoordinationHash as rawHash} from './frontend-release-inventory.mjs';
@@ -1376,9 +1377,10 @@ function readGuardedReceiverRequestSchema(service){
 
 export function requireP2GuardedReceiverContracts(profile,candidate,manifest,readSchema=readGuardedReceiverRequestSchema){
   if(!profile||candidate.phase2ContractManifestSha256!==manifest.phase2ContractManifestSha256||
-    !Object.entries(guardedReceiverSchemaSha256).every(([service,digest])=>
-      candidate.sources?.[service]?.commit===manifest.phase2ContractRevisions[service]&&
-      p2NativeHash(readSchema(service)??null)===digest)){
+    (candidate.phase2ContractRevisions!==undefined
+      ? !matchesContractRevisionPins(candidate,manifest.phase2ContractRevisions)
+      : !Object.keys(guardedReceiverSchemaSha256).every(service=>candidate.sources?.[service]?.commit===manifest.phase2ContractRevisions[service]))||
+    !Object.entries(guardedReceiverSchemaSha256).every(([service,digest])=>p2NativeHash(readSchema(service)??null)===digest)){
     throw new Error('P2_CERTIFICATION_GUARDED_RECEIVER_CONTRACT_REQUIRED');
   }
 }

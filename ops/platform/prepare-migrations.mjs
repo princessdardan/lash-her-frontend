@@ -3,7 +3,8 @@ import { closeSync, constants, fstatSync, existsSync, mkdirSync, openSync, readS
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { SOURCE_REPOSITORIES, isRevision } from "./source-policy.mjs";
-import { prepareFrontendMigrationJob } from "./frontend-migration.mjs";
+import { prepareFrontendMigrationJob, prepareFrontendMigrationJobFromBaseline } from "./frontend-migration.mjs";
+import { readNativeOperatorReceipts } from "./ephemeral-staging/native-operator-job.mjs";
 import { decodeQualificationTargetJson, parseQualificationTargetProfileRef, requireQualificationTargetProfile,
   resolveQualificationTargetProfile, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "./qualification-target-profile.mjs";
 
@@ -52,13 +53,53 @@ export function prepareMigrationBundle(candidate, settings, schemas) {
   return prepareMigrationBundleForContext(candidate, settings, schemas, undefined);
 }
 
+/** The caller already authenticated the exact staged receipt and Phase 4
+ * acceptance. Its receipt index is authoritative; original operator bytes
+ * remain in private custody and are independently validated here. */
+export function prepareNativeProductionBundle(candidate, candidateBytes, settings, staging, originals) {
+  demand(staging?.kind === "accepted-staging-bundle-inputs" && staging.version === 1 &&
+    hash(candidateBytes) === staging.candidateSha256 && candidate.releaseId === staging.releaseId && candidate.version === 3 &&
+    JSON.stringify(JSON.parse(candidateBytes)) === JSON.stringify(candidate) &&
+    settings?.environment === "production" && settings.frontend?.serverMajor === 18 &&
+    Object.keys(staging.operatorReceipts ?? {}).length === 3);
+  const reports = Object.fromEntries(["frontend", "course", "community"].map(name => {
+    const raw = originals[name], hashes = staging.operatorReceipts[name];
+    const migration = candidate.artifacts[`${name}Migration`]?.image;
+    const runtime = candidate.artifacts[`${name}Runtime`]?.image;
+    demand(candidate.sources[name]?.commit === staging.sources?.[name]?.commit && staging.images?.[`${name}Migration`] === migration &&
+      (name === "frontend" || staging.images?.[`${name}Runtime`] === runtime) &&
+      hashes?.version === 1 && Buffer.isBuffer(raw?.database) && Buffer.isBuffer(raw?.terminal) && Buffer.isBuffer(raw?.schema) &&
+      raw.database.length <= 96_000 && raw.terminal.length <= 96_000 && raw.schema.length <= 2_000_000 &&
+      hashes.databaseSha256 === hash(raw.database) && hashes.terminalSha256 === hash(raw.terminal) && hashes.schemaBaselineSha256 === hash(raw.schema));
+    const result = readNativeOperatorReceipts(name, { releaseId: candidate.releaseId, sourceCommit: candidate.sources[name].commit,
+      migrationImageDigest: migration.split("@")[1], runtimeImageDigest: runtime?.split("@")[1],
+      contractManifestSha256: candidate.contractManifestSha256, phase2ContractManifestSha256: candidate.phase2ContractManifestSha256 }, raw);
+    const expected = staging.nativeMigrations?.[name];
+    demand(result.applied === staging.syntheticMigrations?.[name]?.applied &&
+      result.schemaBaselineSha256 === expected?.schemaBaselineSha256 &&
+      result.schema[name === "frontend" ? "sqlArtifactSha256" : "artifactSha256"] === expected?.artifactSha256);
+    return [name, result];
+  }));
+  requireQualificationTargetProfile(STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE, ...candidateCarriers(candidate));
+  const unprofiled = structuredClone(candidate);
+  unprofiled.version = 2;
+  for (const carrier of candidateCarriers(unprofiled)) delete carrier.qualificationTargetProfile;
+  const prepared = prepareMigrationBundleForContext(unprofiled, settings, undefined, undefined, reports);
+  const frontend = prepareFrontendMigrationJobFromBaseline(prepared.release, settings.frontend, reports.frontend.schema,
+    { database: reports.frontend.database, terminal: reports.frontend.terminal });
+  demand(hash(JSON.stringify(frontend.baseline)) === reports.frontend.schemaBaselineSha256);
+  const jobs = { ...prepared.jobs, frontend: frontend.job };
+  const baselines = { ...prepared.baselines, frontend: JSON.stringify(frontend.baseline) };
+  return { release: prepared.release, jobs, baselines };
+}
+
 /** Fixed current-profile preparation. It cannot accept a caller-selected ID. */
 export function prepareProfiledCurrentMigrationBundle(candidate, settings, schemas) {
   resolveQualificationTargetProfile(STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE);
   return prepareMigrationBundleForContext(candidate, settings, schemas, STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE);
 }
 
-function prepareMigrationBundleForContext(candidate, settings, schemas, expectedQualificationTargetProfile) {
+function prepareMigrationBundleForContext(candidate, settings, schemas, expectedQualificationTargetProfile, nativeReports) {
   const expected = expectedQualificationTargetProfile === undefined ? undefined :
     parseQualificationTargetProfileRef(expectedQualificationTargetProfile);
   const profiled = expected !== undefined;
@@ -90,17 +131,19 @@ function prepareMigrationBundleForContext(candidate, settings, schemas, expected
       ...(profiled ? { qualificationTargetProfile: expected } : {}) } };
   const jobs = {}, baselines = {};
   for (const [name, service] of Object.entries(services)) {
-    const target = settings.services?.[name], run = schemas[name];
+    const target = settings.services?.[name], run = schemas?.[name];
     demand(target && typeof target.host === "string" && /^[a-z0-9.-]+$/u.test(target.host) && !target.host.includes("-pooler") &&
       [target.database, target.user, target.runtimeRole].every((value) => typeof value === "string" && /^[A-Za-z0-9_-]+$/u.test(value)) &&
       typeof target.recoveryRef === "string" && /^[A-Za-z0-9_./:-]{1,200}$/u.test(target.recoveryRef) &&
       typeof target.providerIdentityEvidenceRef === "string" && /^[A-Za-z0-9_./-]{1,200}$/u.test(target.providerIdentityEvidenceRef) &&
       Array.isArray(target.approvedPendingTags) && target.approvedPendingTags.every((value) => typeof value === "string" && /^\d{4}_[a-z0-9_]+$/u.test(value)) &&
-      run?.status === "OPERATOR_MIGRATION_OWNED_POSTGRES_PASS" && run.service === service &&
-      run.postgresMajor === target.serverMajor && run.providerTouched === false && run.schemaBaseline?.serverMajor === target.serverMajor);
-    const baseline = run.schemaBaseline;
+      (nativeReports ? nativeReports[name]?.schema.serverMajor === target.serverMajor :
+        run?.status === "OPERATOR_MIGRATION_OWNED_POSTGRES_PASS" && run.service === service &&
+        run.postgresMajor === target.serverMajor && run.providerTouched === false && run.schemaBaseline?.serverMajor === target.serverMajor));
+    const baseline = nativeReports?.[name]?.schema ?? run.schemaBaseline;
     demand(/^[a-f0-9]{64}$/u.test(baseline.artifactSha256 ?? "") && !/^0+$/u.test(baseline.artifactSha256));
     baselines[name] = JSON.stringify(baseline, null, 2) + "\n";
+    if (nativeReports) demand(hash(baselines[name]) === nativeReports[name].schemaBaselineSha256);
     const image = (key, suffix) => {
       const value = candidate.artifacts?.[key]?.image;
       demand(typeof value === "string" && new RegExp(`^ghcr\\.io/princessdardan/lash-her-platform-${name}-${suffix}@sha256:[a-f0-9]{64}$`, "u").test(value));
@@ -119,7 +162,9 @@ function prepareMigrationBundleForContext(candidate, settings, schemas, expected
       statementTimeoutMs: target.statementTimeoutMs ?? 30_000, ddlLockTimeoutMs: target.ddlLockTimeoutMs ?? 5_000 };
     if (settings.environment === "production") job.stagingVerification = { receiptRef: `staging/${name}`, sourceCommit: job.sourceCommit,
       migrationImageDigest: job.migrationImageDigest, runtimeImageDigest: job.runtimeImageDigest, contractSha256: job.contractSha256,
-      artifactSha256: baseline.artifactSha256, ...(profiled ? { qualificationTargetProfile: expected } : {}) };
+      artifactSha256: baseline.artifactSha256,
+      ...(job.contractPhase === "p2" ? { contractPhase: job.contractPhase, phase2ContractManifestSha256: job.phase2ContractManifestSha256 } : {}),
+      ...(profiled ? { qualificationTargetProfile: expected } : {}) };
     jobs[name] = job;
   }
   return { release, jobs, baselines };

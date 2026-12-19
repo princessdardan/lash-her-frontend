@@ -1,0 +1,18 @@
+[Unit]
+Description=Independently verify local Square replay and intake observations
+ConditionPathExists=/etc/lash-her/automatic-production/square-observer.enabled
+
+[Service]
+Type=simple
+UMask=0077
+Environment=LASH_SUCCESSOR_SQUARE_REPLAY_ENABLED=true
+Environment=LASH_SUCCESSOR_SQUARE_OBSERVER_ENABLED=true
+ExecStart=/usr/local/bin/node /usr/local/libexec/lash-her/automatic-production/production-deployment/square-replay-entry.mjs observe-only
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/lash-her/automatic-production/square-replay
+
+[Install]
+WantedBy=multi-user.target

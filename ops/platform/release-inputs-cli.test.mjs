@@ -7,6 +7,8 @@ import test from "node:test";
 import { sourceFixture } from "./release-inputs.fixture.mjs";
 import { phase2SourceFixture } from "./phase2-contract-bindings.fixture.mjs";
 import { phase2ContractManifestBinding } from "./release.mjs";
+import { candidateTupleArtifact } from "./release-inputs.mjs";
+import { SOURCE_REPOSITORIES } from "./source-policy.mjs";
 
 // Exercise the real CLI with an isolated provider fixture, no real credentials
 // or network access, and no injectable verification bypass in production code.
@@ -66,4 +68,34 @@ globalThis.fetch = async (url, init) => {
       writeFileSync(p2.reviewPath, reviewBytes);
     }
     assert.equal(readFileSync(output, "utf8"), bytes);
+
+    const event = join(directory, "dispatch.json"), actionsOutput = join(directory, "actions-output.txt");
+    const automatic = { GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: "repository_dispatch", GITHUB_ACTOR_ID: "7777",
+      GITHUB_OUTPUT: actionsOutput, RELEASE_INITIAL_CHECK: "true", RELEASE_AUTO_ENABLED: "true",
+      RELEASE_DISPATCH_BOT_USER_ID: "7777", RELEASE_REVIEWED_CONTRACT_BYTES: "true",
+      FRONTEND_REVISION: "", COURSE_REVISION: "", COMMUNITY_REVISION: "" };
+    const frontendPath = `/repos/${f.context.repository}`;
+    const automaticRun = f.responses.get(`${frontendPath}/actions/runs/${f.context.runId}`);
+    Object.assign(automaticRun, { event: "repository_dispatch", actor: { id: 7777 }, triggering_actor: { id: 7777 } });
+    const artifact = candidateTupleArtifact(receipt);
+    const artifactQuery = `${frontendPath}/actions/artifacts?name=${artifact}&per_page=100`;
+    f.responses.set(artifactQuery, { total_count: 0, artifacts: [] });
+    writeFileSync(responses, JSON.stringify([...f.responses]));
+    const payload = { repository: automaticRun.repository, action: "source-ci-passed", sender: { id: 7777, type: "Bot" },
+      client_payload: { repository: SOURCE_REPOSITORIES.course, sha: revisions.course } };
+    writeFileSync(event, JSON.stringify(payload));
+    const autoPath = join(directory, "auto-source-checks.json");
+    const auto = run(automatic, autoPath);
+    assert.equal(auto.status, 0, auto.stderr);
+    const autoReceipt = JSON.parse(readFileSync(autoPath, "utf8"));
+    assert.equal(autoReceipt.version, 5);
+    assert.equal(autoReceipt.sourceApproval.mode, "trusted-main-ci");
+    assert.equal(readFileSync(actionsOutput, "utf8"), [
+      "build=true", `tuple_artifact=${artifact}`,
+      ...Object.keys(SOURCE_REPOSITORIES).map(name => `${name}_revision=${revisions[name]}`), "",
+    ].join("\n"));
+    refused({ ...automatic, RELEASE_AUTO_ENABLED: "" });
+    payload.sender.id = 123;
+    writeFileSync(event, JSON.stringify(payload));
+    refused(automatic);
 }));

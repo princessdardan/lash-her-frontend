@@ -47,6 +47,33 @@ class MigrationDriverTests(unittest.TestCase):
         for name, job in self.jobs.items():
             (self.bundle / f"jobs/{name}.json").write_text(json.dumps(job))
 
+    def test_automatic_candidate_source_receipt_binds_build_and_trigger(self):
+        self.assertTrue(migrate.has_source_ci_receipt(self.release))
+        release = copy.deepcopy(self.release)
+        release.update(contractPhase="p2", phase2ContractRevisions={
+            "course": "b" * 40, "community": "c" * 40, "enrollmentEvent": "c" * 40,
+        }, buildWorkflow={"repository": "princessdardan/lash-her-frontend", "commit": "a" * 40,
+                          "ref": "refs/heads/main", "runId": "101", "attempt": "2"})
+        release["sources"]["course"].update(ciRunId="300", ciAttempt=1, ciEvent="push")
+        release["sourceApproval"] = {"mode": "trusted-main-ci", "runId": "101", "runAttempt": 2,
+                                     "verifiedAt": "2026-11-01T00:00:00.000Z", "trigger": {
+                                         "event": "repository_dispatch", "source": "course", "commit": "a" * 40,
+                                         "ciRunId": "300", "ciAttempt": 1, "actorGithubUserId": "9999",
+                                     }}
+        self.assertTrue(migrate.has_source_ci_receipt(release))
+        for key in ("runId", "runAttempt", "verifiedAt"):
+            with self.subTest(missing=key):
+                bad = copy.deepcopy(release)
+                del bad["sourceApproval"][key]
+                self.assertFalse(migrate.has_source_ci_receipt(bad))
+        for key in ("repository", "commit", "ref", "runId", "attempt"):
+            with self.subTest(mismatch=key):
+                bad = copy.deepcopy(release)
+                bad["buildWorkflow"][key] = "mismatch"
+                self.assertFalse(migrate.has_source_ci_receipt(bad))
+        release["sourceApproval"]["trigger"]["ciAttempt"] = 3
+        self.assertFalse(migrate.has_source_ci_receipt(release))
+
     def profiled(self):
         from qualification_target_profile import STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE, resolve_qualification_target_profile
         ref = dict(STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE)

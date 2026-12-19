@@ -14,8 +14,23 @@ fi
 
 reference_builder=$(docker buildx create --driver docker-container --driver-opt default-load=true)
 [[ $reference_builder =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]
-trap 'docker buildx rm "$reference_builder" >/dev/null 2>&1 || true' EXIT
+cleanup() {
+  docker buildx rm "$reference_builder" >/dev/null 2>&1 || true
+  if [[ -n ${NATIVE_REFERENCE_PENDING:-} ]]; then rm -rf -- "$NATIVE_REFERENCE_PENDING"; fi
+}
+unset NATIVE_REFERENCE_PENDING
+trap cleanup EXIT
 export BUILDX_BUILDER="$reference_builder"
 
+if [[ -n ${SHARED_NATIVE_CACHE_ROOT:-} ]]; then
+  [[ -n ${RUNNER_TEMP:-} && $SHARED_NATIVE_CACHE_ROOT == "$RUNNER_TEMP/platform-native-reference-cache" ]]
+  [[ ! -L "$SHARED_NATIVE_CACHE_ROOT" ]]
+  mkdir -p -m 700 "$SHARED_NATIVE_CACHE_ROOT"
+  NATIVE_REFERENCE_PENDING=$(mktemp -d "$SHARED_NATIVE_CACHE_ROOT/pending.XXXXXXXX")
+  export NATIVE_REFERENCE_PENDING
+fi
 node "${BASH_SOURCE[0]%/*}/prewarm-candidate-runtime.mjs" "${prewarm_args[@]}"
 "$@"
+if [[ -n ${NATIVE_REFERENCE_PENDING:-} ]]; then
+  node "${BASH_SOURCE[0]%/*}/prewarm-candidate-runtime.mjs" --publish
+fi

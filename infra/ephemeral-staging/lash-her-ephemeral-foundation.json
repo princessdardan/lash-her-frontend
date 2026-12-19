@@ -1,0 +1,471 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Lash Her staging foundation for signed evidence and read-only GitHub identity qualification. No compute, traffic or deletion permissions.",
+  "Metadata": {
+    "AWSToolsMetrics": {
+      "AWSAgentToolkit": "aws-cloudformation@3"
+    }
+  },
+  "Resources": {
+    "EvidenceBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Separate synthetic release evidence and short-lived bootstrap packets",
+          "must": [
+            "Never reuse a production or backup bucket. Only bootstrap packets expire automatically."
+          ]
+        }
+      },
+      "Properties": {
+        "BucketName": {
+          "Fn::Sub": "lash-her-ephemeral-stage-${AWS::AccountId}-${AWS::Region}"
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "IgnorePublicAcls": true,
+          "BlockPublicPolicy": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "ShortLivedBootstrap",
+              "Status": "Enabled",
+              "Prefix": "bootstrap/",
+              "ExpirationInDays": 1,
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    "EvidencePolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Prevent accidental overwrites and removal of proof",
+          "must": [
+            "Only conditional writes are accepted for immutable release prefixes."
+          ]
+        }
+      },
+      "Properties": {
+        "Bucket": {
+          "Ref": "EvidenceBucket"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "RequireTLS",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": [
+                    "EvidenceBucket",
+                    "Arn"
+                  ]
+                },
+                {
+                  "Fn::Sub": "${EvidenceBucket.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            },
+            {
+              "Sid": "ImmutablePackets",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": [
+                {
+                  "Fn::Sub": "${EvidenceBucket.Arn}/bootstrap/*"
+                },
+                {
+                  "Fn::Sub": "${EvidenceBucket.Arn}/launches/*"
+                },
+                {
+                  "Fn::Sub": "${EvidenceBucket.Arn}/bindings/*"
+                },
+                {
+                  "Fn::Sub": "${EvidenceBucket.Arn}/operator-evidence/*"
+                }
+              ],
+              "Condition": {
+                "Null": {
+                  "s3:if-none-match": "true"
+                }
+              }
+            },
+            {
+              "Sid": "RequireQueuePrecondition",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:PutObject",
+              "Resource": {
+                "Fn::Sub": "${EvidenceBucket.Arn}/expiry/pending.json"
+              },
+              "Condition": {
+                "Null": {
+                  "s3:if-match": "true",
+                  "s3:if-none-match": "true"
+                }
+              }
+            },
+            {
+              "Sid": "RetainEvidence",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": [
+                "s3:DeleteObject",
+                "s3:DeleteObjectVersion"
+              ],
+              "Resource": {
+                "Fn::Sub": "${EvidenceBucket.Arn}/*"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Bootstrap": {
+      "Type": "AWS::SSM::Document",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Pin the staging host bootstrap independently from job inputs",
+          "must": [
+            "Use the exact reviewed SHA256 and document version on isolated staging hosts only."
+          ]
+        }
+      },
+      "Properties": {
+        "Name": "lash-her-ephemeral-bootstrap-v1",
+        "DocumentType": "Command",
+        "DocumentFormat": "JSON",
+        "Content": {
+          "schemaVersion": "2.2",
+          "description": "Bootstrap only the dedicated Lash Her ephemeral staging AMI using a digest-bound S3 packet.",
+          "parameters": {
+            "Bucket": {
+              "type": "String",
+              "allowedPattern": "^lash-her-ephemeral-stage-[a-z0-9-]{6,34}$",
+              "interpolationType": "ENV_VAR"
+            },
+            "Account": {
+              "type": "String",
+              "allowedPattern": "^[0-9]{12}$",
+              "interpolationType": "ENV_VAR"
+            },
+            "Region": {
+              "type": "String",
+              "allowedPattern": "^(us|ca|eu|ap|sa|me|af|il|mx)-([a-z]+-)+[1-9][0-9]*$",
+              "interpolationType": "ENV_VAR"
+            },
+            "ReleaseId": {
+              "type": "String",
+              "allowedPattern": "^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$",
+              "interpolationType": "ENV_VAR"
+            },
+            "PacketSha256": {
+              "type": "String",
+              "allowedPattern": "^[a-f0-9]{64}$",
+              "interpolationType": "ENV_VAR"
+            }
+          },
+          "mainSteps": [
+            {
+              "action": "aws:runShellScript",
+              "name": "BootstrapEphemeralHost",
+              "inputs": {
+                "timeoutSeconds": "1500",
+                "runCommand": [
+                  "#!/bin/bash",
+                  "set -euo pipefail",
+                  "umask 077",
+                  "export PATH=/usr/local/bin:/usr/bin:/bin AWS_PAGER= AWS_RETRY_MODE=standard",
+                  "test -f /etc/lash-her/ephemeral-staging-ami-v1",
+                  "systemctl is-active --quiet lash-her-expiry.timer",
+                  "base=/var/lib/lash-her-ephemeral",
+                  "mkdir -m 0700 \"$base\"",
+                  "cd \"$base\"",
+                  "aws --region \"$SSM_Region\" s3api get-object --expected-bucket-owner \"$SSM_Account\" --bucket \"$SSM_Bucket\" --key \"bootstrap/$SSM_ReleaseId/$SSM_PacketSha256.tar\" packet.tar >/dev/null",
+                  "echo \"$SSM_PacketSha256  packet.tar\" | sha256sum --check --status",
+                  "tar --extract --file packet.tar --no-same-owner",
+                  "chmod 0644 source/ops/platform/harness/owned-image-migrate.mjs source/ops/platform/ephemeral-staging/frontend-fixture.mjs source/ops/platform/ephemeral-staging/native-migration.mjs",
+                  "if test -f source/ops/platform/ephemeral-staging/native-operator-runner.mjs; then chmod 0755 source/ops/platform source/ops/platform/ephemeral-staging; chmod 0644 source/ops/platform/source-policy.mjs source/ops/platform/ephemeral-staging/native-operator-{job,reference,runner}.mjs; fi",
+                  "exec node source/ops/platform/ephemeral-staging/host.mjs"
+                ]
+              }
+            }
+          ]
+        },
+        "UpdateMethod": "NewVersion"
+      }
+    },
+    "GithubOIDC": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Authenticate short-lived GitHub identities for staging roles",
+          "must": [
+            "Trust only the AWS STS audience. Scope repository subjects on each role."
+          ]
+        }
+      },
+      "Properties": {
+        "Url": "https://token.actions.githubusercontent.com",
+        "ClientIdList": [
+          "sts.amazonaws.com"
+        ]
+      }
+    },
+    "ProvisionBoundary": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Bound qualification access to the staging bucket configuration",
+          "must": [
+            "No data access, production access or stack mutations before reviewed AMI and host qualification."
+          ]
+        }
+      },
+      "Properties": {
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": [
+                "s3:GetBucketVersioning",
+                "s3:GetBucketLocation"
+              ],
+              "Resource": {
+                "Fn::GetAtt": [
+                  "EvidenceBucket",
+                  "Arn"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ProvisionRole": {
+      "Type": "AWS::IAM::Role",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Verify the exact GitHub ephemeral-staging-host identity without deployment access",
+          "must": [
+            "Restrict GitHub to the main-only environment. Retain the read-only boundary until separate runtime qualification."
+          ]
+        }
+      },
+      "Properties": {
+        "RoleName": "lash-her-ephemeral-provision",
+        "PermissionsBoundary": {
+          "Ref": "ProvisionBoundary"
+        },
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Principal": {
+                "Federated": {
+                  "Ref": "GithubOIDC"
+                }
+              },
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": "repo:princessdardan/lash-her-frontend:environment:ephemeral-staging-host",
+                  "token.actions.githubusercontent.com:repository_id": "1114139712",
+                  "token.actions.githubusercontent.com:repository_owner_id": "8996309",
+                  "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                  "token.actions.githubusercontent.com:environment": "ephemeral-staging-host"
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "VerifyStagingStorage",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetBucketVersioning",
+                    "s3:GetBucketLocation"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "EvidenceBucket",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "CleanupBoundary": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Bound qualification access to the staging bucket configuration",
+          "must": [
+            "No data access, production access or stack mutations before reviewed AMI and host qualification."
+          ]
+        }
+      },
+      "Properties": {
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": [
+                "s3:GetBucketVersioning",
+                "s3:GetBucketLocation"
+              ],
+              "Resource": {
+                "Fn::GetAtt": [
+                  "EvidenceBucket",
+                  "Arn"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "CleanupRole": {
+      "Type": "AWS::IAM::Role",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Verify the exact GitHub ephemeral-staging-cleanup identity without deployment access",
+          "must": [
+            "Restrict GitHub to the main-only environment. Retain the read-only boundary until separate runtime qualification."
+          ]
+        }
+      },
+      "Properties": {
+        "RoleName": "lash-her-ephemeral-cleanup",
+        "PermissionsBoundary": {
+          "Ref": "CleanupBoundary"
+        },
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Principal": {
+                "Federated": {
+                  "Ref": "GithubOIDC"
+                }
+              },
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": "repo:princessdardan/lash-her-frontend:environment:ephemeral-staging-cleanup",
+                  "token.actions.githubusercontent.com:repository_id": "1114139712",
+                  "token.actions.githubusercontent.com:repository_owner_id": "8996309",
+                  "token.actions.githubusercontent.com:ref": "refs/heads/main",
+                  "token.actions.githubusercontent.com:environment": "ephemeral-staging-cleanup"
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "VerifyStagingStorage",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetBucketVersioning",
+                    "s3:GetBucketLocation"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "EvidenceBucket",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "EvidenceBucketName": {
+      "Value": {
+        "Ref": "EvidenceBucket"
+      }
+    },
+    "BootstrapDocument": {
+      "Value": {
+        "Ref": "Bootstrap"
+      }
+    }
+  }
+}

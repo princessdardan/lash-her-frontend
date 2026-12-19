@@ -83,6 +83,7 @@ for (const migration of [false, true]) {
   test(`an unresolved HIGH finding fails the ${migration ? 'migration' : 'gateway'} image scan`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'runtime-gate-'));
     const f = fixture(), raw = join(directory, 'raw.json'), output = join(directory, 'verified');
+    const { scopeExecutable } = addLibc6Scope(f);
     writeFileSync(raw, JSON.stringify({ ...f.scan, Metadata: { ...f.scan.Metadata, ImageConfig: { architecture: 'amd64' } } }));
     let gated = false;
     const execute = (command, args) => {
@@ -97,6 +98,7 @@ for (const migration of [false, true]) {
         if (args.includes('node-reference')) {
           const [, destination] = args[args.indexOf('--output') + 1].split('dest=');
           writeFileSync(join(destination, 'node.json'), JSON.stringify(f.nodeBuild));
+          writeFileSync(join(destination, 'libc6-conversion-scope'), scopeExecutable);
         }
         if (args.includes('node')) return JSON.stringify(f.observed);
         return '';
@@ -115,21 +117,36 @@ for (const migration of [false, true]) {
     try {
       assert.throws(() => verifyRuntimeImage({ imageRef: ref, rawScan: raw, output, migration, execute }), /UNRESOLVED_HIGH_FINDING/);
       assert.equal(gated, true);
-      assert.equal(JSON.parse(readFileSync(join(output, 'fixed.vex.json'))).statements.length, 2);
+      assert.equal(JSON.parse(readFileSync(join(output, 'fixed.vex.json'))).statements.length, 3);
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 }
 
-function qualified() {
-  const f = fixture(), binding = validateRuntimeEvidence(f);
+function addLibc6Scope(f) {
+  f.libc6Lock = JSON.parse(readFileSync(new URL("../gateway/runtime/libc6-inputs.lock.json", import.meta.url)));
+  const scopeExecutable = "reviewed libc6 conversion scope probe";
+  f.libc6ProbeSha256 = createHash("sha256").update(scopeExecutable).digest("hex");
+  const purl = `pkg:deb/debian/libc6@${encodeURIComponent(f.libc6Lock.version)}?arch=amd64`;
+  f.observed.libc6Scope = { probeSha256: f.libc6ProbeSha256, status: "legacy-converters-absent",
+    packageStatus: `Package: libc6\nVersion: ${f.libc6Lock.version}\n` };
+  f.sbom.components.push({ name: "libc6", version: f.libc6Lock.version, purl });
+  f.scan.Results[0].Packages.push({ Name: "libc6", ID: `libc6@${f.libc6Lock.version}`, Identifier: { PURL: purl } });
+  return { scopeExecutable, finding: { VulnerabilityID: "CVE-2026-146838", PkgName: "libc6",
+    InstalledVersion: f.libc6Lock.version, PkgIdentifier: { PURL: purl }, Severity: "HIGH" } };
+}
+
+function qualified(scoped = false) {
+  const f = fixture(), libc = scoped ? addLibc6Scope(f) : null;
+  const binding = validateRuntimeEvidence(f);
   const finding = { VulnerabilityID: 'CVE-2026-76844', PkgName: 'zlib1g', InstalledVersion: lock.packageVersion,
     PkgIdentifier: { PURL: component }, Severity: 'HIGH' };
   const rawScan = { ...f.scan, ArtifactName: ref,
-    Results: [{ ...f.scan.Results[0], Vulnerabilities: [finding] }] };
-  return { lock: f.lock, nodeLock, lockSha256: f.lockSha256, expectedImage: ref, sbom: f.sbom,
-    record: { status: 'PATCHED_RUNTIME_VERIFIED', image: f.image, build: f.build, nodeBuild: f.nodeBuild, observed: f.observed, binding },
+    Results: [{ ...f.scan.Results[0], Vulnerabilities: [finding, ...(libc ? [libc.finding] : [])] }] };
+  return { lock: f.lock, nodeLock, libc6Lock: f.libc6Lock, lockSha256: f.lockSha256, expectedImage: ref, sbom: f.sbom,
+    record: { status: 'PATCHED_RUNTIME_VERIFIED', image: f.image, build: f.build, nodeBuild: f.nodeBuild, observed: f.observed, binding, libc6ProbeSha256: f.libc6ProbeSha256 },
     rawScan, vex: runtimeVex(binding, lock), filteredScan: { ...rawScan,
-      Results: [{ ExperimentalModifiedFindings: [{ Type: 'vulnerability', Status: 'fixed', Finding: finding }] }] } };
+      Results: [{ ExperimentalModifiedFindings: [{ Type: 'vulnerability', Status: 'fixed', Finding: finding },
+        ...(libc ? [{ Type: 'vulnerability', Status: 'not_affected', Finding: structuredClone(libc.finding) }] : [])] }] } };
 }
 
 test('candidate qualification accepts only the exact verified fixed package', () => {
@@ -148,10 +165,31 @@ for (const [name, change] of Object.entries({
   assert.throws(() => validateQualifiedRuntimeScan(f));
 });
 
+test("scope applies only to the verified libc6 finding and retains the Debian package version", () => {
+  const proof = qualified(true);
+  const binding = validateQualifiedRuntimeScan(proof);
+  assert.equal(binding.libc6.version, proof.libc6Lock.version);
+  assert.equal(proof.vex.statements.at(-1).status, "not_affected");
+  assert.equal(proof.vex.statements.at(-1).vulnerability.name, "CVE-2026-146838");
+  for (const corrupt of [
+    f => { delete f.record.observed.libc6Scope; },
+    f => { f.record.libc6ProbeSha256 = "f".repeat(64); },
+    f => { f.rawScan.Results[0].Vulnerabilities[1].InstalledVersion = "other"; },
+    f => { f.rawScan.Results[0].Vulnerabilities[1].VulnerabilityID = "CVE-2026-146837"; },
+    f => { f.rawScan.Results[0].Vulnerabilities[1].PkgIdentifier.PURL = "pkg:deb/debian/other"; },
+    f => { f.filteredScan.Results[0].ExperimentalModifiedFindings.pop(); },
+    f => { f.vex.statements.at(-1).status = "fixed"; },
+  ]) {
+    const invalid = qualified(true);
+    corrupt(invalid);
+    assert.throws(() => validateQualifiedRuntimeScan(invalid));
+  }
+});
+
 for (const historical of [false, true]) {
   test(`recorded runtime evidence verifies with its ${historical ? 'historical' : 'current'} source lock`, () => {
     const directory = mkdtempSync(join(tmpdir(), 'runtime-record-'));
-    const f = qualified();
+    const f = qualified(!historical);
     try {
       const runtime = join(directory, 'ops/gateway/runtime');
       const receipts = join(directory, 'gateway-runtime');
@@ -171,6 +209,11 @@ for (const historical of [false, true]) {
         delete observed.zstdVersion;
         delete observed.sharedZstd;
       }
+      if (!historical) {
+        for (const file of ["libc6-inputs.lock.json", ...Object.keys(f.libc6Lock.conversionScope)]) {
+          writeFileSync(join(runtime, file), readFileSync(new URL(`../gateway/runtime/${file}`, import.meta.url)));
+        }
+      }
       for (const file of historical ? [originalPatch] : Object.keys(nodeLock.patches)) {
         writeFileSync(join(runtime, file), readFileSync(new URL(`../gateway/runtime/${file}`, import.meta.url)));
       }
@@ -187,7 +230,7 @@ for (const historical of [false, true]) {
         f.record[digestKey] = createHash('sha256').update(bytes).digest('hex');
       }
       writeFileSync(join(receipts, 'verification.json'), JSON.stringify(f.record));
-      assert.deepEqual(verifyRecordedRuntime(directory, 'gateway', ref, directory), { product, component });
+      assert.deepEqual(verifyRecordedRuntime(directory, 'gateway', ref, directory), f.record.binding);
       writeFileSync(join(runtime, originalPatch), 'substituted patch');
       assert.throws(() => verifyRecordedRuntime(directory, 'gateway', ref, directory));
     } finally { rmSync(directory, { recursive: true, force: true }); }

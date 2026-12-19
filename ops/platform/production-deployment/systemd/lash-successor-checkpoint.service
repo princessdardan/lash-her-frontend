@@ -1,0 +1,11 @@
+[Unit]
+Description=Lash Her successor recovery checkpoint
+ConditionPathExists=/etc/lash-her/automatic-production/checkpoint.enabled
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=LASH_SUCCESSOR_RECOVERY_CHECKPOINT_ENABLED=true
+ExecStart=/usr/local/bin/node /usr/local/libexec/lash-her/automatic-production/production-deployment/recovery-checkpoint.mjs
+TimeoutStartSec=8min
+NoNewPrivileges=true

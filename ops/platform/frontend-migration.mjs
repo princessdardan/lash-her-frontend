@@ -1,3 +1,4 @@
+import { hasCandidateSourceApproval } from "./source-policy.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, lstatSync, fstatSync, readSync, realpathSync, openSync, closeSync, writeFileSync, fsyncSync, linkSync, unlinkSync, constants, existsSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
@@ -95,7 +96,7 @@ export function prepareFrontendMigration(candidate, job, baseline, artifact = un
   if (profile && (candidate?.version !== 3 || job?.version !== 2)) throw new QualificationTargetProfileError("QUALIFICATION_TARGET_PROFILE_REQUIRED");
   demand(!profile || candidate.environment === "staging", "QUALIFICATION_TARGET_PROFILE_POLICY_REFUSED");
   demand(candidate?.version === (profile ? 3 : 2) && candidate.integration?.state === "passed" &&
-    candidate.sourceApproval?.mode === "single-operator-dispatch" && candidate.sourceApproval.operatorGithubUserId === "8996309" &&
+    hasCandidateSourceApproval(candidate) &&
     candidate.sources?.frontend?.repository === "https://github.com/princessdardan/lash-her-frontend.git" &&
     candidate.sources.frontend.requiredChecks === "passed", "QUALIFIED_CANDIDATE_REQUIRED");
   demand(job?.version === (profile ? 2 : 1) && job.operator === "Dardan" && ["staging", "production"].includes(job.environment) && job.environment === candidate.environment &&
@@ -157,7 +158,11 @@ export function prepareFrontendMigrationJob(candidate, settings, schemaExport, s
     schemaExport.postgresMajor === settings?.serverMajor && schemaExport.schemaBaseline?.serverMajor === settings.serverMajor, "FRONTEND_SCHEMA_EXPORT_REQUIRED");
   if (candidate.contractPhase === "p2") demand(schemaExport.contractPhase === "p2" &&
     schemaExport.phase2ContractManifestSha256 === candidate.phase2ContractManifestSha256, "FRONTEND_PHASE2_SCHEMA_EXPORT_REQUIRED");
-  const baseline = structuredClone(schemaExport.schemaBaseline);
+  return prepareFrontendMigrationJobFromBaseline(candidate, settings, schemaExport.schemaBaseline, stagingVerification, profile);
+}
+
+export function prepareFrontendMigrationJobFromBaseline(candidate, settings, verifiedBaseline, stagingVerification, profile) {
+  const baseline = structuredClone(verifiedBaseline);
   const job = { version: profile ? 2 : 1, ...(profile ? { qualificationTargetProfile: profile } : {}), operator: "Dardan", releaseId: candidate.releaseId, environment: candidate.environment,
     ...(candidate.contractPhase === "p2" ? { contractPhase: "p2", phase2ContractManifestSha256: candidate.phase2ContractManifestSha256 } : {}),
     sourceCommit: candidate.sources?.frontend?.commit, contractManifestSha256: candidate.contractManifestSha256,
@@ -188,7 +193,7 @@ async function journal(client) {
   return rows;
 }
 
-async function verifyRuntime(client, target, withTables) {
+export async function verifyRuntime(client, target, withTables) {
   const { rows } = await client.query(`select rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls,
     pg_has_role($1,$2,'MEMBER') as migration_member,has_schema_privilege($1,'public','CREATE') as ddl
     from pg_roles where rolname=$1`, [target.runtimeRole, target.user]);

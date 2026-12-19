@@ -19,6 +19,32 @@ function environment() {
 const request = (headers: Record<string, string> = {}) => new Request("https://fixture.vercel.app/api/internal/release-probe", {
   headers: { authorization: `Bearer ${secret}`, "x-lash-release-challenge": challenge, ...headers },
 });
+
+test("successor readiness requires the production identity, held features and the real database verifier", async () => {
+  const initial = readReleaseProbeConfiguration(environment(), now)!;
+  const writerAdmissionBinding = { mode: "enforce" as const, targetSha256: "e".repeat(64), producerSha256: "f".repeat(64),
+    sourceCommit: initial.sourceCommit, roleName: "owned_runtime" };
+  const verified = { ...initial, environment: "production" as const, projectId: VERCEL_PROJECT_BINDINGS.productionProjectId,
+    writerAdmissionBinding, featureControls: readReleaseFeatureControls({}) };
+  const run = async () => assert.fail("The successor probe must not call another provider");
+  let databaseChecks = 0;
+  const verifyProductionDatabase = async () => { databaseChecks++; };
+  const headers = { "x-lash-release-mode": "production-successor-readiness" };
+  const handler = createReleaseProbeHandler({ configuration: () => verified, run, verifyProductionDatabase });
+  assert.equal((await handler(request({ ...headers, authorization: "Bearer invalid" }))).status, 401);
+  assert.equal((await createReleaseProbeHandler({ configuration: () => verified, run })(request(headers))).status, 404);
+  for (const configuration of [initial, { ...verified, writerAdmissionBinding: null },
+    { ...verified, featureControls: { ...verified.featureControls, CUSTOMER_AUTH_ENABLED: true } }]) {
+    assert.equal((await createReleaseProbeHandler({ configuration: () => configuration, run, verifyProductionDatabase })(request(headers))).status, 404);
+  }
+  assert.equal(databaseChecks, 0);
+  const response = await handler(request(headers));
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await response.json(), { version: 1, status: "FRONTEND_PRODUCTION_SUCCESSOR_READY", challenge,
+    environment: "production", projectId: verified.projectId, sourceCommit: verified.sourceCommit,
+    featureControls: verified.featureControls, writerAdmissionBinding });
+  assert.equal(databaseChecks, 1);
+});
 const cronSecret = "synthetic-day-two-cron-credential";
 const stagingGateway = "https://api-staging.lashher.com";
 function dayTwoEnvironment() {

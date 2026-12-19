@@ -228,16 +228,22 @@ test("host watchdog uses the stock Python runtime and a bounded hardened systemd
   assert.ok(source.includes('"/run/lock/lash-her-release.lock"'));
 });
 
-test("candidate publication uses sole-operator dispatch, a scoped read token and never deploys", () => {
+test("candidate publication accepts only trusted automatic or operator events and never deploys", () => {
   const workflow = parse(readFileSync(new URL("../../.github/workflows/platform-artifacts.yml", import.meta.url), "utf8"));
-  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(workflow.on.workflow_run, { workflows: ["CI"], types: ["completed"], branches: ["main"] });
+  assert.deepEqual(workflow.on.repository_dispatch, { types: ["source-ci-passed"] });
   const job = workflow.jobs.candidate;
   assert.equal(job["runs-on"], "ubuntu-24.04");
   assert.equal(job.environment, undefined);
+  assert.equal(workflow.concurrency, undefined);
+  assert.deepEqual(job.concurrency, { group: "platform-artifacts-main", queue: "max" });
+  assert.match(job.if, /vars\.RELEASE_AUTO_ENABLED == 'true'/u);
+  assert.match(job.if, /github\.actor_id == vars\.RELEASE_DISPATCH_BOT_USER_ID/u);
+  assert.match(job.if, /github\.event\.workflow_run\.head_sha == github\.sha/u);
   assert.ok(job.if.includes("github.actor_id == '8996309'"));
   assert.deepEqual(job.permissions, { contents: "read", actions: "read", packages: "write", "id-token": "write", attestations: "write" });
   const steps = job.steps;
-  assert.ok(steps[0].run.includes('test "$GITHUB_REF" = "refs/heads/$SOURCE_BRANCH"'));
+  assert.equal(steps[0].with.ref, "${{ github.sha }}");
   const verifyIndex = steps.findIndex((step) => step.run?.includes('platform-evidence/source-checks.json'));
   assert.ok(verifyIndex > 0);
   assert.equal(steps[verifyIndex].env.SOURCE_READ_TOKEN, "${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}");
@@ -245,20 +251,27 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
   assert.ok(!JSON.stringify(workflow).includes("create-github-app-token"));
   for (const step of steps.filter((step) => step.uses)) assert.match(step.uses, /@[0-9a-f]{40}$/u);
   const builds = steps.filter((step) => step.id?.startsWith("build-"));
+  const imagePlan = steps.find(step => step.id === "image-plan");
+  assert.ok(imagePlan && steps.indexOf(imagePlan) < steps.indexOf(builds[0]));
+  assert.equal(imagePlan.env.FORCE_IMAGE_REBUILD, "${{ inputs.full_rebuild }}");
   const crossContractIndex = steps.findIndex((step) => step.run?.includes("check-vendored-course-contract.mjs"));
-  assert.ok(crossContractIndex > verifyIndex && crossContractIndex < steps.indexOf(builds[0]));
+  assert.ok(crossContractIndex < steps.indexOf(builds[0]));
   assert.match(steps[crossContractIndex].run, /--release/u);
   const phase2Index = steps.findIndex(step => step.run?.includes("source-checkout.mjs --phase2"));
-  assert.ok(phase2Index > crossContractIndex && phase2Index < steps.indexOf(builds[0]));
-  assert.equal(steps.find((step) => step.with?.path === "sources/lash-her-community-api").with["fetch-depth"], 0);
+  assert.ok(phase2Index > verifyIndex && phase2Index < crossContractIndex);
+  for (const name of ["course", "community"]) {
+    const checkout = steps.find(step => step.with?.path === `sources/lash-her-${name}-api`);
+    assert.equal(checkout.with["fetch-depth"], 0);
+    assert.equal(checkout.with.ref, "${{ steps.source.outputs." + name + "_revision }}");
+  }
+  for (const step of steps.slice(verifyIndex + 1)) assert.match(step.if, /steps\.source\.outputs\.build == 'true'/u);
+  assert.equal(steps.at(-1).with.name, "${{ steps.source.outputs.tuple_artifact }}");
   assert.equal(builds.length, 6);
-  const seeds = {
-    "course-runtime": "type=local,src=${{ runner.temp }}/platform-frontend-migration-reference-cache",
-    gateway: "type=gha,scope=ci-platform-gateway",
-    "frontend-migration": "type=gha,scope=frontend-migration",
-    "course-migration": "type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache",
-    "community-runtime": "type=local,src=${{ runner.temp }}/platform-course-runtime-reference-cache",
-    "community-migration": "type=local,src=${{ runner.temp }}/platform-community-runtime-reference-cache",
+  const previousCache = {
+    "course-runtime": "frontend-migration",
+    "course-migration": "course-runtime",
+    "community-runtime": "course-runtime",
+    "community-migration": "community-runtime",
   };
   for (const build of builds) {
     assert.ok(steps.indexOf(build) > verifyIndex);
@@ -274,7 +287,18 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
     assert.ok(publisher.uses.startsWith("docker/setup-buildx-action@"));
     assert.equal(publisher.with.use, false);
     assert.equal(build.with.builder, "${{ steps.publisher-" + component + ".outputs.name }}");
-    assert.equal(build.with["cache-from"], seeds[component]);
+    const reuseOutput = "steps.image-plan.outputs." + component.replaceAll("-", "_") + "_digest";
+    assert.ok(build.if.includes(reuseOutput + " == ''"));
+    assert.equal(publisher.if, build.if);
+    const attest = steps.find(step => step.id === "attest-" + component);
+    assert.equal(attest.if, build.if);
+    assert.equal(attest.with["subject-digest"], "${{ steps.build-" + component + ".outputs.digest }}");
+    const seed = previousCache[component];
+    if (seed) {
+      assert.ok(build.with["cache-from"].includes("steps.verify-" + seed + ".outputs.node_reference_cache"));
+      assert.ok(build.with["cache-from"].includes("steps.verify-" + seed + ".outputs.zlib_build_cache"));
+      assert.ok(build.with["cache-from"].includes("type=local,src={0}/platform-" + seed + "-reference-cache"));
+    } else assert.match(build.with["cache-from"], /^type=gha,scope=/u);
     assert.equal(build.with.target, ({
       "course-runtime": "runtime",
       "course-migration": "migration",
@@ -283,11 +307,16 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
     })[component]);
     assert.equal(build.with["cache-to"], "type=local,dest=${{ runner.temp }}/platform-" + component + "-reference-cache,mode=max");
     assert.equal(build["continue-on-error"], undefined);
+    const source = component.startsWith("course-") ? "course" : component.startsWith("community-") ? "community" : "frontend";
+    const revision = "${{ steps.source.outputs." + source + "_revision }}";
+    const repo = source === "frontend" ? "lash-her-frontend" : "lash-her-" + source + "-api";
+    assert.equal(build.with.context, `https://github.com/princessdardan/${repo}.git#${revision}${component === "gateway" ? ":ops/gateway" : ""}`);
+    assert.ok(build.with.labels.includes(`com.lashher.source.revision=${revision}`));
   }
   const frontendCacheCleanup = steps.indexOf(steps.find((step) => step.name === "Discard the used frontend-migration build cache"));
   const courseRuntimeBuild = steps.indexOf(steps.find((step) => step.id === "build-course-runtime"));
   assert.equal(frontendCacheCleanup, courseRuntimeBuild + 1);
-  assert.equal(steps[frontendCacheCleanup].if, "${{ always() }}");
+  assert.equal(steps[frontendCacheCleanup].if, "${{ steps.source.outputs.build == 'true' && always() }}");
   assert.equal(steps[frontendCacheCleanup].run, 'rm -rf -- "$RUNNER_TEMP/platform-frontend-migration-reference-cache"');
   const scans = steps.filter((step) => step.uses?.startsWith("aquasecurity/trivy-action@"));
   assert.equal(scans.length, 6);
@@ -299,6 +328,11 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
     assert.equal(scan.env.TRIVY_LIST_ALL_PKGS, "true");
     const index = steps.indexOf(scan), next = steps[index + 1], retain = steps[index + 2];
     const prefix = scan.with.output.split("/").at(-1).replace("-raw-scan.json", "");
+    const reuseOutput = "steps.image-plan.outputs." + prefix.replaceAll("-", "_") + "_digest";
+    assert.equal(scan.if, "${{ steps.source.outputs.build == 'true' }}");
+    assert.equal(next.if, scan.if);
+    assert.ok(scan.with["image-ref"].includes("steps.build-" + prefix + ".outputs.digest || " + reuseOutput));
+    assert.ok(next.env.SHARED_NATIVE_CACHE_ROOT.includes("steps.image-plan.outputs.reuse_enabled"));
     const source = prefix.startsWith("course-") ? "course" : prefix.startsWith("community-") ? "community" : "frontend";
     const checkout = "sources/lash-her-" + source + (source === "frontend" ? "" : "-api");
     const kind = prefix === "frontend-migration" ? "migration" : prefix === "gateway" ? "gateway" : "api";
@@ -319,12 +353,12 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
     assert.equal(next.env?.GIT_AUTH_TOKEN, undefined);
     assert.equal(next.env?.BUILDX_BUILDER, undefined);
     assert.equal(next.env?.FRONTEND_RUNTIME_IMAGE, kind === "migration" ? "migration" : undefined);
-    assert.equal(next.env?.SOURCE_COMMIT, "${{ inputs." + source + "_revision }}");
+    assert.equal(next.env?.SOURCE_COMMIT, "${{ steps.source.outputs." + source + "_revision }}");
     assert.ok(next.run.includes(scan.with["image-ref"]));
     assert.ok(next.run.includes(`"$RUNNER_TEMP/platform-evidence/${prefix}-raw-scan.json"`));
     assert.match(next.run, /cp .*runtime\/scan\.json.*-scan\.json/u);
     assert.equal(next["continue-on-error"], undefined);
-    assert.equal(retain.if, "${{ !cancelled() }}");
+    assert.equal(retain.if, "${{ steps.source.outputs.build == 'true' && !cancelled() }}");
     assert.ok(retain.uses.startsWith("actions/upload-artifact@"));
     assert.ok(retain.with.path.includes(`${prefix}-raw-scan.json`));
     assert.ok(retain.with.path.includes(`${prefix}-runtime/`));
@@ -333,17 +367,32 @@ test("candidate publication uses sole-operator dispatch, a scoped read token and
   }
   assert.ok(steps.some((step) => step.run?.includes("artifact-candidate.mjs --harness")));
   const collectors = steps.filter((step) => step.run?.includes("artifact-candidate.mjs"));
-  assert.equal(collectors.length, 2);
-  for (const step of collectors) assert.match(step.run, /^node sources\/lash-her-frontend\/ops\/platform\/artifact-candidate\.mjs/u);
+  assert.equal(collectors.length, 7);
+  for (const step of collectors) assert.match(step.run, /^node sources\/lash-her-frontend\/ops\/platform\/artifact-candidate\.mjs/mu);
+  const registryVisibility = steps.findIndex(step => step.run?.endsWith("--verify-private-packages"));
+  assert.ok(registryVisibility >= 0 && registryVisibility < steps.indexOf(builds[0]));
+  assert.ok(registryVisibility < steps.findIndex(step => step.name === "Log in to coordinator-owned candidate registry"));
+  assert.equal(steps[registryVisibility].if, "${{ steps.source.outputs.build == 'true' }}");
+  assert.deepEqual(steps[registryVisibility].env, { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" });
+  const schemaLookup = steps.findIndex(step => step.run?.includes("--prepare-frontend-schema"));
+  const rehearsal = steps.findIndex(step => step.run?.includes("--verify-frontend-rehearsal"));
+  assert.ok(schemaLookup < steps.indexOf(builds[0]));
+  assert.equal(builds[0].id, "build-frontend-migration");
+  assert.ok(steps.indexOf(builds[0]) < rehearsal && rehearsal < steps.indexOf(builds[1]));
+  assert.match(steps[rehearsal].run, /docker pull --platform linux\/amd64 "\$image"/u);
+  assert.match(steps[rehearsal].run, /--network none --read-only/u);
   const harnessIndex = steps.findIndex((step) => step.run?.includes("local-harness.mjs"));
   assert.ok(steps[harnessIndex].run.includes("local-harness.mjs --phase p2"));
   assert.ok(steps.some(step => step.run?.includes("contracts/api-integration/p2-candidate,dst=/source/contracts/api-integration/p2-candidate,readonly")));
   const finalCheckIndex = steps.findIndex((step) => step.run?.includes("source-checks.final.json"));
   const qualificationIndex = steps.findIndex((step) => step.run?.includes("artifact-candidate.mjs --harness"));
   assert.ok(harnessIndex > verifyIndex && finalCheckIndex > harnessIndex && qualificationIndex > finalCheckIndex);
+  const retainCatalog = steps.findIndex(step => step.with?.name?.startsWith("platform-reuse-"));
+  assert.ok(retainCatalog > steps.findIndex(step => step.name === "Verify manifest attestation") && retainCatalog < steps.length - 1);
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs.full_rebuild.default, false);
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.source_branch.options, ["main"]);
   assert.equal(workflow.on.workflow_dispatch.inputs.source_branch.default, "main");
-  assert.ok(workflow.jobs.candidate.if.includes("github.ref == 'refs/heads/main' && inputs.source_branch == 'main'"));
+  assert.ok(job.if.includes("github.ref == 'refs/heads/main'") && job.if.includes("inputs.source_branch == 'main'"));
   assert.ok(!workflow.jobs.candidate.if.includes("refs/heads/staging"));
   assert.ok(!JSON.stringify(workflow).includes("aws-actions/"));
 });
