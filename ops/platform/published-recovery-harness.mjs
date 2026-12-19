@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { build } from "esbuild";
 import { generateKeyPair, exportJWK, exportPKCS8, SignJWT } from "jose";
 import { parseArgs } from "node:util";
-import { localImageId } from "./local-images.mjs";
+import { localImageId, verifyCleanContainerStop } from "./local-images.mjs";
 import { courseHarnessAuth, disabledCourseWorkerEnvironment, phase2Workers } from "./phase2-harness-profile.mjs";
 import { verifyRecoveredWork } from "./host/staging_work.mjs";
 
@@ -249,9 +249,27 @@ try {
     write("gateway-daemon.yaml", "services:\n  gateway:\n    command: [node, server.mjs]\n");
     run("docker", [...composeArgs.slice(2), "-f", join(directory, "gateway-daemon.yaml"), "up", "--pull", "never", "-d", "--no-deps", "gateway"]);
     await waitFor("production gateway daemon health", () => spawnSync("docker", [...composeArgs, "exec", "-T", "gateway", "node", "-e", "fetch('http://127.0.0.1:9100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], { env: environment, stdio: "ignore" }).status === 0);
+    const observeRunning = service => {
+      const id = compose(["ps", "-q", service], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim();
+      const observed = JSON.parse(run("docker", ["inspect", "--format",
+        '{"containerId":{{json .Id}},"reference":{{json .Config.Image}},"running":{{json .State.Running}},"startedAt":{{json .State.StartedAt}}}', id],
+      { stdio: ["ignore", "pipe", log] }).stdout);
+      const first = runningImages.find(value => value.service === service);
+      if (observed.running !== true || observed.reference !== first.reference ||
+        (service !== "gateway" && observed.containerId !== first.containerId)) throw new Error("Published terminal running set changed");
+      return { service, ...observed };
+    };
+    const observeStopped = id => JSON.parse(run("docker", ["inspect", "--format",
+      '{"containerId":{{json .Id}},"reference":{{json .Config.Image}},"state":{{json .State}}}', id], { stdio: ["ignore", "pipe", log] }).stdout);
+    let publisherStop;
+    const stopPublisher = () => {
+      const running = privateImages ? observeRunning("course-publisher") : undefined;
+      compose(["stop", "-t", "30", "course-publisher"]);
+      if (running) publisherStop = { running, finishedAt: verifyCleanContainerStop(running, observeStopped(running.containerId)) };
+    };
     const next = [{ userId: randomUUID(), courseId: randomUUID() }, { userId: randomUUID(), courseId: randomUUID() }];
     if (index < 2) {
-      compose(["stop", "-t", "30", "course-publisher"]);
+      stopPublisher();
       compose(["rm", "-s", "-f", "gateway"]);
       if (index === 0) {
         // Use ordinary administrator APIs rather than a SQL seed for the
@@ -279,7 +297,7 @@ try {
         priorData = preserved;
         rounds.at(-1).ordinaryAdminFixture = { ...fixtureProof, retainedWork, recoveredWork, outboxDelivered: delivered.length, inboxApplied: inbox.length,
           preservedDataSha256: createHash("sha256").update(JSON.stringify(preserved)).digest("hex") };
-        compose(["stop", "-t", "30", "course-publisher"]);
+        stopPublisher();
         compose(["up", "--pull", "never", "-d", "--no-deps", "community-worker"]);
       }
       for (const value of next) seed(value);
@@ -294,26 +312,22 @@ try {
       run("docker", [...composeArgs.slice(2), "-f", join(directory, "gateway-daemon.yaml"), "up", "--pull", "never", "-d", "--no-deps", "gateway"]);
       await waitFor("replacement gateway daemon health", () => spawnSync("docker", [...composeArgs, "exec", "-T", "gateway", "node", "-e", "fetch('http://127.0.0.1:9100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], { env: environment, stdio: "ignore" }).status === 0);
     }
-    const stopReadyImages = privateImages ? services.map(service => {
-      const id = compose(["ps", "-q", service], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim();
-      const observed = JSON.parse(run("docker", ["inspect", "--format",
-        '{"containerId":{{json .Id}},"reference":{{json .Config.Image}},"running":{{json .State.Running}}}', id],
-      { stdio: ["ignore", "pipe", log] }).stdout);
-      const first = runningImages.find(value => value.service === service);
-      if (observed.running !== true || observed.reference !== first.reference ||
-        (service !== "gateway" && observed.containerId !== first.containerId)) throw new Error("Published terminal running set changed");
-      return { service, ...observed };
-    }) : runningImages;
+    // Rounds with lease carryover stop the publisher early. Capture before
+    // that stop rather than restarting it and consuming the pending work.
+    const stopReadyImages = privateImages ? services.map(service =>
+      service === "course-publisher" && publisherStop ? publisherStop.running : observeRunning(service)) : runningImages;
     const beforeStop = Date.now();
     compose(["stop", "-t", "30", ...services]);
     const statuses = services.map((service) => {
       const id = compose(["ps", "-a", "-q", service], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim();
-      const stopped = JSON.parse(run("docker", ["inspect", "--format",
-        '{"reference":{{json .Config.Image}},"state":{{json .State}}}', id], { stdio: ["ignore", "pipe", log] }).stdout);
+      const stopped = observeStopped(id);
       const state = stopped.state;
       const running = stopReadyImages.find(instance => instance.service === service);
-      if (stopped.reference !== running.reference || ((privateImages || service !== "gateway") && id !== running.containerId))
+      if (privateImages) {
+        verifyCleanContainerStop(running, stopped, service === "course-publisher" ? publisherStop?.finishedAt : undefined);
+      } else if (stopped.reference !== running.reference || (service !== "gateway" && id !== running.containerId)) {
         throw new Error("Published stopping image differs from the reviewed round");
+      }
       return { service, containerId: id, reference: stopped.reference, running: state.Running, exitCode: state.ExitCode, oomKilled: state.OOMKilled,
         startedAt: state.StartedAt, finishedAt: state.FinishedAt };
     });
