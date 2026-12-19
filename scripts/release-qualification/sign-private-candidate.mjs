@@ -7,7 +7,7 @@ import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { assemblePrivateQualification } from "./private-candidate-qualification.mjs";
 import { checkMixedNamespaceRollback, validateOfflineTrustRoots, verifyOfflineHistoricalManifest,
   verifyOfflinePrivateManifest, verifyOfflinePrivateRollback } from "./private-image-evidence.mjs";
-import { githubSourceApi } from "../../ops/platform/release-inputs.mjs";
+import { privateQualificationSourceApi } from "./private-registry-evidence.mjs";
 import { isGithubId, isRevision, PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
   SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 
@@ -72,7 +72,7 @@ async function run() {
   const secretEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY)/u.test(key)));
   for (const key of Object.keys(secretEnvironment)) delete process.env[key];
-  const api = githubSourceApi(sourceToken);
+  const api = privateQualificationSourceApi(sourceToken);
   const candidate = await assemblePrivateQualification({ api, revisions: config.revisions,
     frontendWorkflow: config.frontendWorkflow, qualificationWorkflow, sourceRoot, evidence, trust });
   const bytes = Buffer.from(JSON.stringify(candidate, null, 2) + "\n");

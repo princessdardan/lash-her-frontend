@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { ARTIFACT_COMPONENTS, artifactHash, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
-import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
+import { githubSourceApi, readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS,
   isGithubId, isRevision } from "../../ops/platform/source-policy.mjs";
 
@@ -18,6 +18,21 @@ const bundleArtifact = "application/vnd.lashher.private-provenance.v1+json";
 const bundleMedia = "application/vnd.dev.sigstore.bundle.v0.3+json";
 const manifestAccept = ["application/vnd.oci.image.index.v1+json", imageManifest,
   "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"].join(", ");
+
+// Keep the exact merge_commit_sha check for the two authoritative PR reads.
+// The 2026 API omits this field. All other reads keep the current API version.
+export function privateQualificationApiVersion(path) {
+  const exactPullRequest = /^\/repos\/princessdardan\/lash-her-(?:course-api|community-api)\/(?:commits\/[a-f0-9]{40}\/pulls\?per_page=100|pulls\/[1-9][0-9]{0,19})$/u;
+  return exactPullRequest.test(path) ? "2022-11-28" : "2026-03-10";
+}
+
+export function privateQualificationSourceApi(token, request = globalThis.fetch) {
+  return githubSourceApi(token, (input, options) => {
+    const { pathname, search } = new URL(input);
+    return request(input, { ...options,
+      headers: { ...options.headers, "x-github-api-version": privateQualificationApiVersion(pathname + search) } });
+  });
+}
 
 function requireService(service) {
   assert.ok(service === "course" || service === "community", "Exact private API service required");

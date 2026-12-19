@@ -3,8 +3,8 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ARTIFACT_COMPONENTS, artifactHash, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
-import { privateRegistryReader, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
-import { githubSourceApi, readBoundedJson } from "../../ops/platform/release-inputs.mjs";
+import { privateQualificationSourceApi, privateRegistryReader, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
+import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 
 function readPinnedRoot(file, sha256) {
   const metadata = lstatSync(file);
@@ -52,7 +52,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     assert.equal(process.argv.length, 8);
     const trust = { private: readPinnedRoot(root, sha256) };
     const result = await collectPrivateApiEvidence({ service, commit, output: resolve(output), trust,
-      api: githubSourceApi(process.env.PRIVATE_QUALIFICATION_SOURCE_TOKEN),
+      api: privateQualificationSourceApi(process.env.PRIVATE_QUALIFICATION_SOURCE_TOKEN),
       packageMetadata: readPackageMetadata(process.env.PRIVATE_QUALIFICATION_PACKAGES_READ_TOKEN),
       run: privateRegistryReader(realpathSync(dockerConfig)) });
     if (Object.keys(result.artifacts).length !== 2) throw new Error("Exact API pair required");
