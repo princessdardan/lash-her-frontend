@@ -56,9 +56,10 @@ function publishedPackages(token) {
 
 function fileFor(evidence, name) { return join(evidence, name); }
 
-async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust }) {
+async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust, enter }) {
   const api = githubSourceApi(process.env.PRIVATE_QUALIFICATION_SOURCE_TOKEN);
   const inputs = { api, revisions: config.revisions, frontendWorkflow: config.frontendWorkflow, qualificationWorkflow };
+  enter("source authority");
   const authority = await verifyPrivateQualificationInputs(inputs);
   const frontend = sourceDirectory(sourceRoot, "frontend");
   const docker = cleanEnvironment(dockerConfig);
@@ -66,7 +67,9 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
   const { phase2ContractRevisions } = phase2ContractManifestBinding(frontend, { requireReleased: true });
   verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
   mkdirSync(evidence, { mode: 0o700 });
+  enter("frontend publish evidence");
   const published = collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust });
+  enter("private API publish evidence");
   const registry = privateRegistryReader(realpathSync(dockerConfig));
   for (const service of ["course", "community"]) {
     const output = fileFor(evidence, `${service}-publication`);
@@ -83,6 +86,7 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
       }
     }
   }
+  enter("pinned image intake");
   assert.deepEqual(await verifyPrivateQualificationInputs(inputs), authority);
   // Authenticate only the bounded index pulls. The raw Docker credential is
   // absent when any checked-out application code, image or scan runs.
@@ -189,6 +193,7 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, ...binding }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  let stage = "operator inputs";
   try {
     assert.equal(process.argv.length, 7);
     const [phase, input, sourceRoot, evidence, dockerConfig] = process.argv.slice(2);
@@ -198,17 +203,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       { bytes: readArtifactEvidence(config.roots[kind].path), sha256: config.roots[kind].sha256 }]));
     validateOfflineTrustRoots(trust);
     if (phase === "collect-and-pull") {
-      await prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust });
+      await prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust, enter: next => { stage = next; } });
     } else {
       assert.equal(readdirSync(dockerConfig).length, 0, "An empty Docker configuration is required for qualification execution");
       const args = { sourceRoot, evidence, emptyConfig: dockerConfig, config, qualificationWorkflow, trust };
-      if (phase === "scan") privateScans(args);
-      else if (phase === "exercise") privateHarness(args);
-      else throw new Error("Unknown qualification step");
+      if (phase === "scan") {
+        stage = "six native runtime scans";
+        privateScans(args);
+      } else if (phase === "exercise") {
+        stage = "isolated application and rollback";
+        privateHarness(args);
+      } else throw new Error("Unknown qualification step");
     }
     process.stdout.write(`Private qualification step passed (${phase})\n`);
   } catch {
-    process.stderr.write("Private qualification step refused\n");
+    process.stderr.write(`Private qualification step refused (${stage})\n`);
     process.exitCode = 1;
   }
 }
