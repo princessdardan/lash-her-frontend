@@ -1,6 +1,6 @@
 # Ephemeral staging for qualified releases
 
-The Phase 3 workflows ship disabled. This setup requires a separate activation decision after review and a hosted rehearsal with dedicated synthetic resources. The existing Lightsail staging host, its data and domains, and the existing production approval path continue to use the current checkpoint. The instruction in `AGENTS.md` to use the existing host governs current staging and the historical P4/P5/P6 qualification workflows. This page defines an opt-in synthetic lane with its own infrastructure, credentials and evidence.
+New staging and synthetic release qualification use temporary EC2. Preserve the existing Lightsail host, services, data and domains until retirement is separately authorized. Keep the existing production approval path in force. The automatic staging workflows remain disabled until the private release handoff and owned expiry path pass a hosted rehearsal. The first private-v4 rehearsal uses the [private release handoff](private-release-qualification.md#temporary-ec2-handoff).
 
 ## What runs
 

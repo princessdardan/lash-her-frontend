@@ -1,0 +1,1382 @@
+{
+ "AWSTemplateFormatVersion": "2010-09-09",
+ "Description": "Additive authority for one named and nonce-bound Lash Her private EC2 staging release. This stack creates only IAM resources.",
+ "Metadata": {
+  "AWSToolsMetrics": {
+   "AWSAgentToolkit": "aws-cloudformation@3"
+  }
+ },
+ "Parameters": {
+  "FoundationBucket": {
+   "Type": "String",
+   "AllowedPattern": "lash-her-ephemeral-stage-[a-z0-9-]{6,38}"
+  },
+  "ReleaseId": {
+   "Type": "String",
+   "AllowedPattern": "p1-[1-9][0-9]{0,19}-1"
+  },
+  "LaunchNonce": {
+   "Type": "String",
+   "AllowedPattern": "[a-f0-9]{32}"
+  },
+  "HostAmi": {
+   "Type": "AWS::EC2::Image::Id"
+  },
+  "LaunchBy": {
+   "Type": "String",
+   "AllowedPattern": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+  },
+  "ProvisionPrincipal": {
+   "Type": "String",
+   "AllowedPattern": "arn:aws:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]{1,512}"
+  },
+  "CleanupPrincipal": {
+   "Type": "String",
+   "AllowedPattern": "arn:aws:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]{1,512}"
+  },
+  "ExpiryCodeSha256": {
+   "Type": "String",
+   "AllowedPattern": "[a-f0-9]{64}"
+  },
+  "ExpiryCodeVersion": {
+   "Type": "String",
+   "AllowedPattern": "[a-zA-Z0-9._+/=-]{1,1024}"
+  }
+ },
+ "Resources": {
+  "PrivateBootstrapDocument": {
+   "Type": "AWS::SSM::Document",
+   "DeletionPolicy": "Retain",
+   "UpdateReplacePolicy": "Retain",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Nonce-scoped bootstrap without access to prior release packets",
+     "must": [
+      "Retain the original v1 foundation document",
+      "Only invoke this exact approved version"
+     ]
+    }
+   },
+   "Properties": {
+    "Name": "lash-her-ephemeral-private-bootstrap-v2",
+    "DocumentType": "Command",
+    "DocumentFormat": "JSON",
+    "TargetType": "/AWS::EC2::Instance",
+    "UpdateMethod": "NewVersion",
+    "Content": {
+     "schemaVersion": "2.2",
+     "description": "Bootstrap only the exact private-v4 ephemeral EC2 launch. Read a nonce-scoped immutable packet.",
+     "parameters": {
+      "Bucket": {
+       "type": "String",
+       "allowedPattern": "^lash-her-ephemeral-stage-[a-z0-9-]{6,34}$",
+       "interpolationType": "ENV_VAR"
+      },
+      "Account": {
+       "type": "String",
+       "allowedPattern": "^[0-9]{12}$",
+       "interpolationType": "ENV_VAR"
+      },
+      "Region": {
+       "type": "String",
+       "allowedPattern": "^(us|ca|eu|ap|sa|me|af|il|mx)-([a-z]+-)+[1-9][0-9]*$",
+       "interpolationType": "ENV_VAR"
+      },
+      "ReleaseId": {
+       "type": "String",
+       "allowedPattern": "^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$",
+       "interpolationType": "ENV_VAR"
+      },
+      "PacketSha256": {
+       "type": "String",
+       "allowedPattern": "^[a-f0-9]{64}$",
+       "interpolationType": "ENV_VAR"
+      },
+      "LaunchNonce": {
+       "type": "String",
+       "allowedPattern": "^[a-f0-9]{32}$",
+       "interpolationType": "ENV_VAR"
+      }
+     },
+     "mainSteps": [
+      {
+       "action": "aws:runShellScript",
+       "name": "BootstrapEphemeralHost",
+       "inputs": {
+        "timeoutSeconds": "1500",
+        "runCommand": [
+         "#!/bin/bash",
+         "set -euo pipefail",
+         "umask 077",
+         "export PATH=/usr/local/bin:/usr/bin:/bin AWS_PAGER= AWS_RETRY_MODE=standard",
+         "test -f /etc/lash-her/ephemeral-staging-ami-v1",
+         "systemctl is-active --quiet lash-her-expiry.timer",
+         "base=/var/lib/lash-her-ephemeral",
+         "mkdir -m 0700 \"$base\"",
+         "cd \"$base\"",
+         "aws --region \"$SSM_Region\" s3api get-object --expected-bucket-owner \"$SSM_Account\" --bucket \"$SSM_Bucket\" --key \"bootstrap/$SSM_ReleaseId/$SSM_LaunchNonce/$SSM_PacketSha256.tar\" packet.tar >/dev/null",
+         "echo \"$SSM_PacketSha256  packet.tar\" | sha256sum --check --status",
+         "tar --extract --file packet.tar --no-same-owner",
+         "chmod 0644 source/ops/platform/harness/owned-image-migrate.mjs source/ops/platform/ephemeral-staging/frontend-fixture.mjs source/ops/platform/ephemeral-staging/native-migration.mjs",
+         "if test -f source/ops/platform/ephemeral-staging/native-operator-runner.mjs; then chmod 0755 source/ops/platform source/ops/platform/ephemeral-staging; chmod 0644 source/ops/platform/source-policy.mjs source/ops/platform/ephemeral-staging/native-operator-{job,reference,runner}.mjs; fi",
+         "exec node source/ops/platform/ephemeral-staging/host.mjs"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "PrivateProvisionRole": {
+   "Type": "AWS::IAM::Role",
+   "DeletionPolicy": "Retain",
+   "UpdateReplacePolicy": "Retain",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Creates and bootstraps only the exact inspected template",
+     "must": [
+      "No update, delete, unrelated buckets or wildcard PassRole",
+      "Keep the original foundation intact"
+     ]
+    }
+   },
+   "Properties": {
+    "RoleName": "lash-her-ephemeral-private-provision",
+    "MaxSessionDuration": 3600,
+    "AssumeRolePolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": {
+         "Ref": "ProvisionPrincipal"
+        }
+       },
+       "Action": "sts:AssumeRole"
+      }
+     ]
+    },
+    "Policies": [
+     {
+      "PolicyName": "OwnedRelease",
+      "PolicyDocument": {
+       "Version": "2012-10-17",
+       "Statement": [
+        {
+         "Sid": "InspectRegion",
+         "Effect": "Allow",
+         "Action": "cloudformation:ListStacks",
+         "Resource": "*",
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestedRegion": {
+            "Ref": "AWS::Region"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "InspectOwnedStack",
+         "Effect": "Allow",
+         "Action": [
+          "cloudformation:DescribeStacks",
+          "cloudformation:DescribeStackEvents",
+          "cloudformation:GetTemplate",
+          "cloudformation:ListStackResources"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/lash-her-ephemeral-${ReleaseId}-${LaunchNonce}/*"
+         }
+        },
+        {
+         "Sid": "DescribeAMI",
+         "Effect": "Allow",
+         "Action": "ec2:DescribeImages",
+         "Resource": "*",
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestedRegion": {
+            "Ref": "AWS::Region"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "CreateOnlyTaggedReviewedTypeStack",
+         "Effect": "Allow",
+         "Action": "cloudformation:CreateStack",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/lash-her-ephemeral-${ReleaseId}-${LaunchNonce}/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           },
+           "cloudformation:RoleArn": {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/lash-her-ephemeral-stack"
+           }
+          },
+          "ForAllValues:StringEquals": {
+           "cloudformation:ResourceTypes": [
+            "AWS::EC2::VPC",
+            "AWS::EC2::InternetGateway",
+            "AWS::EC2::VPCGatewayAttachment",
+            "AWS::EC2::Subnet",
+            "AWS::EC2::RouteTable",
+            "AWS::EC2::Route",
+            "AWS::EC2::SubnetRouteTableAssociation",
+            "AWS::EC2::SecurityGroup",
+            "AWS::EC2::Instance",
+            "AWS::EC2::EIP",
+            "AWS::EC2::EIPAssociation",
+            "AWS::EC2::NetworkInterface"
+           ]
+          },
+          "Null": {
+           "cloudformation:ResourceTypes": "false"
+          },
+          "DateLessThan": {
+           "aws:CurrentTime": {
+            "Ref": "LaunchBy"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "PassOnlyStackRole",
+         "Effect": "Allow",
+         "Action": "iam:PassRole",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/lash-her-ephemeral-stack"
+         },
+         "Condition": {
+          "StringEquals": {
+           "iam:PassedToService": "cloudformation.amazonaws.com"
+          }
+         }
+        },
+        {
+         "Sid": "WriteOnce",
+         "Effect": "Allow",
+         "Action": "s3:PutObject",
+         "Resource": [
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bootstrap/${ReleaseId}/${LaunchNonce}/*.tar"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/launches/${ReleaseId}/${LaunchNonce}.json"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bindings/${ReleaseId}/${LaunchNonce}.json"
+          }
+         ],
+         "Condition": {
+          "StringEquals": {
+           "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+           "s3:if-none-match": "false"
+          }
+         }
+        },
+        {
+         "Sid": "ListOnlyReadyMarker",
+         "Effect": "Allow",
+         "Action": "s3:ListBucket",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}"
+         },
+         "Condition": {
+          "StringEquals": {
+           "s3:prefix": {
+            "Fn::Sub": "bootstrap/${ReleaseId}/${LaunchNonce}.ready.json"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "ReadReady",
+         "Effect": "Allow",
+         "Action": "s3:GetObject",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bootstrap/${ReleaseId}/${LaunchNonce}.ready.json"
+         }
+        },
+        {
+         "Sid": "ReadReadyVersion",
+         "Effect": "Allow",
+         "Action": "s3:GetObjectVersion",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bootstrap/${ReleaseId}/${LaunchNonce}.ready.json"
+         }
+        },
+        {
+         "Sid": "CheckExactExpiryWorker",
+         "Effect": "Allow",
+         "Action": [
+          "lambda:GetFunctionConfiguration",
+          "lambda:InvokeFunction"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:lash-her-ephemeral-private-expiry"
+         }
+        },
+        {
+         "Sid": "ReadExactExpirySchedule",
+         "Effect": "Allow",
+         "Action": [
+          "events:DescribeRule",
+          "events:ListTargetsByRule"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/lash-her-ephemeral-private-expiry"
+         }
+        },
+        {
+         "Sid": "SelectOnlyBootstrapDocument",
+         "Effect": "Allow",
+         "Action": "ssm:SendCommand",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/lash-her-ephemeral-private-bootstrap-v2"
+         }
+        },
+        {
+         "Sid": "BootstrapOnlyOwnedHost",
+         "Effect": "Allow",
+         "Action": "ssm:SendCommand",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "ssm:resourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "ssm:resourceTag/Environment": "ephemeral-staging",
+           "ssm:resourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "ssm:resourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "ReadRegionalCommandStatus",
+         "Effect": "Allow",
+         "Action": [
+          "ssm:GetCommandInvocation",
+          "ssm:DescribeInstanceInformation"
+         ],
+         "Resource": "*",
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestedRegion": {
+            "Ref": "AWS::Region"
+           }
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "PrivateCleanupRole": {
+   "Type": "AWS::IAM::Role",
+   "DeletionPolicy": "Retain",
+   "UpdateReplacePolicy": "Retain",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Independently expires only the nonce-bound release",
+     "must": [
+      "Only the exact name, launch tags and immutable proof can authorize expiry",
+      "Keep the original foundation intact"
+     ]
+    }
+   },
+   "Properties": {
+    "RoleName": "lash-her-ephemeral-private-cleanup",
+    "MaxSessionDuration": 3600,
+    "AssumeRolePolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": {
+         "Ref": "CleanupPrincipal"
+        }
+       },
+       "Action": "sts:AssumeRole"
+      },
+      {
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "lambda.amazonaws.com"
+       },
+       "Action": "sts:AssumeRole"
+      }
+     ]
+    },
+    "Policies": [
+     {
+      "PolicyName": "OwnedRelease",
+      "PolicyDocument": {
+       "Version": "2012-10-17",
+       "Statement": [
+        {
+         "Sid": "InspectRegion",
+         "Effect": "Allow",
+         "Action": "cloudformation:ListStacks",
+         "Resource": "*",
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestedRegion": {
+            "Ref": "AWS::Region"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "InspectOwnedStack",
+         "Effect": "Allow",
+         "Action": [
+          "cloudformation:DescribeStacks",
+          "cloudformation:DescribeStackEvents",
+          "cloudformation:GetTemplate",
+          "cloudformation:ListStackResources"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/lash-her-ephemeral-${ReleaseId}-${LaunchNonce}/*"
+         }
+        },
+        {
+         "Sid": "ExpireOnlyTaggedOwnedStack",
+         "Effect": "Allow",
+         "Action": "cloudformation:DeleteStack",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/lash-her-ephemeral-${ReleaseId}-${LaunchNonce}/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "ReadExactExpiryProofs",
+         "Effect": "Allow",
+         "Action": "s3:GetObject",
+         "Resource": [
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/launches/${ReleaseId}/${LaunchNonce}.json"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bindings/${ReleaseId}/${LaunchNonce}.json"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/expiry/${ReleaseId}/${LaunchNonce}/pending.json"
+          }
+         ]
+        },
+        {
+         "Sid": "CheckExactMissingObjects",
+         "Effect": "Allow",
+         "Action": "s3:ListBucket",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}"
+         },
+         "Condition": {
+          "StringEquals": {
+           "s3:prefix": [
+            {
+             "Fn::Sub": "launches/${ReleaseId}/${LaunchNonce}.json"
+            },
+            {
+             "Fn::Sub": "bindings/${ReleaseId}/${LaunchNonce}.json"
+            },
+            {
+             "Fn::Sub": "expiry/${ReleaseId}/${LaunchNonce}/pending.json"
+            }
+           ]
+          }
+         }
+        },
+        {
+         "Sid": "InitializeOwnedQueue",
+         "Effect": "Allow",
+         "Action": "s3:PutObject",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/expiry/${ReleaseId}/${LaunchNonce}/pending.json"
+         },
+         "Condition": {
+          "StringEquals": {
+           "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+           "s3:if-none-match": "false"
+          }
+         }
+        },
+        {
+         "Sid": "CompareAndSetOwnedQueue",
+         "Effect": "Allow",
+         "Action": "s3:PutObject",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/expiry/${ReleaseId}/${LaunchNonce}/pending.json"
+         },
+         "Condition": {
+          "StringEquals": {
+           "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+           "s3:if-match": "false"
+          }
+         }
+        },
+        {
+         "Sid": "CloseExactCompletedSchedule",
+         "Effect": "Allow",
+         "Action": "events:DisableRule",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/lash-her-ephemeral-private-expiry"
+         }
+        },
+        {
+         "Sid": "WriteOnlyExpiryLogs",
+         "Effect": "Allow",
+         "Action": [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/lash-her-ephemeral-private-expiry:log-stream:*"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "StackServiceRole": {
+   "Type": "AWS::IAM::Role",
+   "DeletionPolicy": "Retain",
+   "UpdateReplacePolicy": "Retain",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Creates, connects and rolls back only the new release network and instance",
+     "must": [
+      "EC2 resource operations require the exact approved region and the release ownership tags",
+      "Keep the original foundation intact"
+     ]
+    }
+   },
+   "Properties": {
+    "RoleName": "lash-her-ephemeral-stack",
+    "MaxSessionDuration": 3600,
+    "AssumeRolePolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "cloudformation.amazonaws.com"
+       },
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": {
+          "Ref": "AWS::AccountId"
+         }
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/lash-her-ephemeral-${ReleaseId}-${LaunchNonce}/*"
+         }
+        }
+       }
+      }
+     ]
+    },
+    "Policies": [
+     {
+      "PolicyName": "OwnedRelease",
+      "PolicyDocument": {
+       "Version": "2012-10-17",
+       "Statement": [
+        {
+         "Sid": "RegionalDescribe",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:DescribeVpcs",
+          "ec2:DescribeVpcAttribute",
+          "ec2:DescribeInternetGateways",
+          "ec2:DescribeSubnets",
+          "ec2:DescribeRouteTables",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeInstances",
+          "ec2:DescribeInstanceAttribute",
+          "ec2:DescribeInstanceStatus",
+          "ec2:DescribeImages",
+          "ec2:DescribeAvailabilityZones",
+          "ec2:DescribeAddresses",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeVolumes",
+          "ec2:DescribeTags"
+         ],
+         "Resource": "*",
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestedRegion": {
+            "Ref": "AWS::Region"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "CreateVpc",
+         "Effect": "Allow",
+         "Action": "ec2:CreateVpc",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "CreateInternetGateway",
+         "Effect": "Allow",
+         "Action": "ec2:CreateInternetGateway",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:internet-gateway/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "CreateSubnet",
+         "Effect": "Allow",
+         "Action": "ec2:CreateSubnet",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "CreateRouteTable",
+         "Effect": "Allow",
+         "Action": "ec2:CreateRouteTable",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "CreateSecurityGroup",
+         "Effect": "Allow",
+         "Action": "ec2:CreateSecurityGroup",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "AllocateAddress",
+         "Effect": "Allow",
+         "Action": "ec2:AllocateAddress",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "CreateNetworkInterface",
+         "Effect": "Allow",
+         "Action": "ec2:CreateNetworkInterface",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownedvpc",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:CreateSubnet",
+          "ec2:CreateRouteTable",
+          "ec2:CreateSecurityGroup",
+          "ec2:ModifyVpcAttribute",
+          "ec2:DeleteVpc",
+          "ec2:AttachInternetGateway",
+          "ec2:DetachInternetGateway"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownedinternetgateway",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:AttachInternetGateway",
+          "ec2:DetachInternetGateway",
+          "ec2:DeleteInternetGateway"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:internet-gateway/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownedsubnet",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:AssociateRouteTable",
+          "ec2:DisassociateRouteTable",
+          "ec2:ModifySubnetAttribute",
+          "ec2:DeleteSubnet",
+          "ec2:RunInstances",
+          "ec2:CreateNetworkInterface"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownedroutetable",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:CreateRoute",
+          "ec2:DeleteRoute",
+          "ec2:AssociateRouteTable",
+          "ec2:DisassociateRouteTable",
+          "ec2:DeleteRouteTable"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownedsecuritygroup",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:AuthorizeSecurityGroupIngress",
+          "ec2:AuthorizeSecurityGroupEgress",
+          "ec2:RevokeSecurityGroupIngress",
+          "ec2:RevokeSecurityGroupEgress",
+          "ec2:DeleteSecurityGroup",
+          "ec2:RunInstances",
+          "ec2:CreateNetworkInterface"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownedelasticip",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:AssociateAddress",
+          "ec2:DisassociateAddress",
+          "ec2:ReleaseAddress"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownedinstance",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:AssociateAddress",
+          "ec2:DisassociateAddress",
+          "ec2:TerminateInstances"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "Ownednetworkinterface",
+         "Effect": "Allow",
+         "Action": [
+          "ec2:AssociateAddress",
+          "ec2:DisassociateAddress",
+          "ec2:DeleteNetworkInterface",
+          "ec2:RunInstances"
+         ],
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:ResourceTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:ResourceTag/Environment": "ephemeral-staging",
+           "aws:ResourceTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:ResourceTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           }
+          }
+         }
+        },
+        {
+         "Sid": "LaunchApprovedImage",
+         "Effect": "Allow",
+         "Action": "ec2:RunInstances",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${HostAmi}"
+         }
+        },
+        {
+         "Sid": "LaunchOwnedInstance",
+         "Effect": "Allow",
+         "Action": "ec2:RunInstances",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           },
+           "ec2:InstanceType": "t3.large"
+          }
+         }
+        },
+        {
+         "Sid": "LaunchOwnedEncryptedRootVolume",
+         "Effect": "Allow",
+         "Action": "ec2:RunInstances",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+         },
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           },
+           "ec2:VolumeType": "gp3"
+          },
+          "NumericEquals": {
+           "ec2:VolumeSize": 30
+          },
+          "Bool": {
+           "ec2:Encrypted": "true"
+          }
+         }
+        },
+        {
+         "Sid": "TagOnlyDuringCreation",
+         "Effect": "Allow",
+         "Action": "ec2:CreateTags",
+         "Resource": [
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:internet-gateway/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+          },
+          {
+           "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+          }
+         ],
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestTag/ManagedBy": "LashHerEphemeralStagingV1",
+           "aws:RequestTag/Environment": "ephemeral-staging",
+           "aws:RequestTag/ReleaseId": {
+            "Ref": "ReleaseId"
+           },
+           "aws:RequestTag/LaunchNonce": {
+            "Ref": "LaunchNonce"
+           },
+           "ec2:CreateAction": [
+            "CreateVpc",
+            "CreateInternetGateway",
+            "CreateSubnet",
+            "CreateRouteTable",
+            "CreateSecurityGroup",
+            "AllocateAddress",
+            "CreateNetworkInterface",
+            "RunInstances"
+           ]
+          }
+         }
+        },
+        {
+         "Sid": "PassOwnedHostRole",
+         "Effect": "Allow",
+         "Action": "iam:PassRole",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/lash-her-ephemeral-host"
+         },
+         "Condition": {
+          "StringEquals": {
+           "iam:PassedToService": "ec2.amazonaws.com"
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "OwnedHostRole": {
+   "Type": "AWS::IAM::Role",
+   "DeletionPolicy": "Retain",
+   "UpdateReplacePolicy": "Retain",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Reads this release's immutable private OCI archives without a registry identity",
+     "must": [
+      "No general parameter, secrets, registry or production permissions",
+      "Keep the original foundation intact"
+     ]
+    }
+   },
+   "Properties": {
+    "RoleName": "lash-her-ephemeral-host",
+    "MaxSessionDuration": 3600,
+    "AssumeRolePolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ec2.amazonaws.com"
+       },
+       "Action": "sts:AssumeRole"
+      }
+     ]
+    },
+    "Policies": [
+     {
+      "PolicyName": "OwnedRelease",
+      "PolicyDocument": {
+       "Version": "2012-10-17",
+       "Statement": [
+        {
+         "Sid": "ReadOwnedBootstrap",
+         "Effect": "Allow",
+         "Action": "s3:GetObject",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bootstrap/${ReleaseId}/${LaunchNonce}/*.tar"
+         }
+        },
+        {
+         "Sid": "ReadOwnedImmutableVersion",
+         "Effect": "Allow",
+         "Action": "s3:GetObjectVersion",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bootstrap/${ReleaseId}/${LaunchNonce}/*.tar"
+         }
+        },
+        {
+         "Sid": "ReportExactReadiness",
+         "Effect": "Allow",
+         "Action": "s3:PutObject",
+         "Resource": {
+          "Fn::Sub": "arn:${AWS::Partition}:s3:::${FoundationBucket}/bootstrap/${ReleaseId}/${LaunchNonce}.ready.json"
+         },
+         "Condition": {
+          "StringEquals": {
+           "s3:x-amz-server-side-encryption": "AES256"
+          },
+          "Null": {
+           "s3:if-none-match": "false"
+          }
+         }
+        },
+        {
+         "Sid": "ManagedInstanceChannels",
+         "Effect": "Allow",
+         "Action": [
+          "ssm:UpdateInstanceInformation",
+          "ssmmessages:OpenControlChannel",
+          "ssmmessages:OpenDataChannel",
+          "ssmmessages:CreateControlChannel",
+          "ssmmessages:CreateDataChannel",
+          "ec2messages:GetEndpoint",
+          "ec2messages:GetMessages",
+          "ec2messages:AcknowledgeMessage",
+          "ec2messages:DeleteMessage",
+          "ec2messages:FailMessage",
+          "ec2messages:SendReply"
+         ],
+         "Resource": "*",
+         "Condition": {
+          "StringEquals": {
+           "aws:RequestedRegion": {
+            "Ref": "AWS::Region"
+           }
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "OwnedHostProfile": {
+   "Type": "AWS::IAM::InstanceProfile",
+   "DeletionPolicy": "Retain",
+   "UpdateReplacePolicy": "Retain",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "No registry credentials or broad AWS permissions",
+     "must": [
+      "Only the verified instance and release bucket prefix may use this readiness profile"
+     ]
+    }
+   },
+   "Properties": {
+    "InstanceProfileName": "lash-her-ephemeral-host",
+    "Roles": [
+     {
+      "Ref": "OwnedHostRole"
+     }
+    ]
+   }
+  },
+  "ExpiryLogs": {
+   "Type": "AWS::Logs::LogGroup",
+   "DeletionPolicy": "Retain",
+   "UpdateReplacePolicy": "Retain",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Retain redacted expiry errors for reconciliation",
+     "must": [
+      "Keep private evidence out of logs"
+     ]
+    }
+   },
+   "Properties": {
+    "LogGroupName": "/aws/lambda/lash-her-ephemeral-private-expiry",
+    "RetentionInDays": 7
+   }
+  },
+  "ExpiryFunction": {
+   "Type": "AWS::Lambda::Function",
+   "DependsOn": "ExpiryLogs",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Release expiry is independent of the deployment process",
+     "must": [
+      "Run only the versioned reviewed function",
+      "Only use the exact release cleanup role"
+     ]
+    }
+   },
+   "Properties": {
+    "FunctionName": "lash-her-ephemeral-private-expiry",
+    "Runtime": "nodejs24.x",
+    "Handler": "scripts/release-qualification/private-ec2-expiry.handler",
+    "Timeout": 90,
+    "MemorySize": 128,
+    "Role": {
+     "Fn::GetAtt": [
+      "PrivateCleanupRole",
+      "Arn"
+     ]
+    },
+    "Code": {
+     "S3Bucket": {
+      "Ref": "FoundationBucket"
+     },
+     "S3ObjectVersion": {
+      "Ref": "ExpiryCodeVersion"
+     },
+     "S3Key": {
+      "Fn::Sub": "bootstrap/${ReleaseId}/${LaunchNonce}/expiry-${ExpiryCodeSha256}.zip"
+     }
+    },
+    "Environment": {
+     "Variables": {
+      "OWNED_ACCOUNT": {
+       "Ref": "AWS::AccountId"
+      },
+      "OWNED_BUCKET": {
+       "Ref": "FoundationBucket"
+      },
+      "OWNED_RELEASE_ID": {
+       "Ref": "ReleaseId"
+      },
+      "OWNED_LAUNCH_NONCE": {
+       "Ref": "LaunchNonce"
+      },
+      "OWNED_LAUNCH_BY": {
+       "Ref": "LaunchBy"
+      }
+     }
+    }
+   }
+  },
+  "ExpiryRule": {
+   "Type": "AWS::Events::Rule",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Repeated independent verification through DELETE_COMPLETE",
+     "must": [
+      "Only target the exact owned expiry function"
+     ]
+    }
+   },
+   "Properties": {
+    "Name": "lash-her-ephemeral-private-expiry",
+    "ScheduleExpression": "rate(5 minutes)",
+    "State": "ENABLED",
+    "Targets": [
+     {
+      "Arn": {
+       "Fn::GetAtt": [
+        "ExpiryFunction",
+        "Arn"
+       ]
+      },
+      "Id": "ReleaseExpiry"
+     }
+    ]
+   }
+  },
+  "ExpiryInvocation": {
+   "Type": "AWS::Lambda::Permission",
+   "Metadata": {
+    "com.aws.cloudformation.Context": {
+     "why": "Grant invocation only to the owned rule",
+     "must": [
+      "Exact rule ARN"
+     ]
+    }
+   },
+   "Properties": {
+    "Action": "lambda:InvokeFunction",
+    "FunctionName": {
+     "Ref": "ExpiryFunction"
+    },
+    "Principal": "events.amazonaws.com",
+    "SourceAccount": {
+     "Ref": "AWS::AccountId"
+    },
+    "SourceArn": {
+     "Fn::GetAtt": [
+      "ExpiryRule",
+      "Arn"
+     ]
+    }
+   }
+  }
+ },
+ "Outputs": {
+  "InstanceProfile": {
+   "Value": {
+    "Ref": "OwnedHostProfile"
+   }
+  }
+ }
+}

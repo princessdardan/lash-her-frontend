@@ -86,7 +86,7 @@ export async function assertAnonymousDenied(url, fetch = globalThis.fetch) {
   if (![401, 403].includes(anonymous.status)) throw new Error("Anonymous deployment URL was not rejected");
 }
 
-async function assertApplication({ fetch, url, bypass, identity, deployment }) {
+export async function assertApplication({ fetch, url, bypass, identity, deployment }) {
   await assertAnonymousDenied(url.origin, fetch);
   const get = path => fetch(new URL(path, url), {
     signal: AbortSignal.timeout(30_000), redirect: "error", headers: { "x-vercel-protection-bypass": bypass },

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { cleanExpiredStacks, templateHash } from "./ephemeral-staging/cloud.mjs";
 import { creationPlan, resourceTypes, stackName, stackTags } from "./ephemeral-staging/policy.mjs";
+import { privateEc2ResourceTypes } from "./ephemeral-staging/ec2-toolchain.mjs";
 
 const region = "ca-central-1", account = "123456789012";
 const settings = { region, account, bucket: "lash-her-ephemeral-stage-test" };
@@ -28,10 +29,11 @@ const makeLaunch = runId => {
 };
 const key = (type, value) => `${type}/${value.plan.releaseId}/${value.plan.launchNonce}.json`;
 
-function fixture(t) {
+function fixture(t, privateScope) {
   const directory = mkdtempSync(join(tmpdir(), "ephemeral-expiry-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const objects = new Map(), stacks = new Map(), deleteRequests = [], objectReads = [];
+  const queue = privateScope ? `expiry/${privateScope.releaseId}/${privateScope.launchNonce}/pending.json` : "expiry/pending.json";
   const state = { pages: [], events: [], inventory: resources, body: template };
   const put = (type, release) => objects.set(key(type, release), type === "launches" ? release.plan : { ...release.plan, stackId: release.id });
   const add = (release, bound = true) => {
@@ -44,7 +46,7 @@ function fixture(t) {
   const aws = async (_service, command, args = []) => {
     const arg = name => args[args.indexOf(name) + 1];
     switch (command) {
-      case "get-caller-identity": return { Account: account, Arn: `arn:aws:sts::${account}:assumed-role/lash-her-ephemeral-cleanup/mock` };
+      case "get-caller-identity": return { Account: account, Arn: `arn:aws:sts::${account}:assumed-role/lash-her-ephemeral-${privateScope ? "private-" : ""}cleanup/mock` };
       case "get-object": {
         const name = arg("--key");
         objectReads.push(name);
@@ -56,8 +58,8 @@ function fixture(t) {
       case "list-objects-v2": return { KeyCount: objects.has(arg("--prefix")) ? 1 : 0,
         Contents: objects.has(arg("--prefix")) ? [{ Key: arg("--prefix") }] : [] };
       case "put-object":
-        assert.equal(arg("--key"), "expiry/pending.json");
-        assert.equal(arg(objects.has("expiry/pending.json") ? "--if-match" : "--if-none-match"), objects.has("expiry/pending.json") ? etag : "*");
+        assert.equal(arg("--key"), queue);
+        assert.equal(arg(objects.has(queue) ? "--if-match" : "--if-none-match"), objects.has(queue) ? etag : "*");
         objects.set(arg("--key"), JSON.parse(readFileSync(arg("--body"), "utf8")));
         return { ETag: etag };
       case "list-stacks": {
@@ -74,7 +76,7 @@ function fixture(t) {
       default: assert.fail(command);
     }
   };
-  return { add, aws, state, deleteRequests, stacks, objects, objectReads, put, sweep: now => cleanExpiredStacks({ aws, settings, directory, now }) };
+  return { add, aws, state, deleteRequests, stacks, objects, objectReads, put, sweep: now => cleanExpiredStacks({ aws, settings, directory, now, privateScope }) };
 }
 
 test("large active inventories paginate, ignore historical launches and confirm delayed deletion separately", async t => {
@@ -139,4 +141,26 @@ test("complete stack with incomplete inventory, modified template, foreign resou
   release.stack.LastUpdatedTime = expired.toISOString();
   assert.equal((await f.sweep(expired))[0].state, "refused");
   assert.deepEqual(f.deleteRequests, []);
+});
+
+
+test("private expiry skips all other stacks and retains terminal proof for a failed schedule shutdown", async t => {
+  const release=makeLaunch("4105"), foreign=makeLaunch("4106");
+  const f=fixture(t,release.plan);
+  f.add(release);
+  f.add(foreign);
+  f.state.inventory=Object.entries(privateEc2ResourceTypes).map(([LogicalResourceId,ResourceType])=>({LogicalResourceId,ResourceType,
+    PhysicalResourceId:LogicalResourceId==="Host" ? instanceId : LogicalResourceId==="HostInterface" ? "eni-11111111111111111" : "owned"}));
+  const queue=`expiry/${release.plan.releaseId}/${release.plan.launchNonce}/pending.json`;
+  f.objects.set(queue,{version:1,stacks:{[foreign.id]:foreign.plan}});
+  await assert.rejects(f.sweep(expired),/another launch/u);
+  assert.deepEqual(f.deleteRequests,[]);
+  f.objects.delete(queue);
+  assert.deepEqual(await f.sweep(expired),[{releaseId:release.plan.releaseId,state:"delete-requested"}]);
+  release.stack.StackStatus="DELETE_COMPLETE";
+  assert.deepEqual(await f.sweep(expired),[{releaseId:release.plan.releaseId,state:"deleted"}]);
+  assert.deepEqual(await f.sweep(expired),[{releaseId:release.plan.releaseId,state:"deleted"}]);
+  assert.deepEqual(f.deleteRequests,[release.id]);
+  assert.ok(f.objects.get(queue).stacks[release.id]);
+  assert.ok(!f.objectReads.some(name=>name.includes(foreign.plan.releaseId)));
 });

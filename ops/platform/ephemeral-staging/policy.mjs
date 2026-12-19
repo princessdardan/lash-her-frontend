@@ -122,9 +122,9 @@ export function assertOwnedStack(stack, settings, plan, now = new Date()) {
   return stack.StackId;
 }
 
-export function assertOwnedResources(resources) {
-  demand(Array.isArray(resources) && resources.length > 0 && resources.length <= Object.keys(resourceTypes).length &&
+export function assertOwnedResources(resources, expected = resourceTypes) {
+  demand(Array.isArray(resources) && resources.length > 0 && resources.length <= Object.keys(expected).length &&
     new Set(resources.map(resource => resource.LogicalResourceId)).size === resources.length &&
-    resources.every(resource => Object.hasOwn(resourceTypes, resource.LogicalResourceId) &&
-      resourceTypes[resource.LogicalResourceId] === resource.ResourceType), "Ephemeral stack resource inventory refused");
+    resources.every(resource => Object.hasOwn(expected, resource.LogicalResourceId) &&
+      expected[resource.LogicalResourceId] === resource.ResourceType), "Ephemeral stack resource inventory refused");
 }
