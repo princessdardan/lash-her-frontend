@@ -281,10 +281,9 @@ test("shared Lightsail business and admission clients use the reviewed inner CA 
   );
   const { resolveWriterAdmissionConfiguration } =
     await import("@/lib/writer-admission/config");
-  assert.deepEqual(
-    resolveWriterAdmissionConfiguration(shared)?.connection.ssl,
-    relay.connection.ssl,
-  );
+  const admission = resolveWriterAdmissionConfiguration(shared);
+  assert.deepEqual(admission?.connection.ssl, relay.connection.ssl);
+  assert.equal(admission?.retryAdmissionLock, true);
   assert.equal(relay.connection.ssl.servername, P600_HOST);
   assert.equal(relay.connection.ssl.rejectUnauthorized, true);
   for (const change of [

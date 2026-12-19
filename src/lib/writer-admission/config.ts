@@ -63,7 +63,10 @@ export function resolveWriterAdmissionConfiguration(
   ) {
     if (
       selectsProductionPostgresRelay(env.DATABASE_URL, env) ||
-      selectsProductionPostgresRelay(env.FRONTEND_WRITER_ADMISSION_DATABASE_URL, env) ||
+      selectsProductionPostgresRelay(
+        env.FRONTEND_WRITER_ADMISSION_DATABASE_URL,
+        env,
+      ) ||
       hasP506PostgresRelayBinding(env) ||
       selectsP600Relay(env.DATABASE_URL, env) ||
       selectsP600Relay(env.FRONTEND_WRITER_ADMISSION_DATABASE_URL, env)
@@ -104,7 +107,10 @@ export function resolveWriterAdmissionConfiguration(
     const url = new URL(env.FRONTEND_WRITER_ADMISSION_DATABASE_URL ?? "");
     const relay = readPostgresRelay(url.href, env);
     const isP506 = relay?.qualification === "P5-06";
-    const requiresRelay = isP506 || relay?.qualification === "P6-00" || relay?.qualification === "production";
+    const requiresRelay =
+      isP506 ||
+      relay?.qualification === "P6-00" ||
+      relay?.qualification === "production";
     requireTargetUrl(url, target, requiresRelay);
     // Business writes use DATABASE_URL through getPrivateDb(), not this ledger
     // connection. Both must belong to the exact admitted database and login.
@@ -144,7 +150,7 @@ export function resolveWriterAdmissionConfiguration(
       sourceSha: env.VERCEL_GIT_COMMIT_SHA,
       // The ledger retries only a rejected begin_operation (55P03), before
       // effects. Keep the same operation ID, epoch and producer on each try.
-      ...((isP506 || relay?.qualification === "production") && {
+      ...(requiresRelay && {
         retryAdmissionLock: true as const,
       }),
       connection: {
@@ -154,7 +160,8 @@ export function resolveWriterAdmissionConfiguration(
         user: target.user,
         password: decodeURIComponent(url.password),
         ssl:
-          relay?.qualification === "P6-00" || relay?.qualification === "production"
+          relay?.qualification === "P6-00" ||
+          relay?.qualification === "production"
             ? relay.connection.ssl
             : { rejectUnauthorized: true },
         enableChannelBinding: true,
