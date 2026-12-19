@@ -1,6 +1,6 @@
-// Use a fake npm executable so test runs never start Next.js or use deployment credentials.
+// Use fake build commands so tests never start Next.js or use deployment credentials.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, after } from "node:test";
@@ -116,3 +116,45 @@ test("dedicated staging bypasses production selector", () =>
   ));
 test("local bypasses production selector", () =>
   assert.deepEqual(run({}), { present: [] }));
+
+test("the synthetic build budgets the Next worker heap and filters ambient build inputs", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "lash-ephemeral-build-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const directory of ["scripts", "src/lib/env", "node_modules/next/dist/bin"]) {
+    mkdirSync(join(cwd, directory), { recursive: true });
+  }
+  for (const file of ["scripts/build-ephemeral-frontend.mjs", "src/lib/env/ephemeral-frontend.mjs",
+    "src/lib/env/application-environment.mjs"]) {
+    copyFileSync(new URL(`../${file}`, import.meta.url), join(cwd, file));
+  }
+  const certificate = "-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n";
+  writeFileSync(join(cwd, "src/lib/env/ephemeral-frontend.json"), JSON.stringify({
+    version: 1, releaseId: "p1-123-1", launchNonce: "a".repeat(32), candidateSha256: "b".repeat(64),
+    frontendCommit: "c".repeat(40), expiresAt: "2030-01-01T00:00:00.000Z", gatewayIp: "127.0.0.1",
+    slug: "fixture-00000000-aaaa-bbbb-cccc-000000000000", ca: certificate, clientCert: certificate,
+    teamId: "team_fixture", projectId: "prj_fixture",
+  }));
+  writeFileSync(join(cwd, "node_modules/next/dist/bin/next"), `
+    const v8 = require("node:v8");
+    console.log(JSON.stringify({
+      nodeOptions: process.env.NODE_OPTIONS, heap: v8.getHeapStatistics().heap_size_limit,
+      inherited: process.env.UNREVIEWED_BUILD_VALUE ?? null, args: process.argv.slice(2)
+    }));
+  `);
+  const run = () => spawnSync(process.execPath, ["scripts/build-ephemeral-frontend.mjs"], {
+    cwd, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=256", UNREVIEWED_BUILD_VALUE: "fixture" },
+  });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const value = JSON.parse(result.stdout);
+  assert.equal(value.nodeOptions, "--max-old-space-size=3072");
+  assert.ok(value.heap >= 3072 * 1024 ** 2);
+  assert.equal(value.inherited, null);
+  assert.deepEqual(value.args, ["build", "--webpack"]);
+
+  writeFileSync(join(cwd, ".env.local"), "UNREVIEWED_BUILD_VALUE=fixture\n");
+  const refused = run();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /clean build environment required/u);
+  assert.equal(refused.stdout, "");
+});
