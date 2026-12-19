@@ -1,0 +1,105 @@
+name: Notify private release coordinator
+
+on:
+  workflow_run:
+    workflows: [Frontend release images]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      producer_run:
+        description: Successful first-attempt immutable producer run to redeliver
+        type: string
+        required: true
+      revision:
+        description: Exact current signed main revision of that producer
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      vars.COURSE_QUALIFICATION_DISPATCH_ENABLED == 'true' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'princessdardan/lash-her-frontend' && github.repository_id == '1114139712' &&
+      github.repository_owner_id == '8996309' && github.event.repository.private == false &&
+      github.actor_id == '8996309' && github.triggering_actor == 'princessdardan' && github.run_attempt == '1' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.revision == github.sha && inputs.producer_run != '') ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/frontend-release-images.yml' &&
+      (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.repository.id == 1114139712 && github.event.workflow_run.head_repository.id == 1114139712))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: course-qualification-notify
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify the current exact producer before minting a dispatch token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run }}
+          PRODUCER_WORKFLOW: frontend-release-images.yml
+          SOURCE_REPOSITORY_ID: '1114139712'
+          SOURCE_REPOSITORY_PRIVATE: 'false'
+          REQUIRED_JOBS: 'build (frontend-migration),build (gateway)'
+        run: |
+          [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]{0,19}$ &&
+             "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_SHA" != 0000000000000000000000000000000000000000 ]] || exit 1
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$PRODUCER_WORKFLOW" \
+            --jq 'select(.state == "active") | .id')
+          [[ "$workflow_id" =~ ^[1-9][0-9]{0,19}$ ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCER_RUN" |
+            jq -e --arg run "$PRODUCER_RUN" --arg workflow "$workflow_id" --arg sha "$GITHUB_SHA" \
+              --arg path ".github/workflows/$PRODUCER_WORKFLOW" --arg repo "$GITHUB_REPOSITORY" \
+              --arg id "$SOURCE_REPOSITORY_ID" --argjson private "$SOURCE_REPOSITORY_PRIVATE" '
+              (.id | tostring) == $run and (.workflow_id | tostring) == $workflow and .path == $path and
+              (.event == "workflow_run" or .event == "workflow_dispatch") and .head_branch == "main" and .head_sha == $sha and .run_attempt == 1 and
+              .status == "completed" and .conclusion == "success" and
+              .actor.id == 8996309 and .triggering_actor.id == 8996309 and
+              all(.repository, .head_repository; .full_name == $repo and (.id | tostring) == $id and .private == $private)' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRODUCER_RUN/attempts/1/jobs?per_page=100" |
+            jq -e --arg id "$PRODUCER_RUN" --arg sha "$GITHUB_SHA" --arg required "$REQUIRED_JOBS" '
+              .total_count == (.jobs | length) and .total_count <= 100 and
+              ([.jobs[] | select(.status == "completed" and .conclusion == "success" and
+              (.run_id | tostring) == $id and .run_attempt == 1 and .head_sha == $sha) | .name] | sort) ==
+              ($required | split(",") | sort)' >/dev/null
+      - name: Mint a Course-only Actions dispatch token
+        id: dispatch-token
+        uses: actions/create-github-app-token@df432ceedc7162793a195dd1713ff69aefc7379e
+        with:
+          app-id: ${{ vars.COURSE_QUALIFICATION_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.COURSE_QUALIFICATION_DISPATCH_APP_PRIVATE_KEY }}
+          owner: princessdardan
+          repositories: lash-her-course-api
+          permission-actions: write
+      - name: Deliver the immutable producer hint
+        env:
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+          PRODUCER_RUN: ${{ github.event.workflow_run.id || inputs.producer_run }}
+        run: |
+          [[ "$PRODUCER_RUN" =~ ^[1-9][0-9]{0,19}$ &&
+             "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_SHA" != 0000000000000000000000000000000000000000 ]] || exit 1
+          delivery=automatic
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then delivery=owner-redelivery; fi
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || exit 1
+          request=$(jq -n --arg sha "$GITHUB_SHA" --arg run "$PRODUCER_RUN" \
+            --arg notification "$GITHUB_RUN_ID" --arg delivery "$delivery" \
+            '{ref: "main", inputs: {hint_source: "frontend", hint_revision: $sha, hint_run: $run, hint_notification_run: $notification, hint_delivery: $delivery}}')
+          for delay in 5 15 30 0; do
+            status=0
+            diagnostic=$(timeout 25s gh api repos/princessdardan/lash-her-course-api/actions/workflows/private-release-qualification.yml/dispatches \
+              --method POST --input - --silent <<<"$request" 2>&1 >/dev/null) || status=$?
+            if [[ "$status" == 0 ]]; then exit 0; fi
+            if [[ "$delay" == 0 || ( "$status" != 124 &&
+                ! "$diagnostic" =~ \(HTTP\ (429|5[0-9][0-9])\)|timeout|connection\ refused|connection\ reset|unexpected\ EOF ) ]]; then
+              echo "Private qualification hint delivery refused" >&2
+              exit 1
+            fi
+            sleep "$delay"
+          done

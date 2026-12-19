@@ -62,7 +62,9 @@ test("public-only source verification cannot request a private API", async () =>
 test("the frontend publisher is disabled by default and builds only the two public source artifacts", () => {
   const source = readFileSync(new URL("../../.github/workflows/frontend-release-images.yml", import.meta.url), "utf8");
   const workflow = parse(source);
-  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_run", "workflow_dispatch"]);
+  assert.deepEqual(workflow.on.workflow_run, {workflows: ["CI"], types: ["completed"], branches: ["main"]});
+  assert.match(workflow.jobs.build.if, /vars\.FRONTEND_RELEASE_AUTO_ENABLED == 'true'/u);
   const job = workflow.jobs.build;
   assert.equal(job.name, "build (${{ matrix.component }})");
   assert.match(job.if, /vars\.FRONTEND_RELEASE_IMAGES_ENABLED == 'true'/u);

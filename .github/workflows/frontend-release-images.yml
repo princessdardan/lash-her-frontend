@@ -1,6 +1,10 @@
 name: Frontend release images
 
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       revision:
@@ -12,17 +16,24 @@ permissions: {}
 
 concurrency:
   group: frontend-release-images
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
     name: build (${{ matrix.component }})
     if: >-
-      vars.FRONTEND_RELEASE_IMAGES_ENABLED == 'true' && github.event_name == 'workflow_dispatch' &&
       github.repository == 'princessdardan/lash-her-frontend' && github.repository_id == '1114139712' &&
       github.repository_owner_id == '8996309' && github.event.repository.private == false &&
       github.ref == 'refs/heads/main' && github.actor_id == '8996309' &&
-      github.triggering_actor == 'princessdardan' && github.run_attempt == '1' && inputs.revision == github.sha
+      github.triggering_actor == 'princessdardan' && github.run_attempt == '1' &&
+      ((vars.FRONTEND_RELEASE_IMAGES_ENABLED == 'true' && github.event_name == 'workflow_dispatch' &&
+        inputs.revision == github.sha) ||
+       (vars.FRONTEND_RELEASE_AUTO_ENABLED == 'true' && github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.repository.id == 1114139712 &&
+        github.event.workflow_run.head_repository.id == 1114139712))
     strategy:
       fail-fast: false
       matrix:
@@ -37,11 +48,14 @@ jobs:
     timeout-minutes: 240
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
       packages: write
       attestations: write
       id-token: write
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      FRONTEND_RELEASE_AUTO_ENABLED: ${{ vars.FRONTEND_RELEASE_AUTO_ENABLED }}
       COMPONENT: ${{ matrix.component }}
       IMAGE: ghcr.io/princessdardan/lash-her-platform-${{ matrix.component }}
       LOCAL_IMAGE: lash-her-platform-${{ matrix.component }}:ci
@@ -53,6 +67,11 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Verify signed frontend main and exact successful CI
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-qualification/automatic-frontend-publisher.mjs
       - name: Enable attested local image storage
         uses: docker/setup-docker-action@7ec28a010822b4626af4874f9448a4b05ac6f3e5
         with:
@@ -133,11 +152,19 @@ jobs:
           printf '%s\n' "${diagnostic#"$prefix"}" | grep -Eiq '^(manifest unknown(: manifest unknown)?|not found)$'
           docker image tag "$LOCAL_IMAGE" "$tag"
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            node scripts/release-qualification/automatic-frontend-publisher.mjs
+          fi
           docker push "$tag"
           for reference in "$tag" "$IMAGE@$EXPECTED_DIGEST"; do
             docker buildx imagetools inspect --raw "$reference" >"$RUNNER_TEMP/frontend-readback.json"
             test "sha256:$(sha256sum "$RUNNER_TEMP/frontend-readback.json" | cut -d' ' -f1)" = "$EXPECTED_DIGEST"
           done
+      - name: Recheck automatic authority before signing
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-qualification/automatic-frontend-publisher.mjs
       - name: Attest the exact frontend index
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:

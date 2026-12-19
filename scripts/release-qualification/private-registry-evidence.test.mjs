@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ARTIFACT_COMPONENTS, artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
 import { privateBundleLayer, privateQualificationSourceApi, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
-import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
+import { REQUIRED_SOURCE_JOBS, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, privateSourceTuple } from "../../ops/platform/source-policy.mjs";
+
+import { verifyAutomaticFrontendPublisher } from "./automatic-frontend-publisher.mjs";
+import { automaticQualificationContext, resolveAutomaticRelease } from "./automatic-private-release.mjs";
 
 const commit = "a".repeat(40), runId = "123", owner = { login: "princessdardan", id: 8996309 };
 const bytes = value => Buffer.from(JSON.stringify(value));
@@ -88,6 +91,7 @@ test("preserves the exact merge SHA across the real API version split without do
     assert.deepEqual(visited, legacy);
     await api(`${root}/pulls/12/files?per_page=100`);
     await api(`${root}/pulls/12?per_page=100`);
+    legacy.add(`/repos/${SOURCE_REPOSITORIES.frontend}/pulls/12`);
     await api(`/repos/${SOURCE_REPOSITORIES.frontend}/pulls/12`);
     routes[`${root}/pulls/12`].merge_commit_sha = base;
     await assert.rejects(resolvePrivatePublisher({service,commit,api}));
@@ -178,4 +182,206 @@ test("does not fetch builder evidence after public metadata, an anonymous regist
       } }));
     assert.deepEqual(visited, ["public", "foreign-package"].includes(testCase) ? [] : Array(5).fill("oras"));
   }
+});
+
+function automaticFixture() {
+  const rev = { frontend: "d".repeat(40), course: commit, community: commit };
+  const repository = Object.fromEntries(Object.entries(SOURCE_REPOSITORIES).map(([service, full_name]) =>
+    [service, { full_name, id: Number(SOURCE_REPOSITORY_IDS[service]), private: service !== "frontend" }]));
+  const routes = Object.assign({}, publicationFixture("course").routes, publicationFixture("community").routes);
+  for (const [service, repo] of Object.entries(repository)) {
+    const root = "/repos/" + repo.full_name;
+    routes[root] = { ...repo, default_branch: "main", owner };
+    routes[root + "/branches/main"] = { name: "main", commit: { sha: rev[service] }, protected: false };
+    if (service !== "frontend") {
+      Object.assign(routes[root + `/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${commit}&per_page=2`].workflow_runs[0],
+        { status: "completed", conclusion: "success" });
+    }
+  }
+  const frontendRoot = "/repos/" + repository.frontend.full_name;
+  const courseRoot = "/repos/" + repository.course.full_name;
+  const prRoot = frontendRoot + "/pulls/12";
+  const ci = "/.github/workflows/ci.yml";
+  const published = ".github/workflows/frontend-release-images.yml";
+  const qualify = ".github/workflows/private-release-qualification.yml";
+  const record = (path, blob) => ({ path, type: "file", encoding: "base64",
+    size: Buffer.byteLength(blob), content: Buffer.from(blob).toString("base64") });
+  const f = publicationFixture("course");
+  const mainRun = { ...f.run, repository: repository.frontend, head_repository: repository.frontend,
+    id: 351, head_sha: rev.frontend, updated_at: "2026-12-18T10:15:00Z" };
+  const pr = { ...f.pull, merge_commit_sha: rev.frontend,
+    base: { ...f.pull.base, repo: repository.frontend }, head: { ...f.pull.head, repo: repository.frontend } };
+  const prRun = { ...f.tested, repository: repository.frontend, head_repository: repository.frontend };
+  const mainJobs = REQUIRED_SOURCE_JOBS.frontend.map(name => ({ ...f.listing.jobs[0], name, run_id: 351, head_sha: rev.frontend }));
+  const prJobs = mainJobs.map(job => ({ ...job, run_id: prRun.id, head_sha: head, completed_at: testedAt,
+    conclusion: ["gateway-and-platform", "frontend-operator-migrations"].includes(job.name) ? "skipped" : "success" }));
+  const producer = { ...mainRun, id: 352, workflow_id: 553, path: published, event: "workflow_run",
+    created_at: "2026-12-18T10:16:00Z" };
+  const producerJobs = ["build (gateway)", "build (frontend-migration)"].map(name => ({
+    ...mainJobs[0], name, run_id: 352, steps: ["Verify the native runtime and enforce HIGH/CRITICAL scan",
+      "Publish and verify the exact frontend index", "Attest the exact frontend index", "Verify signed frontend main and exact successful CI",
+      "Recheck automatic authority before signing"].map(name => ({name, status: "completed", conclusion: "success"})),
+  }));
+  Object.assign(routes, {
+    [frontendRoot + "/actions/workflows/ci.yml"]: { id: 552, path: ci.slice(1), state: "active" },
+    [frontendRoot + "/actions/workflows/frontend-release-images.yml"]: { id: 553, path: published, state: "active" },
+    [frontendRoot + `/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${rev.frontend}&per_page=2`]:
+      { total_count: 1, workflow_runs: [mainRun] },
+    [frontendRoot + "/actions/runs/351"]: mainRun,
+    [frontendRoot + "/actions/runs/351/attempts/1/jobs?per_page=100"]: {total_count: mainJobs.length, jobs: mainJobs},
+    [frontendRoot + `/commits/${rev.frontend}`]: { ...f.object, sha: rev.frontend },
+    [frontendRoot + `/commits/${rev.frontend}/pulls?per_page=100`]: [pr],
+    [prRoot]: pr,
+    [prRoot + "/files?per_page=100"]: [{status: "modified", filename: "API-INTEGRATION-EXECUTION.md"}],
+    [frontendRoot + `/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${head}&per_page=100`]:
+      {total_count: 1, workflow_runs: [prRun]},
+    [frontendRoot + `/actions/runs/${prRun.id}/attempts/1/jobs?per_page=100`]: {total_count: prJobs.length, jobs: prJobs},
+    [frontendRoot + `/actions/workflows/frontend-release-images.yml/runs?event=workflow_run&branch=main&head_sha=${rev.frontend}&per_page=100`]:
+      {total_count: 1, workflow_runs: [producer]},
+    [frontendRoot + `/actions/workflows/frontend-release-images.yml/runs?event=workflow_dispatch&branch=main&head_sha=${rev.frontend}&per_page=100`]:
+      {total_count: 0, workflow_runs: []},
+    [frontendRoot + "/actions/runs/352"]: producer,
+    [frontendRoot + "/actions/runs/352/attempts/1/jobs?per_page=10"]: {total_count: 2, jobs: producerJobs},
+    [frontendRoot + "/contents" + ci + "?ref=" + rev.frontend]: record(ci.slice(1), "ci"),
+    [frontendRoot + "/contents/" + published + "?ref=" + rev.frontend]: record(published, "images"),
+    [courseRoot + "/contents/" + qualify + "?ref=" + rev.course]: record(qualify, "qualifier"),
+    [courseRoot + "/actions/workflows/private-release-qualification.yml"]: {id: 560, path: qualify, state: "active"},
+  });
+  const bot = {login: "exact-course-dispatch[bot]", id: 90000, type: "Bot"};
+  function hint(service, id = "990", delivery = "automatic") {
+    const local = service === "course";
+    const event = local ? "workflow_run" : "workflow_dispatch";
+    const notificationRun = Number(id) + 500;
+    if (!local) {
+      const repo = repository[service];
+      const root = "/repos/" + repo.full_name;
+      const path = ".github/workflows/notify-private-release.yml";
+      routes[root + "/actions/workflows/notify-private-release.yml"] = {id: 3, path, state: "active"};
+      routes[root + "/actions/runs/" + notificationRun] = {id: notificationRun, workflow_id: 3, path,
+        event: delivery === "automatic" ? "workflow_run" : "workflow_dispatch", head_sha: rev[service], head_branch: "main",
+        run_attempt: 1, status: "in_progress", conclusion: null, actor: owner, triggering_actor: owner,
+        repository: repo, head_repository: repo};
+    }
+    const actor = local ? owner : bot;
+    const env = { PRIVATE_QUALIFICATION_AUTO_ENABLED: "true", PRIVATE_QUALIFICATION_HINTS_ENABLED: "true",
+      PRIVATE_QUALIFICATION_HINT_BOT_ID: String(bot.id), GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted",
+      GITHUB_REPOSITORY: repository.course.full_name, GITHUB_REPOSITORY_ID: String(repository.course.id),
+      GITHUB_REPOSITORY_OWNER_ID: String(owner.id), GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: event,
+      GITHUB_WORKFLOW_REF: `${repository.course.full_name}/${qualify}@refs/heads/main`, GITHUB_SHA: rev.course,
+      GITHUB_WORKFLOW_SHA: rev.course, GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: id, GITHUB_ACTOR_ID: String(actor.id),
+      GITHUB_TRIGGERING_ACTOR: actor.login };
+    const payload = { repository: repository.course, sender: actor, ref: "refs/heads/main",
+      ...(local ? { action: "completed", workflow_run: routes[courseRoot + "/actions/runs/123"] } : {
+        inputs: { hint_source: service, hint_revision: rev[service], hint_run: service === "frontend" ? "352" : "123",
+          hint_notification_run: String(notificationRun), hint_delivery: delivery },
+      }) };
+    routes[courseRoot + "/actions/runs/" + id] = { ...f.run, id: Number(id), path: qualify, workflow_id: 560, event,
+      status: "in_progress", conclusion: null, actor, triggering_actor: actor };
+    return { env, payload };
+  }
+  const api = async path => {
+    assert.ok(Object.hasOwn(routes, path), path);
+    return structuredClone(routes[path]);
+  };
+  return { api, hint, routes, rev, pr, prJobs, prRoot, producer, producerJobs, mainRun, frontendRoot, courseRoot };
+}
+
+test("all three distinct deliveries and redelivery converge on one signed-source tuple identity", async () => {
+  const f = automaticFixture();
+  const results = [];
+  for (const [index, service] of ["course", "frontend", "community", "community"].entries()) {
+    const delivery = index === 3 ? "owner-redelivery" : "automatic";
+    const {env, payload} = f.hint(service, String(990 + index), delivery);
+    const result = await resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload));
+    assert.deepEqual(result.revisions, f.rev);
+    assert.equal(result.sources.frontend.sourceProtection, "signed-owner-merge-and-ci");
+    assert.equal(result.qualificationWorkflow.trigger.service, service);
+    if (service !== "course") assert.equal(result.qualificationWorkflow.trigger.delivery, delivery);
+    assert.equal(result.frontendWorkflow.event, "workflow_run");
+    results.push(result.tuple);
+  }
+  assert.equal(new Set(results).size, 1);
+  assert.notEqual(privateSourceTuple({ ...f.rev, community: base }), results[0]);
+});
+
+test("refuses wrong actor, rerun, mixed dispatch, wrong hint, failed or partial producer and unreviewed frontend", async () => {
+  const f = automaticFixture();
+  const {env, payload} = f.hint("frontend");
+  for (const overrides of [{GITHUB_ACTOR_ID: "999"}, {GITHUB_RUN_ATTEMPT: "2"}, {PRIVATE_QUALIFICATION_HINTS_ENABLED: ""},
+    {GITHUB_WORKFLOW_SHA: base}, {GITHUB_REF: "refs/heads/staging"}]) {
+    assert.throws(() => automaticQualificationContext({...env, ...overrides}, payload));
+  }
+  assert.throws(() => automaticQualificationContext(env, {...payload, inputs: {...payload.inputs, frontend_run: "352"}}));
+  const resolve = () => resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload));
+  payload.inputs.hint_run = "1";
+  await assert.rejects(resolve());
+  payload.inputs.hint_run = "352";
+  payload.inputs.hint_delivery = "owner-redelivery";
+  await assert.rejects(resolve());
+  payload.inputs.hint_delivery = "automatic";
+  const step = f.producerJobs[0].steps.pop();
+  await assert.rejects(resolve());
+  f.producerJobs[0].steps.push(step);
+  f.producer.conclusion = "failure";
+  await assert.rejects(resolve());
+  f.producer.status = "in_progress";
+  assert.equal(await resolve(), null);
+  f.producer.status = "completed";
+  f.producer.conclusion = "success";
+  f.pr.merged_by = {login: owner.login, id: 99};
+  await assert.rejects(resolve());
+});
+
+test("late source completion, stale hints and superseding main are distinguished from a qualifying tuple", async () => {
+  const f = automaticFixture();
+  const {env, payload} = f.hint("course");
+  const workflow = automaticQualificationContext(env, payload);
+  const pending = f.routes[f.courseRoot + `/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${commit}&per_page=2`].workflow_runs[0];
+  pending.status = "queued";
+  assert.equal(await resolveAutomaticRelease(f.api, workflow), null);
+  pending.status = "completed";
+  assert.ok(await resolveAutomaticRelease(f.api, workflow));
+  const latest = f.routes[f.courseRoot + "/branches/main"];
+  const api = async path => {
+    const response = await f.api(path);
+    if (path.includes("/contents/.github/workflows/private-release-qualification.yml")) latest.commit.sha = base;
+    return response;
+  };
+  assert.equal(await resolveAutomaticRelease(api, workflow), null);
+  const {env: later, payload: stale} = f.hint("community", "995");
+  assert.equal(await resolveAutomaticRelease(f.api, automaticQualificationContext(later, stale)), null);
+});
+
+test("frontend PR scope preserves legitimate skipped application jobs and rejects broader changes", async () => {
+  const f = automaticFixture();
+  f.pr.changed_files = 1;
+  for (const job of f.prJobs.filter(job => job.name === "build" || job.name.startsWith("browser ("))) job.conclusion = "skipped";
+  const {env, payload} = f.hint("community");
+  assert.ok(await resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload)));
+  f.routes[f.prRoot + "/files?per_page=100"][0].filename = "src/app/layout.tsx";
+  await assert.rejects(resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload)));
+});
+
+
+test("the public automatic publisher checks the first successful upstream CI and its active hosted run", async () => {
+  const f = automaticFixture();
+  const environment = { FRONTEND_RELEASE_AUTO_ENABLED: "true", GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted",
+    GITHUB_EVENT_NAME: "workflow_run", GITHUB_REF: "refs/heads/main", GITHUB_REPOSITORY: SOURCE_REPOSITORIES.frontend,
+    GITHUB_REPOSITORY_ID: SOURCE_REPOSITORY_IDS.frontend, GITHUB_REPOSITORY_OWNER_ID: "8996309",
+    GITHUB_WORKFLOW_REF: `${SOURCE_REPOSITORIES.frontend}/.github/workflows/frontend-release-images.yml@refs/heads/main`,
+    GITHUB_SHA: f.rev.frontend, GITHUB_WORKFLOW_SHA: f.rev.frontend, GITHUB_ACTOR_ID: "8996309",
+    GITHUB_TRIGGERING_ACTOR: "princessdardan", GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "352" };
+  const payload = { action: "completed", repository: f.mainRun.repository, workflow_run: structuredClone(f.mainRun) };
+  f.producer.status = "in_progress";
+  f.producer.conclusion = null;
+  const run = () => verifyAutomaticFrontendPublisher({ api: f.api, environment, payload });
+  assert.equal((await run()).ciRunId, "351");
+  payload.workflow_run.id = 350;
+  await assert.rejects(run());
+  payload.workflow_run.id = 351;
+  f.mainRun.conclusion = "failure";
+  await assert.rejects(run());
+  f.mainRun.conclusion = "success";
+  f.producer.run_attempt = 2;
+  await assert.rejects(run());
 });

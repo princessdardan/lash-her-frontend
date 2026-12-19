@@ -13,71 +13,32 @@ import { validateOfflineTrustRoots, validatePrivateImageManifest, verifyFrontend
 import { resolvePrivatePublisher } from "./private-registry-evidence.mjs";
 import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
 import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
-import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL,
+import { isRevision, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_APPROVAL,
   PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
+import { assertOneSuccessfulStep, resolveAutomaticRelease, verifyExactReleaseRun,
+  verifyFrontendProducer } from "./automatic-private-release.mjs";
 
 const main = "refs/heads/main";
 
-async function verifyOwnerRun(api, workflow, service, path, pending) {
-  const repository = SOURCE_REPOSITORIES[service];
-  assert.deepEqual(workflow, { repository, path, ref: main, commit: workflow?.commit, runId: workflow?.runId, attempt: "1" });
-  assert.ok(isRevision(workflow.commit) && isGithubId(workflow.runId));
-  const base = `/repos/${repository}`;
-  const [registered, run, head] = await Promise.all([api(`${base}/actions/workflows/${path.split("/").at(-1)}`),
-    api(`${base}/actions/runs/${workflow.runId}`), api(`${base}/branches/main`)]);
-  assert.ok(Number.isSafeInteger(registered.id) && registered.path === path && registered.state === "active");
-  assert.equal(head.name, "main");
-  assert.equal(head.commit.sha, workflow.commit);
-  assert.equal(String(run.id), workflow.runId);
-  assert.equal(run.workflow_id, registered.id);
-  assert.equal(run.path, path);
-  assert.equal(run.head_sha, workflow.commit);
-  assert.equal(run.head_branch, "main");
-  assert.equal(run.event, "workflow_dispatch");
-  assert.equal(run.run_attempt, 1);
-  assert.equal(run.status, pending ? "in_progress" : "completed");
-  assert.equal(run.conclusion, pending ? null : "success");
-  for (const repo of [run.repository, run.head_repository]) {
-    assert.equal(repo?.full_name, repository);
-    assert.equal(String(repo.id), SOURCE_REPOSITORY_IDS[service]);
-    assert.equal(repo.private, service !== "frontend");
-  }
-  for (const actor of [run.actor, run.triggering_actor]) {
-    assert.equal(String(actor?.id), SOURCE_OPERATOR_ID);
-    assert.equal(actor.login, "princessdardan");
-  }
-  if (service === "frontend") {
-    const { total_count: count, jobs } = await api(`${base}/actions/runs/${workflow.runId}/attempts/1/jobs?per_page=10`);
-    assert.equal(count, 2);
-    assert.deepEqual(jobs.map(job => job.name).sort(), ["build (frontend-migration)", "build (gateway)"]);
-    for (const job of jobs) {
-      assert.equal(String(job.run_id), workflow.runId);
-      assert.equal(job.run_attempt, 1);
-      assert.equal(job.head_sha, workflow.commit);
-      assert.equal(job.status, "completed");
-      assert.equal(job.conclusion, "success");
-      for (const name of ["Verify the native runtime and enforce HIGH/CRITICAL scan", "Publish and verify the exact frontend index",
-        "Attest the exact frontend index"]) {
-        const steps = job.steps.filter(step => step.name === name);
-        assert.ok(steps.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success");
-      }
-    }
-  }
-  return run;
-}
-
-export async function verifyCompletedPrivateQualification(api, workflow, now = Date.now()) {
-  const run = await verifyOwnerRun(api, workflow, "course", PRIVATE_QUALIFICATION_WORKFLOW, false);
+export async function verifyCompletedPrivateQualification(api, workflow, now = Date.now(), { allowAutomatic = false, requireFresh = true } = {}) {
+  assert.ok(allowAutomatic || !workflow.event);
+  const run = await verifyExactReleaseRun(api, workflow, "course", PRIVATE_QUALIFICATION_WORKFLOW);
   const ended = Date.parse(run.updated_at);
-  assert.ok(Number.isFinite(ended) && ended <= now && now - ended <= 3 * 60 * 60 * 1000,
+  assert.ok(Number.isFinite(ended) && ended <= now && (!requireFresh || now - ended <= 3 * 60 * 60 * 1000),
     "Recent private qualification required");
   const repo = `/repos/${SOURCE_REPOSITORIES.course}`;
   const { total_count: count, jobs } = await api(`${repo}/actions/runs/${workflow.runId}/attempts/1/jobs?per_page=20`);
   assert.ok(Array.isArray(jobs) && count === jobs.length && count <= 20);
+  const resolved = jobs.filter(job => job.name === "resolve-automatic-tuple");
+  if (workflow.event) assert.ok(resolved.length === 1);
+  else assert.ok(resolved.length <= 1 && resolved.every(job => job.status === "completed" && job.conclusion === "skipped" &&
+    String(job.run_id) === workflow.runId && job.run_attempt === 1 && job.head_sha === workflow.commit));
+  if (workflow.event) assertOneSuccessfulStep(jobs.find(job => job.name === "sign-private-release") ?? {},
+    "Record automatic candidate completion");
   const qualified = jobs.filter(job => job.name === "qualify-private-release");
   const signed = jobs.filter(job => job.name === "sign-private-release");
-  assert.ok(qualified.length === 1 && signed.length === 1 && jobs.every(job => job.status === "completed" && job.conclusion === "success" &&
+  assert.ok(qualified.length === 1 && signed.length === 1 && jobs.filter(job => workflow.event || job.name !== "resolve-automatic-tuple").every(job => job.status === "completed" && job.conclusion === "success" &&
     String(job.run_id) === workflow.runId && job.run_attempt === 1 && job.head_sha === workflow.commit));
   for (const [job, name] of [[qualified[0], "Revalidate the six native runtime scans"],
     [qualified[0], "Run the isolated application and migration checks"], [signed[0], "Sign and verify the private six-image candidate"],
@@ -93,9 +54,18 @@ export async function verifyPrivateQualificationInputs({ api, revisions, fronten
   assert.ok(Object.values(revisions).every(isRevision));
   assert.equal(frontendWorkflow?.commit, revisions.frontend);
   assert.equal(qualificationWorkflow?.commit, revisions.course);
+  if (qualificationWorkflow.event) {
+    assert.equal(pending, true);
+    const result = await resolveAutomaticRelease(api, qualificationWorkflow);
+    assert.ok(result, "Latest automatic source tuple required");
+    assert.deepEqual(result.revisions, revisions);
+    assert.deepEqual(result.frontendWorkflow, frontendWorkflow);
+    return result;
+  }
   const frontendSources = await inspectSourceRevisions({ branch: "main", revisions, api, frontendOnly: true, automatic: true });
-  await Promise.all([verifyOwnerRun(api, frontendWorkflow, "frontend", PRIVATE_FRONTEND_WORKFLOW, false),
-    verifyOwnerRun(api, qualificationWorkflow, "course", PRIVATE_QUALIFICATION_WORKFLOW, pending)]);
+  assert.ok(!frontendWorkflow.event);
+  await Promise.all([verifyFrontendProducer(api, frontendWorkflow),
+    verifyExactReleaseRun(api, qualificationWorkflow, "course", PRIVATE_QUALIFICATION_WORKFLOW, pending)]);
   const entries = await Promise.all(["course", "community"].map(async service => {
     const commit = revisions[service];
     const authority = await resolvePrivatePublisher({ service, commit, api });
@@ -132,7 +102,10 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
   const candidate = { ...template, releaseId, sources: authority.sources, buildWorkflow: frontendWorkflow, qualificationWorkflow,
     contractPhase: "p2", phase2ContractRevisions, phase2ContractManifestSha256: contract.phase2ContractManifestSha256,
     contractManifestSha256: artifactHash(readFileSync(join(root, "contracts/api-integration/v1/manifest.json"))),
-    sourceApproval: { mode: PRIVATE_QUALIFICATION_APPROVAL, operatorGithubUserId: SOURCE_OPERATOR_ID,
+    sourceApproval: { ...(qualificationWorkflow.event ? { mode: PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL,
+      sourceTupleSha256: authority.tuple, frontendWorkflowSha256: authority.frontendWorkflowSha256,
+      qualificationWorkflowSha256: authority.qualificationWorkflowSha256 } :
+      { mode: PRIVATE_QUALIFICATION_APPROVAL, operatorGithubUserId: SOURCE_OPERATOR_ID }),
       runId: qualificationWorkflow.runId, runAttempt: 1, verifiedAt: now.toISOString() },
     runtime: { composeSha256: artifactHash(readFileSync(join(root, "ops/platform/compose.yaml"))),
       productionPostgresComposeSha256: artifactHash(readFileSync(join(root, "ops/platform/compose.production-postgres.yaml"))) },

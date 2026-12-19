@@ -27,8 +27,10 @@ for (const { name, path, tag, prefix, diagnostic } of cases) {
     const source = readFileSync(new URL(path, import.meta.url), "utf8");
     const lines = source.split("\n").map(line => line.trim());
     const first = lines.findIndex(line => line.startsWith("diagnostic=") && line.includes(diagnostic));
-    const guard = lines.slice(first, first + 4).join("\n");
     assert.ok(first >= 0);
+    const guard = diagnostic === "prior.error"
+      ? source.slice(source.indexOf("missing() {"), source.indexOf('if [[ "$operation" == find')).trim() + '\nmissing "$tag"'
+      : lines.slice(first, first + 4).join("\n");
     assert.match(guard, /grep -Eiq/u);
     const scratch = mkdtempSync(join(tmpdir(), "qualification-absence-"));
     t.after(() => rmSync(scratch, { recursive: true, force: true }));

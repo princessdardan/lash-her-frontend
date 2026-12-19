@@ -120,7 +120,8 @@ function verifyLayouts(candidate, layouts) {
 export async function verifyCurrentPrivateStagingDelivery({ manifest, layouts, api }) {
   const checked = verifyOfflinePrivateManifest(manifest);
   const candidate = checked.candidate;
-  assert.ok(candidate.qualificationWorkflow, "Private qualification signer required for staging delivery");
+  assert.ok(candidate.qualificationWorkflow && !candidate.qualificationWorkflow.event,
+    "Owner-dispatched private qualification signer required for staging delivery");
   const revisions = Object.fromEntries(Object.entries(candidate.sources).map(([name, item]) => [name, item.commit]));
   const { qualificationWorkflow, buildWorkflow: frontendWorkflow } = candidate;
   const inputs = { api, revisions, frontendWorkflow, qualificationWorkflow, pending: false };

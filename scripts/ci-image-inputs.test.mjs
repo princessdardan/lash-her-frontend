@@ -96,6 +96,7 @@ test("image qualification follows the changed inputs and full release dispatch",
   // before npm ci, even on a runner that has never installed yaml.
   const standalone = join(cwd, "preflight.mjs");
   writeFileSync(standalone, readFileSync(script));
+  writeFileSync(join(cwd, "ci-application-scope.mjs"), readFileSync(new URL("./ci-application-scope.mjs", import.meta.url)));
   const check = (type, event, expected, install = expected[0], app = true) => {
     const eventPath = join(cwd, "event.json"), output = join(cwd, "output");
     writeFileSync(eventPath, JSON.stringify(event));

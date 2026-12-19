@@ -8,8 +8,8 @@ import { bindStagingCandidateProfile } from "../../ops/platform/artifact-candida
 import { assertOfflineImageAttestation, checkMixedNamespaceRollback, offlineAttestationArguments,
   validateOfflineTrustRoots, validatePrivateImageManifest, verifyOfflinePrivateManifest, verifyOfflineHistoricalManifest } from "./private-image-evidence.mjs";
 import { validateStagingReplacementCandidate } from "../../ops/platform/release.mjs";
-import { PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_WORKFLOW,
-  SOURCE_CI_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "../../ops/platform/source-policy.mjs";
+import { PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_WORKFLOW,
+  SOURCE_CI_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, privateSourceTuple } from "../../ops/platform/source-policy.mjs";
 
 function fixture() {
   const candidate = JSON.parse(readFileSync(new URL("../../ops/platform/release.candidate.json", import.meta.url), "utf8"));
@@ -273,4 +273,47 @@ test("offline verification refuses unpinned bytes and an unsigned manifest even 
     assert.throws(() => verify({ file, bundle, trust, expectedHash: artifactHash("not the file") }), /reviewed evidence hash/u);
     assert.throws(() => verify({ file, bundle, trust, expectedHash: artifactHash(readFileSync(file)) }));
   }
+});
+
+
+test("automatic private evidence binds the exact tuple, trigger and independently verified signing event", () => {
+  const { current } = fixture();
+  const revisions = Object.fromEntries(Object.entries(current.sources).map(([service, source]) => {
+    source.sourceProtection = "signed-owner-merge-and-ci";
+    return [service, source.commit];
+  }));
+  const signer = {repository: SOURCE_REPOSITORIES.course, path: PRIVATE_QUALIFICATION_WORKFLOW, ref: "refs/heads/main",
+    commit: revisions.course, runId: "8362", attempt: "1", event: "workflow_run", actorGithubUserId: "8996309",
+    trigger: {service: "course", commit: revisions.course, runId: current.sources.course.ciRunId}};
+  current.qualificationWorkflow = signer;
+  current.releaseId = current.approval.releaseId = "p1-8362-1";
+  current.sourceApproval = {mode: PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, runId: signer.runId, runAttempt: 1,
+    verifiedAt: current.sourceApproval.verifiedAt, qualificationTargetProfile: current.sourceApproval.qualificationTargetProfile,
+    sourceTupleSha256: privateSourceTuple(revisions), frontendWorkflowSha256: artifactHash("frontend workflow"),
+    qualificationWorkflowSha256: artifactHash("private workflow")};
+  current.buildWorkflow.path = PRIVATE_FRONTEND_WORKFLOW;
+  current.buildWorkflow.event = "workflow_run";
+  for (const name of ["gateway", "frontendMigration"]) current.artifacts[name].producer.workflow = structuredClone(current.buildWorkflow);
+  validatePrivateImageManifest(current);
+  assert.ok(validateStagingReplacementCandidate(current).length);
+  for (const mutate of [
+    bad => { bad.qualificationWorkflow.trigger.runId = "555"; },
+    bad => { bad.qualificationWorkflow.actorGithubUserId = "9"; },
+    bad => { bad.sourceApproval.mode = PRIVATE_QUALIFICATION_APPROVAL; bad.sourceApproval.operatorGithubUserId = "8996309"; },
+    bad => { bad.sourceApproval.sourceTupleSha256 = artifactHash("different tuple"); },
+    bad => { delete bad.sourceApproval.qualificationWorkflowSha256; },
+    bad => { bad.sources.frontend.ciAttempt = 2; },
+  ]) {
+    const bad = structuredClone(current);
+    mutate(bad);
+    assert.throws(() => validatePrivateImageManifest(bad));
+  }
+  const options = {workflow: signer, subjectName: "release.candidate.json", digest: artifactHash("auto candidate"),
+    qualification: true, privateRepository: true};
+  const report = verification(signer, options.subjectName, options.digest);
+  const certificate = report[0].verificationResult.signature.certificate;
+  certificate.buildTrigger = "workflow_run";
+  assertOfflineImageAttestation(report, options);
+  certificate.buildTrigger = "workflow_dispatch";
+  assert.throws(() => assertOfflineImageAttestation(report, options));
 });

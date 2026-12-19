@@ -7,11 +7,15 @@ import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { assemblePrivateQualification } from "./private-candidate-qualification.mjs";
 import { checkMixedNamespaceRollback, validateOfflineTrustRoots, verifyOfflineHistoricalManifest,
   verifyOfflinePrivateManifest, verifyOfflinePrivateRollback } from "./private-image-evidence.mjs";
+import { automaticQualificationContext } from "./automatic-private-release.mjs";
 import { privateQualificationSourceApi } from "./private-registry-evidence.mjs";
 import { isGithubId, isRevision, PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
   SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 
 export function privateSigningContext(env) {
+  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || env.GITHUB_ACTOR_ID !== SOURCE_OPERATOR_ID) {
+    return automaticQualificationContext(env, JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8")));
+  }
   const repository = SOURCE_REPOSITORIES.course, path = PRIVATE_QUALIFICATION_WORKFLOW, ref = "refs/heads/main";
   assert.equal(env.PRIVATE_QUALIFICATION_ENABLED, "true");
   assert.equal(env.GITHUB_ACTIONS, "true");
@@ -75,6 +79,7 @@ async function run() {
   const api = privateQualificationSourceApi(sourceToken);
   const candidate = await assemblePrivateQualification({ api, revisions: config.revisions,
     frontendWorkflow: config.frontendWorkflow, qualificationWorkflow, sourceRoot, evidence, trust });
+  if (qualificationWorkflow.event) assert.equal(candidate.sourceApproval.sourceTupleSha256, config.tuple);
   const bytes = Buffer.from(JSON.stringify(candidate, null, 2) + "\n");
   const expectedHash = artifactHash(bytes);
   const previous = verifyOfflineHistoricalManifest({ ...config.predecessor, trust });

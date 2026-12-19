@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
+import { frontendNonInputs, isApplicationIndependentPath } from "./ci-application-scope.mjs";
 
 const workflowPath = ".github/workflows/ci.yml";
 const jobNames = { frontend: "frontend-operator-migrations", gateway: "gateway-and-platform", application: "build and browser tests" };
@@ -10,13 +11,6 @@ const retainGuard = "${{ !cancelled() && steps.image-inputs.outputs.changed == '
 const installGuard = "${{ steps.image-preflight.outputs.changed != 'false' }}";
 // Keep the exceptions exact. Some host tests and runbooks are themselves
 // referenced by PostgreSQL recovery fixtures and must still trigger CI.
-const frontendNonInputs = new Set([
-  "ops/platform/host/frontend_transfer.py",
-  "ops/platform/host/frontend_transfer_test.py",
-  "ops/platform/README.md", "ops/platform/source-gate.md",
-  "ops/staging/README.md", "ops/staging/pending-configuration.md",
-  "ops/staging/providers.md", "ops/staging/release-store.md", "ops/staging/webhook-ingress.md",
-]);
 const frontendDirectories = ["ops/platform/", "ops/staging/", "ops/gateway/runtime/", "drizzle/", "contracts/api-integration/", "vendor/"];
 const frontendFiles = new Set([
   ".dockerignore", "package.json", "package-lock.json", "tsconfig.json",
@@ -86,9 +80,7 @@ function qualificationReason(target, eventName, event, preflight) {
   const diff = changedPaths(eventName, event);
   if (!diff) return "Change range unavailable";
   if (target === "application") {
-    const independent = path => frontendNonInputs.has(path) ||
-      /^(?:README|AGENTS|API-INTEGRATION-EXECUTION|docs\/.+)\.md$/u.test(path);
-    return diff.paths.length && diff.paths.every(independent) ? null : "Application inputs cannot be excluded";
+    return diff.paths.length && diff.paths.every(isApplicationIndependentPath) ? null : "Application inputs cannot be excluded";
   }
   if (diff.paths.some(path => imageInput(target, path))) return "Image or qualification fixture inputs changed";
   if (diff.paths.includes(workflowPath)) {
