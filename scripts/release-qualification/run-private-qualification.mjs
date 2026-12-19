@@ -10,8 +10,8 @@ import { collectPrivateApiEvidence } from "./collect-private-api-evidence.mjs";
 import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
 import { validateOfflineTrustRoots, verifyFrontendImageIndexEvidence, verifyOfflineHistoricalManifest, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
-import { privateRegistryReader } from "./private-registry-evidence.mjs";
-import { githubSourceApi, readBoundedJson } from "../../ops/platform/release-inputs.mjs";
+import { privateQualificationSourceApi, privateRegistryReader } from "./private-registry-evidence.mjs";
+import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
 import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
 import { selectSharedNode } from "../../ops/gateway/runtime/shared-node.mjs";
@@ -57,13 +57,15 @@ function publishedPackages(token) {
 function fileFor(evidence, name) { return join(evidence, name); }
 
 async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust, enter }) {
-  const api = githubSourceApi(process.env.PRIVATE_QUALIFICATION_SOURCE_TOKEN);
+  const api = privateQualificationSourceApi(process.env.PRIVATE_QUALIFICATION_SOURCE_TOKEN);
   const inputs = { api, revisions: config.revisions, frontendWorkflow: config.frontendWorkflow, qualificationWorkflow };
   enter("source authority");
   const authority = await verifyPrivateQualificationInputs(inputs);
   const frontend = sourceDirectory(sourceRoot, "frontend");
+  enter("isolated Docker daemon");
   const docker = cleanEnvironment(dockerConfig);
   requireContainerd(frontend, docker);
+  enter("clean contract source checkouts");
   const { phase2ContractRevisions } = phase2ContractManifestBinding(frontend, { requireReleased: true });
   verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
   mkdirSync(evidence, { mode: 0o700 });
@@ -98,7 +100,6 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
 }
 
 function requireCachedImages({ config, evidence, frontend, env, qualificationWorkflow, sourceRoot, trust }) {
-  requireContainerd(frontend, env);
   const { authority, images: selected } = JSON.parse(readArtifactEvidence(fileFor(evidence, "verified-pulls.json")));
   assert.deepEqual(authority.qualificationWorkflow, qualificationWorkflow);
   assert.deepEqual(authority.producers.frontend, config.frontendWorkflow);
@@ -138,33 +139,46 @@ export function privateScanNodeContext({ sourceRoot, component, env, execute = r
   return selected.context;
 }
 
-function privateScans({ sourceRoot, evidence, emptyConfig, ...binding }) {
+function privateScans({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
+  enter("isolated Docker daemon for scans");
   const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
+  requireContainerd(frontend, env);
+  enter("cached image evidence for scans");
   const images = requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
   // Resolve every checked-out recipe before scanning. The source-specific
   // verifier then independently checks this context and the installed binary.
-  const contexts = ARTIFACT_COMPONENTS.map(component => privateScanNodeContext({ sourceRoot, component, env }));
+  const contexts = ARTIFACT_COMPONENTS.map(component => {
+    enter(`signed Node context for ${component.local}`);
+    return privateScanNodeContext({ sourceRoot, component, env });
+  });
   for (const [index, component] of ARTIFACT_COMPONENTS.entries()) {
     const local = component.local, image = images[component.key];
     const raw = fileFor(evidence, `${local}-raw-scan.json`), output = fileFor(evidence, `${local}-runtime`);
+    enter(`raw scan for ${local}`);
     run("trivy", ["image", "--image-src", "docker", "--format", "json", "--exit-code", "0", "--output", raw, image], frontend, env);
     const root = sourceDirectory(sourceRoot, component.source);
     const verify = join(root, component.source === "frontend" ? "ops/gateway/runtime/verify.mjs" : "ops/runtime/verify.mjs");
+    enter(`installed runtime and scan policy for ${local}`);
     run(process.execPath, [verify, image, raw, output], root,
       { ...env, SHARED_NODE_CONTEXT: contexts[index], ...(component.key === "frontendMigration" ? { FRONTEND_RUNTIME_IMAGE: "migration" } : {}) });
     copyFileSync(join(output, "scan.json"), fileFor(evidence, `${local}-scan.json`));
   }
 }
 
-function privateHarness({ sourceRoot, evidence, emptyConfig, ...binding }) {
+function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
+  enter("isolated Docker daemon for rehearsal");
   const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
+  requireContainerd(frontend, env);
+  enter("cached image evidence for rehearsal");
   const images = requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
   for (const { key, local } of ARTIFACT_COMPONENTS) {
     run("docker", ["image", "tag", images[key], `lash-her-${local}:p1-local`], frontend, env);
   }
+  enter("six-image application harness");
   const report = run(process.execPath, [join(frontend, "ops/platform/local-harness.mjs"), "--phase", "p2", "--docker-host", env.DOCKER_HOST], frontend, env);
   writeFileSync(fileFor(evidence, "container-harness.json"), report, { mode: 0o600, flag: "wx" });
 
+  enter("frontend PostgreSQL fixture build");
   const testImage = `lash-her-frontend-migration:private-postgres18-${process.env.GITHUB_RUN_ID}`;
   run("docker", ["build", "--builder", "default", "-f", "ops/platform/Dockerfile.frontend-migration-test",
     "--build-arg", "MIGRATION_IMAGE=lash-her-frontend-migration:p1-local", "-t", testImage, "ops/platform"], frontend, env);
@@ -172,6 +186,7 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, ...binding }) {
     "package.json", "contracts/api-integration/v1", "contracts/api-integration/p2-candidate", "contracts/api-integration/course-dispute-resolution.json",
     ...["routes.json", "assessment-attempt.mjs", "lesson-resume-position.mjs", "staging-owner-authoring.mjs",
       "staging-owner-authoring-fixture.json", "staging-review-community.mjs", "staging-review-notifications.mjs"].map(file => `ops/gateway/${file}`)];
+  enter("frontend PostgreSQL migration fixture");
   const migration = run("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges", "--memory", "1g", "--pids-limit", "256", "--shm-size", "256m",
     "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
@@ -181,6 +196,7 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, ...binding }) {
   assert.equal(result.status, "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS");
   assert.equal(result.providerTouched, false);
   writeFileSync(fileFor(evidence, "frontend-migration-rehearsal.json"), migration, { mode: 0o600, flag: "wx" });
+  enter("mixed namespace rollback harness");
   const previous = verifyOfflineHistoricalManifest({ ...binding.config.predecessor, trust: binding.trust });
   const selected = fileFor(evidence, "recovery-selected.json"), predecessor = fileFor(evidence, "recovery-predecessor.json");
   writeFileSync(selected, JSON.stringify({ releaseId: `p1-${binding.qualificationWorkflow.runId}-1`, contractPhase: "p2",
@@ -194,6 +210,7 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, ...binding }) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   let stage = "operator inputs";
+  const enter = next => { stage = next; };
   try {
     assert.equal(process.argv.length, 7);
     const [phase, input, sourceRoot, evidence, dockerConfig] = process.argv.slice(2);
@@ -203,17 +220,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       { bytes: readArtifactEvidence(config.roots[kind].path), sha256: config.roots[kind].sha256 }]));
     validateOfflineTrustRoots(trust);
     if (phase === "collect-and-pull") {
-      await prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust, enter: next => { stage = next; } });
+      await prepare({ config, sourceRoot, evidence, dockerConfig, qualificationWorkflow, trust, enter });
     } else {
       assert.equal(readdirSync(dockerConfig).length, 0, "An empty Docker configuration is required for qualification execution");
-      const args = { sourceRoot, evidence, emptyConfig: dockerConfig, config, qualificationWorkflow, trust };
-      if (phase === "scan") {
-        stage = "six native runtime scans";
-        privateScans(args);
-      } else if (phase === "exercise") {
-        stage = "isolated application and rollback";
-        privateHarness(args);
-      } else throw new Error("Unknown qualification step");
+      const args = { sourceRoot, evidence, emptyConfig: dockerConfig, config, qualificationWorkflow, trust, enter };
+      if (phase === "scan") privateScans(args);
+      else if (phase === "exercise") privateHarness(args);
+      else throw new Error("Unknown qualification step");
     }
     process.stdout.write(`Private qualification step passed (${phase})\n`);
   } catch {

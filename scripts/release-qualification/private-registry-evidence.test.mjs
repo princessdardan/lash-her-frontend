@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ARTIFACT_COMPONENTS, artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
-import { privateBundleLayer, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
+import { privateBundleLayer, privateQualificationSourceApi, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
 import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 
 const commit = "a".repeat(40), runId = "123", owner = { login: "princessdardan", id: 8996309 };
@@ -54,7 +54,7 @@ function publicationFixture(service) {
     assert.ok(Object.hasOwn(routes, path));
     return structuredClone(routes[path]);
   } });
-  return { resolve, ref, history, run, listing, workflow, object, pull, tested, testedJobs };
+  return { resolve, routes, ref, history, run, listing, workflow, object, pull, tested, testedJobs };
 }
 
 for (const service of ["course", "community"]) {
@@ -64,6 +64,35 @@ for (const service of ["course", "community"]) {
       ref: "refs/heads/main", commit, runId, attempt: "1" }, ciWorkflowSha256: artifactHash(f.workflow) });
   });
 }
+
+test("preserves the exact merge SHA across the real API version split without downgrading other reads", async () => {
+  for (const service of ["course", "community"]) {
+    const {routes} = publicationFixture(service);
+    const root = `/repos/${SOURCE_REPOSITORIES[service]}`;
+    const legacy = new Set([`${root}/commits/${commit}/pulls?per_page=100`, `${root}/pulls/12`]);
+    const visited = new Set();
+    const api = privateQualificationSourceApi("synthetic", (input, options) => {
+      const url = new URL(input), path = url.pathname + url.search;
+      assert.equal(url.origin, "https://api.github.com");
+      assert.equal(options.redirect, "error");
+      const version = options.headers["x-github-api-version"];
+      assert.equal(version, legacy.has(path) ? "2022-11-28" : "2026-03-10");
+      if (legacy.has(path)) visited.add(path);
+      const response = structuredClone(routes[path]) ?? {};
+      if (version === "2026-03-10") {
+        for (const value of Array.isArray(response) ? response : [response]) delete value.merge_commit_sha;
+      }
+      return Response.json(response);
+    });
+    assert.equal((await resolvePrivatePublisher({ service, commit, api })).workflow.commit, commit);
+    assert.deepEqual(visited, legacy);
+    await api(`${root}/pulls/12/files?per_page=100`);
+    await api(`${root}/pulls/12?per_page=100`);
+    await api(`/repos/${SOURCE_REPOSITORIES.frontend}/pulls/12`);
+    routes[`${root}/pulls/12`].merge_commit_sha = base;
+    await assert.rejects(resolvePrivatePublisher({service,commit,api}));
+  }
+});
 
 test("refuses a duplicate, incomplete, stale, forked, rerun, skipped, unsigned or wrong-actor publication", async () => {
   for (const mutate of [
@@ -124,10 +153,12 @@ test("accepts only the original bounded bundle blob descriptor for the component
 
 test("does not fetch builder evidence after public metadata, an anonymous registry response or an invalid signature", async () => {
   const f = ociFixture(), authority = await publicationFixture("course").resolve();
-  for (const testCase of ["public", "anonymous", "invalid-signature"]) {
+  for (const testCase of ["public", "unlinked-invalid-signature", "foreign-package", "anonymous", "invalid-signature"]) {
     const visited = [];
     await assert.rejects(readPublishedPrivateComponent({ component: ARTIFACT_COMPONENTS.find(c => c.key === "courseRuntime"), authority,
-      packageMetadata: async name => ({ name, package_type: "container", visibility: testCase === "public" ? "public" : "private", owner }),
+      packageMetadata: async name => ({ name, package_type: "container", visibility: testCase === "public" ? "public" : "private", owner,
+        ...(testCase === "unlinked-invalid-signature" ? {} : { repository: { full_name: SOURCE_REPOSITORIES.course,
+          id: Number(testCase === "foreign-package" ? SOURCE_REPOSITORY_IDS.community : SOURCE_REPOSITORY_IDS.course), private: true } }) }),
       run: (program, [action, ...args]) => {
         visited.push(program);
         assert.equal(program, "oras");
@@ -145,6 +176,6 @@ test("does not fetch builder evidence after public metadata, an anonymous regist
         assert.equal(opts.headers.authorization, "Bearer anonymous");
         return new Response(null, { status: testCase === "anonymous" ? 200 : 403 });
       } }));
-    assert.deepEqual(visited, testCase === "public" ? [] : Array(5).fill("oras"));
+    assert.deepEqual(visited, ["public", "foreign-package"].includes(testCase) ? [] : Array(5).fill("oras"));
   }
 });
