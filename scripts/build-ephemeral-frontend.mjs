@@ -10,6 +10,7 @@ if (!ephemeralFrontend || readdirSync(".").some(name => /^\.env(?:\.|$)/u.test(n
 const env = {
   PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
   NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
+  NODE_OPTIONS: "--max-old-space-size=3072",
   NEXT_PUBLIC_SANITY_PROJECT_ID: "syntheticfixture",
   NEXT_PUBLIC_SANITY_DATASET: "ephemeral-fixture",
   NEXT_PUBLIC_SITE_URL: "https://staging-fixture.invalid",
