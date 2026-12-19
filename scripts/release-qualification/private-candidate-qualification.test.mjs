@@ -7,9 +7,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
-import { ARTIFACT_COMPONENTS, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
+import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { sourceFixture } from "../../ops/platform/release-inputs.fixture.mjs";
 import { nativeNodeInputs } from "../../ops/gateway/runtime/shared-node.mjs";
+import { readPublicFrontendBundles } from "./collect-frontend-release-evidence.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
 import { privateScanNodeContext, qualificationDockerHost } from "./run-private-qualification.mjs";
 import { PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
@@ -48,6 +49,53 @@ test("the frontend publisher is disabled by default and builds only the two publ
   const verify = job.steps.find(step => step.name === "Verify the native runtime and enforce HIGH/CRITICAL scan");
   assert.equal(verify.env.SHARED_NODE_CONTEXT, "${{ steps.shared-node.outputs.context }}");
   assert.match(verify.run, /^bash ops\/platform\/qualify-isolated-runtime\.sh/u);
+});
+
+test("anonymous OCI attestations must link the exact public image index and bundle bytes", () => {
+  const ociIndex = "application/vnd.oci.image.index.v1+json";
+  const ociManifest = "application/vnd.oci.image.manifest.v1+json";
+  const sigstoreBundle = "application/vnd.dev.sigstore.bundle.v0.3+json";
+  const bytes = value => Buffer.from(JSON.stringify(value));
+  const descriptor = (content, mediaType) => ({ mediaType, size: content.length, digest: artifactHash(content) });
+  const index = bytes({ schemaVersion: 2, mediaType: ociIndex, manifests: [] });
+  const bundle = bytes({ mediaType: sigstoreBundle });
+  const unrelated = descriptor(bytes({ unrelated: true }), ociManifest);
+  const fixture = (component, mutate) => {
+    const image = artifactRepository(component);
+    const files = new Map();
+    const data = { manifest: { schemaVersion: 2, mediaType: ociManifest, artifactType: sigstoreBundle,
+      subject: descriptor(index, ociIndex), layers: [descriptor(bundle, sigstoreBundle)] },
+      bundle, manifestBytes: undefined, referrers: undefined };
+    mutate?.(data);
+    const body = data.manifestBytes ?? bytes(data.manifest);
+    const entry = { ...descriptor(bytes(data.manifest), ociManifest), artifactType: sigstoreBundle };
+    const referrers = data.referrers ? data.referrers(entry) : [unrelated, entry];
+    files.set(`manifest ${image}:${artifactHash(index).replace(":", "-")}`, bytes({ schemaVersion: 2, mediaType: ociIndex, manifests: referrers }));
+    files.set(`manifest ${image}@${entry.digest}`, body);
+    files.set(`blob ${image}@${data.manifest.layers[0].digest}`, data.bundle);
+    return { component, index, fetch: (type, reference, limit) => {
+      assert.ok(limit <= 262_144);
+      const found = files.get(`${type} ${reference}`);
+      assert.ok(found);
+      return found;
+    } };
+  };
+  for (const component of ARTIFACT_COMPONENTS.filter(component => component.source === "frontend")) {
+    assert.deepEqual(readPublicFrontendBundles(fixture(component)), [bundle]);
+    const bad = [
+      data => { data.manifest.subject = descriptor(bytes({ wrongIndex: true }), ociIndex); },
+      data => { data.manifestBytes = bytes({ ...data.manifest, artifactType: "foreign" }); },
+      data => { data.bundle = bytes({ mediaType: sigstoreBundle, tampered: true }); },
+      data => { data.manifest.layers[0].size++; },
+      data => { data.manifest.layers.push(data.manifest.layers[0]); },
+      data => { data.referrers = entry => [entry, entry]; },
+      data => { data.referrers = () => [unrelated]; },
+      data => { data.referrers = entry => [entry, ...Array(12).fill(unrelated)]; },
+      data => { data.referrers = entry => [{ ...entry, digest: "https://outside.invalid" }]; },
+    ];
+    for (const mutate of bad) assert.throws(() => readPublicFrontendBundles(fixture(component, mutate)));
+  }
+  assert.throws(() => readPublicFrontendBundles(fixture(ARTIFACT_COMPONENTS.find(component => component.source === "course"))));
 });
 
 test("private scans require the exact signed anonymous runtime for all six components", t => {

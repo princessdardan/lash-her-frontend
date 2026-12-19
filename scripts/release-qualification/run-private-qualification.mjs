@@ -66,8 +66,7 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
   const { phase2ContractRevisions } = phase2ContractManifestBinding(frontend, { requireReleased: true });
   verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
   mkdirSync(evidence, { mode: 0o700 });
-  const published = collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust,
-    publicAttestationToken: process.env.PRIVATE_QUALIFICATION_PUBLIC_ATTESTATION_TOKEN });
+  const published = collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust });
   const registry = privateRegistryReader(realpathSync(dockerConfig));
   for (const service of ["course", "community"]) {
     const output = fileFor(evidence, `${service}-publication`);
