@@ -18,7 +18,6 @@ import {
   reviewCourseSettings,
 } from "@/lib/staging-review/course";
 import { ReviewProfileForm } from "@/components/community/review-profile-form";
-import { ReviewDiscussionForm } from "@/components/community/review-discussion-form";
 import type { CommunityFeed, CommunitySpaces } from "@/lib/community/client";
 import {
   getReviewProfile,
@@ -237,7 +236,7 @@ export default async function StagingReview({
         </h2>
         {after && (
           <Link className="underline" href={`${reviewPath}#community`}>
-            Newest discussions
+            Course posts
           </Link>
         )}
         {feed && space && feed.space.courseId === reviewCourse ? (
@@ -249,33 +248,30 @@ export default async function StagingReview({
                 currentName={profile.profile?.displayName ?? ""}
               />
             )}
-            {discussionsEnabled && <ReviewDiscussionForm />}
             {feed.posts.length ? (
               feed.posts.map((post) => (
                 <article
                   key={post.id}
                   className="space-y-2 rounded-2xl border border-lh-line bg-lh-white p-4 sm:p-5"
                 >
+                  {post.title && <h4 className="text-xl">{post.title}</h4>}
                   <p className="font-semibold">{post.author}</p>
                   <p className="whitespace-pre-wrap break-words">{post.body}</p>
-                  {discussionsEnabled && post.mine && (
+                  {discussionsEnabled && (
                     <Link
                       className="mt-2 inline-block underline"
                       href={`${reviewPath}/discussions/${post.id}`}
                     >
-                      Open discussion
+                      Open post
                     </Link>
                   )}
                   {post.id === process.env.STAGING_REVIEW_MEDIA_POST &&
                     process.env.STAGING_REVIEW_MEDIA_KEY && (
                       <div className="mt-4">
-                        <p className="mb-3 text-sm">
-                          Use synthetic images for this staging test.
-                        </p>
                         <DiscussionMedia
                           postId={post.id}
-                          own
-                          writes
+                          own={false}
+                          writes={false}
                           locked={false}
                           apiBase="/staging-review/community"
                         />
@@ -284,21 +280,21 @@ export default async function StagingReview({
                 </article>
               ))
             ) : (
-              <p>{after ? "No older discussions." : "No discussions yet."}</p>
+              <p>{after ? "No older posts." : "No posts yet."}</p>
             )}
             {isReviewDiscussionCursor(feed.next) && (
               <Link
                 className="underline"
                 href={`${reviewPath}?after=${feed.next}#community`}
               >
-                Older discussions
+                Older posts
               </Link>
             )}
           </>
         ) : (
           <p role="status">
             {after
-              ? "This page of discussions could not be loaded."
+              ? "This page of posts could not be loaded."
               : "Community is temporarily unavailable."}
           </p>
         )}

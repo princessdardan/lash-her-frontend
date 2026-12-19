@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { SignJWT } from "jose";
 import { ARTIFACT_COMPONENTS } from "./artifact-build-inputs.mjs";
-import { REQUIRED_SOURCE_JOBS, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
+import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
+import { sourceCiJobListing } from "./release-inputs.fixture.mjs";
 import { deployApprovedProduction, formatProductionPreflight } from "./production-deployment/coordinator.mjs";
 import { authorizeWorkflowToken, verifyGithubProductionAuthority } from "./production-deployment/github-authority.mjs";
 import { inspectCheckedNativePreflight } from "./production-deployment/checked-native-bundle.mjs";
@@ -233,12 +234,10 @@ test("the host verifies current GitHub authority independently and refuses a cha
     if (path.endsWith(SOURCE_REPOSITORIES[name])) return { ...identity(name), owner: { id: 8996309 }, private: name !== "frontend" };
     const source = f.candidate.sources[name];
     if (path.endsWith("/branches/main")) return { name: "main", protected: true, commit: { sha: name === "course" && staleCourse ? rev("e") : source.commit } };
-    if (path.includes("/ci.yml/runs?")) return { total_count: 1, workflow_runs: [{ ...candidate, id: Number(source.ciRunId),
-      event: "push", path: ".github/workflows/ci.yml", head_sha: source.commit, repository: identity(name), head_repository: identity(name) }] };
-    if (path.includes("/jobs?")) {
-      const jobs = REQUIRED_SOURCE_JOBS[name].map(job => ({ name: job, status: "completed", conclusion: "success" }));
-      return { total_count: jobs.length, jobs };
-    }
+    if (path.includes("/ci.yml/runs?")) return { total_count: 1, workflow_runs: [{ ...candidate, name: "CI", id: Number(source.ciRunId),
+      event: "push", path: ".github/workflows/ci.yml", head_sha: source.commit, triggering_actor: { id: 8996309 },
+      repository: identity(name), head_repository: identity(name) }] };
+    if (path.includes("/jobs?")) return sourceCiJobListing(name, source.ciRunId, source.commit);
     if (path.includes("/contents/")) return { type: "file", encoding: "base64", size: ci.length, content: ci.toString("base64") };
     assert.fail(path);
   };

@@ -14,7 +14,7 @@ import { getReviewSubject, reviewPath } from "@/lib/staging-review/session";
 
 export const dynamic = "force-dynamic";
 export const metadata = {
-  title: "Staging discussion",
+  title: "Staging course post",
   robots: { index: false, follow: false },
 };
 
@@ -55,14 +55,16 @@ export default async function DiscussionPage({
       </Link>
       {discussion ? (
         <>
-          <h1 className="font-heading text-4xl">Discussion</h1>
+          <h1 className="font-heading text-4xl">
+            {discussion.post.title ?? "Course post"}
+          </h1>
           <article className="space-y-2 rounded-2xl border border-lh-line p-4 sm:p-5">
             <p className="font-semibold">{discussion.post.author}</p>
             <ReviewContent
               body={discussion.post.body}
               postId={postId}
-              canEdit={!discussion.post.locked}
-              canDelete={postId !== process.env.STAGING_REVIEW_MEDIA_POST}
+              canEdit={false}
+              canDelete={false}
             />
             <ReviewReaction
               postId={postId}
@@ -74,22 +76,22 @@ export default async function DiscussionPage({
           {process.env.STAGING_REVIEW_MEDIA_OWNED_POSTS === "true" && (
             <DiscussionMedia
               postId={postId}
-              own
-              writes
+              own={false}
+              writes={false}
               locked={discussion.post.locked}
               apiBase={`${reviewPath}/community/attachments/${postId}`}
             />
           )}
           <section className="grid gap-4" aria-labelledby="discussion-replies">
             <h2 id="discussion-replies" className="font-heading text-3xl">
-              Replies
+              Comments
             </h2>
             {after && (
               <Link
                 className="underline"
                 href={`${discussionPath}#discussion-replies`}
               >
-                Newest replies
+                Newest comments
               </Link>
             )}
             {discussion.comments.length ? (
@@ -112,18 +114,18 @@ export default async function DiscussionPage({
                 ))}
               </ul>
             ) : (
-              <p>{after ? "No older replies." : "No replies yet."}</p>
+              <p>{after ? "No older comments." : "No comments yet."}</p>
             )}
             {discussion.next && (
               <Link
                 className="underline"
                 href={`${discussionPath}?after=${discussion.next}#discussion-replies`}
               >
-                Older replies
+                Older comments
               </Link>
             )}
             {discussion.post.locked ? (
-              <p>This discussion is locked.</p>
+              <p>Comments are disabled.</p>
             ) : (
               <ReviewDiscussionForm
                 postId={postId}
@@ -134,7 +136,7 @@ export default async function DiscussionPage({
         </>
       ) : (
         <p role="status">
-          This discussion is temporarily unavailable. Reload to try again.
+          This post is temporarily unavailable. Reload to try again.
         </p>
       )}
     </main>

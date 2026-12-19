@@ -30,6 +30,7 @@ export function createMediaBindingFixture({
   workerDatabaseUrl,
   bucket,
   memberKey,
+  editorKey,
   signedOrigin,
 }) {
   const directory = mkdtempSync(
@@ -257,6 +258,7 @@ host all postgres all scram-sha-256
               COURSE_API_BASE_URL: "http://127.0.0.1:4109",
               COMMUNITY_READER_JWT_CURRENT_SECRET:
                 "synthetic-isolated-community-workload-reader-key",
+              COMMUNITY_ADMIN_JWT_CURRENT_SECRET: editorKey,
               COMMUNITY_MEMBER_JWT_CURRENT_SECRET: memberKey,
             },
             init: true,

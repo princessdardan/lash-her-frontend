@@ -3,7 +3,19 @@ import addFormats from "ajv-formats";
 import document from "../../../contracts/api-integration/v1/boundary-contracts.json";
 import type { components } from "@/lib/api-integration/generated/boundaries";
 
-type Schemas = components["schemas"];
+// The released v1 bundle is immutable. Community now accepts one of two
+// disjoint administrator capabilities, selected by the route.
+type Legacy = components["schemas"];
+type Schemas = Omit<Legacy, "CommunityAdminClaims"> & {
+  CommunityAdminClaims: Omit<Legacy["CommunityAdminClaims"], "capabilities"> & {
+    capabilities: ["community-moderator" | "community-editor"];
+  };
+};
+const schemas = structuredClone(document.components.schemas);
+Object.assign(schemas.CommunityAdminClaims.properties.capabilities, {
+  maxItems: 1,
+  items: { type: "string", enum: ["community-moderator", "community-editor"] },
+});
 type Claims =
   | "CourseLearnerClaims"
   | "CommunityMemberClaims"
@@ -17,10 +29,7 @@ const ajv = new Ajv2020({
 });
 addFormats(ajv);
 const validators = Object.fromEntries(
-  Object.entries(document.components.schemas).map(([name, schema]) => [
-    name,
-    ajv.compile(schema),
-  ]),
+  Object.entries(schemas).map(([name, schema]) => [name, ajv.compile(schema)]),
 );
 
 export function parseBoundary<N extends keyof Schemas>(

@@ -9,7 +9,7 @@ import { useCommunityResource } from "./use-community-resource";
 type List =
   paths["/v1/discussions/{postId}/media"]["get"]["responses"][200]["content"]["application/json"];
 type Upload =
-  paths["/v1/discussions/{postId}/media"]["post"]["responses"][201]["content"]["application/json"];
+  paths["/v1/admin/discussions/{postId}/media"]["post"]["responses"][201]["content"]["application/json"];
 type View =
   paths["/v1/media/{mediaId}/view"]["get"]["responses"][200]["content"]["application/json"];
 const limit = 10 * 1024 * 1024;
@@ -29,7 +29,13 @@ function storageUrl(value: string) {
   return url.href;
 }
 
-function ProcessedImage({ image, apiBase }: { image: List["images"][number]; apiBase: string }) {
+function ProcessedImage({
+  image,
+  apiBase,
+}: {
+  image: List["images"][number];
+  apiBase: string;
+}) {
   const { data, error, refresh } = useCommunityResource<View>(
     mediaPath(apiBase, image.id) + "/view",
   );
@@ -84,10 +90,14 @@ export function DiscussionMedia({
   apiBase?: string;
 }) {
   const path = `${apiBase}/discussions/${postId}/media`;
-  const { data, error, refresh } = useCommunityResource<List>(path, apiBase === "/api/community" ? true : 3000);
+  const { data, error, refresh } = useCommunityResource<List>(
+    path,
+    apiBase === "/api/community" ? true : 3000,
+  );
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
-  const canUpload = own && writes && !locked;
+  const canUpload =
+    apiBase === "/api/admin/community/editor" && own && writes && !locked;
   const slotCount =
     data?.images.filter((image) => image.status !== "rejected").length ?? 0;
 
@@ -210,7 +220,7 @@ export function DiscussionMedia({
                   Finish upload
                 </Button>
               )}
-              {own && writes && (
+              {own && writes && apiBase === "/api/admin/community/editor" && (
                 <Button
                   type="button"
                   size="sm"
@@ -247,8 +257,7 @@ export function DiscussionMedia({
             />
           </label>
           <p id="discussion-image-limits" className="text-sm">
-            Up to five JPEG, PNG, or WebP images per discussion. 10 MB per
-            image.
+            Up to five JPEG, PNG, or WebP images per post. 10 MB per image.
           </p>
           <Button type="submit" size="sm" disabled={busy}>
             Upload images

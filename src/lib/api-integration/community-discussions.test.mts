@@ -97,10 +97,7 @@ interface RequestOverrides {
 const projectRoot = new URL("../../../", import.meta.url);
 const document: ContractDocument = JSON.parse(
   readFileSync(
-    new URL(
-      "contracts/api-integration/p2-candidate/community-api.json",
-      projectRoot,
-    ),
+    new URL("contracts/api-integration/p2-candidate/community-api.json", projectRoot),
     "utf8",
   ),
 );
@@ -146,10 +143,14 @@ replace("next/headers", {
 replace("@/lib/admin/auth", {
   requirePermission: async (permission: string) => {
     state.auth++;
-    assert.equal(permission, "community:moderate");
+    assert(["community:moderate", "courses:edit"].includes(permission));
     if (state.adminError) throw new AdminAuthError(state.adminError);
     return {
-      user: { id: state.adminId, role: state.adminRole, status: state.adminStatus },
+      user: {
+        id: state.adminId,
+        role: state.adminRole,
+        status: state.adminStatus,
+      },
       ...(state.developer ? { developerMode: {} } : {}),
     };
   },
@@ -314,6 +315,7 @@ for (const filename of [
       .replace(/\/route\.ts$/u, "")
       .replace(/\[([^\]]+)\]/gu, "{$1}");
   const contract = path
+    .replace("/api/admin/community/editor", "/v1/admin")
     .replace("/api/admin/community", "/v1/moderation")
     .replace("/api/community", "/v1");
   for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"] as const) {
@@ -333,13 +335,15 @@ for (const filename of [
       execute: exported[method],
       success,
       payload:
-        method === "DELETE"
-          ? {}
-          : specification.requestBody
-            ? sampleObject(
-                specification.requestBody.content["application/json"].schema,
-              )
-            : undefined,
+        method === "PATCH" && contract === "/v1/admin/discussions/{postId}"
+          ? { locked: true }
+          : method === "DELETE"
+            ? {}
+            : specification.requestBody
+              ? sampleObject(
+                  specification.requestBody.content["application/json"].schema,
+                )
+              : undefined,
       response: sampleObject(
         specification.responses[success].content["application/json"].schema,
       ),
@@ -355,11 +359,14 @@ const operation = (path: string, method: HttpMethod) => {
   return op;
 };
 const feed = operation("/api/community/spaces/{courseId}/posts", "GET");
-const post = operation(feed.path, "POST");
+const post = operation("/api/community/spaces/{courseId}/chat", "POST");
 const reports = operation("/api/admin/community/reports", "GET");
 const moderate = operation("/api/admin/community/actions", "POST");
 const remove = operation("/api/community/content/{contentId}", "DELETE");
-const reserveImage = operation("/api/community/discussions/{postId}/media", "POST");
+const reserveImage = operation(
+  "/api/admin/community/editor/discussions/{postId}/media",
+  "POST",
+);
 function request(op: Operation, extra: RequestOverrides = {}) {
   const path = materialize(op.path);
   const headers = {
@@ -387,11 +394,16 @@ function resourceId(name: string) {
   return name === "memberId" ? second : first;
 }
 function materialize(path: string) {
-  return path.replace(/\{([^}]+)\}/gu, (_match, name: string) => resourceId(name));
+  return path.replace(/\{([^}]+)\}/gu, (_match, name: string) =>
+    resourceId(name),
+  );
 }
 function invoke(op: Operation, extra?: RequestOverrides) {
   const params = Object.fromEntries(
-    [...op.path.matchAll(/\{([^}]+)\}/gu)].map((match) => [match[1], resourceId(match[1])]),
+    [...op.path.matchAll(/\{([^}]+)\}/gu)].map((match) => [
+      match[1],
+      resourceId(match[1]),
+    ]),
   );
   return op.execute(request(op, extra), { params: Promise.resolve(params) });
 }
@@ -446,7 +458,7 @@ function signedClaims(call: FetchCall, secret: string) {
 }
 
 test("every explicit Community route forwards its contract and correct actor profile", async (t) => {
-  assert.equal(operations.length, 26);
+  assert.equal(operations.length, 42);
   for (const op of operations) {
     await t.test(op.method + " " + op.path, async () => {
       state.calls.length = 0;
@@ -491,7 +503,10 @@ test("every explicit Community route forwards its contract and correct actor pro
       assert.equal(call.options.cache, "no-store");
       assert.equal(call.options.redirect, "manual");
       const headers = new Headers(call.options.headers);
-      assert.equal(headers.get("x-lash-workload-token"), "synthetic.workload.proof");
+      assert.equal(
+        headers.get("x-lash-workload-token"),
+        "synthetic.workload.proof",
+      );
       assert.equal(headers.get("x-lash-community-application"), "1");
       for (const name of [
         "cookie",
@@ -499,7 +514,8 @@ test("every explicit Community route forwards its contract and correct actor pro
         "x-lash-staging-review-discussions",
         "x-lash-staging-review-media",
         "x-lash-staging-review-notifications",
-      ]) assert.equal(headers.get(name), null);
+      ])
+        assert.equal(headers.get(name), null);
       const claims = signedClaims(call, op.admin ? adminKey : memberKey);
       assert.equal(claims.iss, "lash-her-frontend");
       assert.equal(
@@ -509,7 +525,11 @@ test("every explicit Community route forwards its contract and correct actor pro
       assert.equal(claims.sub, op.admin ? state.adminId : state.memberId);
       assert.equal(claims.exp - claims.iat, 300);
       if (op.admin)
-        assert.deepEqual(claims.capabilities, ["community-moderator"]);
+        assert.deepEqual(claims.capabilities, [
+          op.contract.startsWith("/v1/admin/")
+            ? "community-editor"
+            : "community-moderator",
+        ]);
       else assert.equal(claims.capabilities, undefined);
       if (op.method === "DELETE") assert.equal(call.options.body, undefined);
       else if (op.payload)
@@ -572,6 +592,21 @@ test("missing, expired and suspended member sessions stop before gateway proof",
   await failure(await invoke(feed), 401, "sign_in_required");
   assert.equal(state.issued, 1);
   assert.equal(state.proofs, 0);
+  assert.equal(state.calls.length, 0);
+});
+
+test("publishing requires course editing access and a verified active staff account", async () => {
+  const publish = operation(
+    "/api/admin/community/editor/spaces/{courseId}/posts",
+    "POST",
+  );
+  for (const role of ["employee", "admin"] as const) {
+    state.adminRole = role;
+    await failure(await invoke(publish), 403, "forbidden");
+  }
+  state.adminRole = "owner";
+  state.developer = true;
+  await failure(await invoke(publish), 403, "forbidden");
   assert.equal(state.calls.length, 0);
 });
 

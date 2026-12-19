@@ -1,4 +1,15 @@
-import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_OPERATOR_ID, SOURCE_WORKFLOW, REQUIRED_SOURCE_JOBS } from "./source-policy.mjs";
+import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_OPERATOR_ID, SOURCE_WORKFLOW,
+  REQUIRED_SOURCE_JOBS, SKIPPED_SIGNED_API_JOBS } from "./source-policy.mjs";
+
+export function sourceCiJobListing(service, runId, sha, attempt = 1) {
+  const required = REQUIRED_SOURCE_JOBS[service];
+  const skipped = service === "frontend" ? [] : SKIPPED_SIGNED_API_JOBS;
+  const jobs = [...required, ...skipped].map(name => ({
+    name, status: "completed", conclusion: required.includes(name) ? "success" : "skipped",
+    run_id: Number(runId), run_attempt: attempt, workflow_name: "CI", head_branch: "main", head_sha: sha,
+  }));
+  return { total_count: jobs.length, jobs };
+}
 
 export function sourceFixture({ revisions = undefined, contractManifestSha256 = `sha256:${"b".repeat(64)}`,
   phase2ContractManifestSha256 = `sha256:${"c".repeat(64)}` } = {}) {
@@ -17,11 +28,11 @@ export function sourceFixture({ revisions = undefined, contractManifestSha256 = 
     const workflow = Buffer.from(`name: CI\n# ${repository}\n`);
     responses.set(`/repos/${repository}`, { full_name: repository, id: Number(repositoryId), owner: { id: Number(SOURCE_OPERATOR_ID) }, private: name !== "frontend" });
     responses.set(`/repos/${repository}/branches/main`, { name: "main", protected: name === "frontend", commit: { sha: sourceSha } });
-    responses.set(`/repos/${repository}/actions/workflows/ci.yml/runs?branch=main&head_sha=${sourceSha}&per_page=100`, { total_count: 1, workflow_runs: [{ id: Number(ciRunId), run_number: 8, run_attempt: 1,
+    responses.set(`/repos/${repository}/actions/workflows/ci.yml/runs?branch=main&head_sha=${sourceSha}&per_page=100`, { total_count: 1, workflow_runs: [{ name: "CI", id: Number(ciRunId), run_number: 8, run_attempt: 1,
       path: ".github/workflows/ci.yml", head_sha: sourceSha, head_branch: "main", event: "push", status: "completed", conclusion: "success",
+      actor: { id: Number(SOURCE_OPERATOR_ID) }, triggering_actor: { id: Number(SOURCE_OPERATOR_ID) },
       repository: { full_name: repository, id: Number(repositoryId) }, head_repository: { full_name: repository, id: Number(repositoryId) } }] });
-    responses.set(`/repos/${repository}/actions/runs/${ciRunId}/attempts/1/jobs?per_page=100`, { total_count: REQUIRED_SOURCE_JOBS[name].length,
-      jobs: REQUIRED_SOURCE_JOBS[name].map((name) => ({ name, status: "completed", conclusion: "success" })) });
+    responses.set(`/repos/${repository}/actions/runs/${ciRunId}/attempts/1/jobs?per_page=100`, sourceCiJobListing(name, ciRunId, sourceSha));
     responses.set(`/repos/${repository}/contents/.github/workflows/ci.yml?ref=${sourceSha}`, { type: "file", encoding: "base64", size: workflow.length,
       content: workflow.toString("base64"), sha: "c".repeat(40) });
   }

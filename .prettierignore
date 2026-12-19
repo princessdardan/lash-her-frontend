@@ -4,5 +4,6 @@ vendor/security/**
 # Preserve exact upstream contract bytes, generated types and release evidence.
 contracts/api-integration/**
 src/lib/api-integration/generated/**
+src/lib/api-integration/candidate-generated/**
 ops/**
 docs/api-integration/baselines/**

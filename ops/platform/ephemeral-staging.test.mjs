@@ -14,7 +14,8 @@ import { candidateArtifact, candidateEvent, creationPlan, readSettings, reposito
 import { assertDeployment, deployFrontend, verifyVercelProject } from "./ephemeral-staging/vercel.mjs";
 import { exchangeVercelToken } from "./ephemeral-staging/vercel-oidc.mjs";
 import { run as runStaging } from "./ephemeral-staging/run.mjs";
-import { REQUIRED_SOURCE_JOBS, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
+import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
+import { sourceCiJobListing } from "./release-inputs.fixture.mjs";
 import { VERCEL_PROJECT_BINDINGS } from "../../src/lib/env/application-environment.mjs";
 
 const digest = char => char.repeat(64);
@@ -104,11 +105,11 @@ function verificationFixture(t, options = {}) {
     const repo = identity(name), sha = revisions[name];
     if (path.endsWith(SOURCE_REPOSITORIES[name])) return { ...repo, owner: { id: 8996309 }, private: name !== "frontend" };
     if (path.endsWith("branches/main")) return { name: "main", protected: true, commit: { sha: options.stale === name ? commit("f") : sha } };
-    if (path.includes("workflows/ci.yml/runs?")) return { total_count: 1, workflow_runs: [{ ...canonical(), id: ids[name], head_sha: sha,
+    if (path.includes("workflows/ci.yml/runs?")) return { total_count: 1, workflow_runs: [{ ...canonical(), name: "CI", id: ids[name], head_sha: sha,
       event: "push", path: ".github/workflows/ci.yml", repository: repo, head_repository: repo,
       run_number: 1, run_attempt: options.newAttempt === name ? 2 : 1 }] };
     if (path.includes("/jobs?")) {
-      const jobs = REQUIRED_SOURCE_JOBS[name].map(name => ({ name, status: "completed", conclusion: "success" }));
+      const { jobs } = sourceCiJobListing(name, ids[name], sha);
       if (options.missingJob === name) jobs.pop();
       return { total_count: jobs.length, jobs };
     }
@@ -185,7 +186,8 @@ test("reject untrusted event, stale or missing required CI, expired evidence and
     [{ run: { actor: { id: 11111 } } }, /actor differs/],
     [{ run: { updated_at: new Date(Date.now() - 4 * 3600_000).toISOString() } }, /Recent candidate run/],
     [{ stale: "course" }, /source head mismatch/],
-    [{ newAttempt: "community" }, /identity is no longer current/],
+    [{ newAttempt: "community" }, /community current CI run must pass/],
+    [{ newAttempt: "frontend" }, /identity is no longer current/],
     [{ missingJob: "course" }, /required jobs/],
     [{ wrongSignature: true }, /Exact artifact workflow run and attempt/],
     [{ mutate: value => ({ ...value, releaseId: "p1-3100-1" }) }, /qualified staging candidate/],

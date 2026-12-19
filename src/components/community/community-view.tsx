@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type FormEvent } from "react";
+import { useRef, useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import {
   communityFetch,
@@ -19,6 +19,8 @@ import { CommunityNotificationsLink } from "./community-notifications";
 import { DiscussionMedia } from "./discussion-media";
 import { useCommunityResource } from "./use-community-resource";
 
+import { DiscussionMessage, TextForm, PostForm } from "./course-message";
+import { CourseChat } from "./course-chat";
 const api = "/api/community";
 const linkClass = "underline underline-offset-4";
 const panelClass =
@@ -26,60 +28,11 @@ const panelClass =
 const inputClass =
   "w-full rounded-md border border-lh-shadow/25 bg-background p-3";
 
-type Message =
-  CommunityFeed["posts"][number] | CommunityThread["comments"][number];
-type CreatedDiscussion =
-  paths["/v1/spaces/{courseId}/posts"]["post"]["responses"][201]["content"]["application/json"];
+const editorHome = "/admin/community";
 type Scope =
   | { courseId: string; postId?: never }
   | { postId: string; courseId?: never }
   | { courseId?: never; postId?: never };
-
-function TextForm({
-  label,
-  button,
-  max,
-  initial,
-  onSubmit,
-}: {
-  label: string;
-  button: string;
-  max: number;
-  initial?: string;
-  onSubmit: (value: string) => Promise<boolean>;
-}) {
-  const [busy, setBusy] = useState(false);
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const value = String(new FormData(form).get("text") ?? "").trim();
-    if (!value) return;
-    setBusy(true);
-    try {
-      if (await onSubmit(value)) form.reset();
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <form className="space-y-2" onSubmit={send}>
-      <label className="block space-y-2">
-        <span>{label}</span>
-        <textarea
-          className={inputClass}
-          name="text"
-          rows={3}
-          maxLength={max}
-          required
-          defaultValue={initial}
-        />
-      </label>
-      <Button type="submit" size="sm" disabled={busy}>
-        {button}
-      </Button>
-    </form>
-  );
-}
 
 function DisplayNameForm({
   writes,
@@ -112,142 +65,10 @@ function DisplayNameForm({
         }}
       />
       <p className="text-sm">
-        Members who share a course can see your display name.
+        Your display name appears in shared courses and on your replies in
+        global chat.
       </p>
     </div>
-  );
-}
-
-function DiscussionMessage({
-  message,
-  writes,
-  mutate,
-  inFeed,
-}: {
-  message: Message;
-  writes: boolean;
-  inFeed?: boolean;
-  mutate: (
-    suffix: string,
-    method: "POST" | "PUT" | "PATCH" | "DELETE",
-    body: object,
-  ) => Promise<boolean>;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [reporting, setReporting] = useState(false);
-  const post = "reactionCount" in message ? message : undefined;
-  const resource = `/content/${message.id}`;
-  return (
-    <article className={panelClass}>
-      <div className="flex flex-wrap gap-3 text-sm">
-        <strong>{message.author}</strong>
-        <time dateTime={message.createdAt}>
-          {new Date(message.createdAt).toLocaleDateString("en-CA")}
-        </time>
-        {post?.pinned && <span>Pinned</span>}
-        {post?.locked && <span>Locked</span>}
-      </div>
-      <p className="whitespace-pre-wrap break-words">{message.body}</p>
-      <div className="flex flex-wrap items-center gap-3">
-        {inFeed && (
-          <Link
-            prefetch={false}
-            className={linkClass}
-            href={discussionHref(message.id)}
-          >
-            Open discussion
-          </Link>
-        )}
-        {post && (
-          <span className="text-sm">
-            {post.reactionCount}{" "}
-            {post.reactionCount === 1 ? "reaction" : "reactions"}
-          </span>
-        )}
-        {post && writes && !post.locked && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            aria-pressed={post.reacted}
-            onClick={() =>
-              void mutate(`/discussions/${post.id}/reaction`, "PUT", {
-                active: !post.reacted,
-              })
-            }
-          >
-            {post.reacted ? "Remove like" : "Like"}
-          </Button>
-        )}
-        {writes && message.mine && (
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setEditing(!editing)}
-              aria-expanded={editing}
-            >
-              Edit
-            </Button>
-            <details>
-              <summary className="cursor-pointer underline underline-offset-4">
-                Delete
-              </summary>
-              <p className="py-2 text-sm">
-                Delete this message from the discussion?
-              </p>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={() => void mutate(resource, "DELETE", {})}
-              >
-                Confirm delete
-              </Button>
-            </details>
-          </>
-        )}
-        {writes && !message.mine && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setReporting(!reporting)}
-            aria-expanded={reporting}
-          >
-            Report
-          </Button>
-        )}
-      </div>
-      {editing && (
-        <TextForm
-          label="Edit message"
-          button="Save changes"
-          max={4000}
-          initial={message.body}
-          onSubmit={async (body) => {
-            const saved = await mutate(resource, "PATCH", { body });
-            if (saved) setEditing(false);
-            return saved;
-          }}
-        />
-      )}
-      {reporting && (
-        <TextForm
-          label="Report reason"
-          button="Send report"
-          max={500}
-          onSubmit={async (reason) => {
-            const saved = await mutate(`${resource}/reports`, "POST", {
-              reason,
-            });
-            if (saved) setReporting(false);
-            return saved;
-          }}
-        />
-      )}
-    </article>
   );
 }
 
@@ -256,23 +77,65 @@ export function CommunityView({
   writes,
   mediaEnabled = false,
   academyEnabled,
+  editor = false,
+  globalChat = false,
+  readKey,
 }: {
   scope: Scope;
   writes: boolean;
   mediaEnabled?: boolean;
   academyEnabled: boolean;
+  editor?: boolean;
+  globalChat?: boolean;
+  readKey?: string;
 }) {
   const { courseId, postId } = scope;
-  const suffix = courseId
-    ? `/spaces/${courseId}/posts`
-    : postId
-      ? `/discussions/${postId}`
-      : "/spaces";
-  const returnTo = courseId
-    ? communityHref(courseId)
-    : postId
-      ? discussionHref(postId)
-      : "/community";
+  const api = editor ? "/api/admin/community/editor" : "/api/community";
+  const courseLink = (id: string) =>
+    editor ? `${editorHome}?courseId=${id}` : communityHref(id);
+  const [chat, setChat] = useState(false);
+  const [seen, setSeen] = useState(0);
+  useEffect(() => {
+    if (!readKey) return;
+    function restore() {
+      try {
+        setSeen(Number(window.localStorage.getItem(readKey!)) || 0);
+      } catch {
+        /* Storage is optional. */
+      }
+    }
+    restore();
+    window.addEventListener("storage", restore);
+    return () => window.removeEventListener("storage", restore);
+  }, [readKey]);
+  const markSeen = useCallback(
+    (position: number) => {
+      setSeen((last) => Math.max(last, position));
+      if (readKey && position)
+        try {
+          if (Number(window.localStorage.getItem(readKey)) < position)
+            window.localStorage.setItem(readKey, String(position));
+        } catch {
+          /* Preserve the in-memory marker when private storage is blocked. */
+        }
+    },
+    [readKey],
+  );
+  const globalLink = editor ? editorHome + "?global=1" : "/community/global";
+  const suffix = globalChat
+    ? "/global/threads"
+    : courseId
+      ? `/spaces/${courseId}/posts`
+      : postId
+        ? `/discussions/${postId}`
+        : "/spaces";
+  const returnTo = globalChat
+    ? "/community/global"
+    : courseId
+      ? communityHref(courseId)
+      : postId
+        ? discussionHref(postId)
+        : "/community";
   const [cursors, setCursors] = useState<string[]>([]);
   const after = cursors.at(-1);
   const [search, setSearch] = useState("");
@@ -287,7 +150,12 @@ export function CommunityView({
   if (search) query.set("search", search);
   const { data, error, refresh } = useCommunityResource<
     CommunitySpaces | CommunityFeed | CommunityThread
-  >(api + suffix + (query.size ? `?${query}` : ""), true);
+  >(
+    api + suffix + (query.size ? `?${query}` : ""),
+    globalChat || postId ? 5000 : true,
+  );
+  const isGlobal =
+    globalChat || Boolean(data && "space" in data && data.space.global);
 
   function changePage(nextCursors: string[]) {
     setCursors(nextCursors);
@@ -304,6 +172,17 @@ export function CommunityView({
     try {
       const result = await communityFetch<T>(api + path, { method, body });
       onSaved?.(result);
+      if (
+        editor &&
+        method === "DELETE" &&
+        postId &&
+        path === `/content/${postId}` &&
+        data &&
+        "space" in data
+      ) {
+        window.location.assign(courseLink(data.space.courseId));
+        return true;
+      }
       setNotice(path.endsWith("/reports") ? "Report sent." : "Changes saved.");
       refresh();
       return true;
@@ -332,12 +211,17 @@ export function CommunityView({
           </Link>
         )}
         {returnTo !== "/community" && (
-          <Link className={linkClass} href="/community">
+          <Link className={linkClass} href={editor ? editorHome : "/community"}>
             Community
           </Link>
         )}
-        <CommunityNotificationsLink />
-        {data && "space" in data && (
+        {!globalChat && (
+          <Link className={linkClass} href={globalLink}>
+            Global chat
+          </Link>
+        )}
+        {!editor && <CommunityNotificationsLink />}
+        {!editor && !isGlobal && data && "space" in data && (
           <Link
             className={linkClass}
             href={communityMembersHref(data.space.courseId)}
@@ -350,9 +234,9 @@ export function CommunityView({
             Course outline
           </Link>
         )}
-        {data && "post" in data && (
-          <Link className={linkClass} href={communityHref(data.space.courseId)}>
-            Back to discussions
+        {!isGlobal && data && "post" in data && (
+          <Link className={linkClass} href={courseLink(data.space.courseId)}>
+            Back to course community
           </Link>
         )}
       </nav>
@@ -385,12 +269,14 @@ export function CommunityView({
           </p>
           {"spaces" in data && (
             <>
-              <DisplayNameForm
-                writes={writes}
-                save={(displayName) =>
-                  mutate("/profile", "PUT", { displayName })
-                }
-              />
+              {!editor && (
+                <DisplayNameForm
+                  writes={writes}
+                  save={(displayName) =>
+                    mutate("/profile", "PUT", { displayName })
+                  }
+                />
+              )}
               {data.spaces.length ? (
                 <ul className="space-y-3">
                   {data.spaces.map((space) => (
@@ -398,7 +284,7 @@ export function CommunityView({
                       <Link
                         prefetch={false}
                         className={linkClass}
-                        href={communityHref(space.courseId)}
+                        href={courseLink(space.courseId)}
                       >
                         {space.title}
                       </Link>
@@ -410,92 +296,163 @@ export function CommunityView({
               )}
             </>
           )}
-          {"posts" in data && (
+          {"posts" in data && globalChat && (
+            <section aria-label="Global messages" className="space-y-4">
+              <p>
+                Course authors start conversations here. Everyone signed in can
+                read and reply, even without a course.
+              </p>
+              {editor && writes && (
+                <TextForm
+                  label="Message to everyone"
+                  button="Start thread"
+                  max={4000}
+                  onSubmit={(body) =>
+                    mutate(suffix, "POST", { body }, () => setCursors([]))
+                  }
+                />
+              )}
+              {!data.posts.length && <p>No messages yet.</p>}
+              {data.posts.map((post) => (
+                <DiscussionMessage
+                  key={post.id}
+                  message={post}
+                  inFeed
+                  globalThread
+                  editor={editor}
+                  writes={writes}
+                  mutate={mutate}
+                />
+              ))}
+            </section>
+          )}
+          {"posts" in data && !globalChat && (
             <>
-              {writes && (
-                <div className="space-y-3">
-                  <TextForm
-                    label="New discussion"
-                    button="Post discussion"
-                    max={4000}
-                    onSubmit={(body) => {
-                      setPostedId(undefined);
-                      return mutate<CreatedDiscussion>(
-                        suffix,
-                        "POST",
-                        { body },
-                        ({ id }) => setPostedId(id),
+              <div className="flex gap-3 border-b border-lh-line pb-4">
+                <Button
+                  variant={chat ? "outline" : "default"}
+                  aria-pressed={!chat}
+                  onClick={() => setChat(false)}
+                >
+                  Posts
+                </Button>
+                <Button
+                  variant={chat ? "default" : "outline"}
+                  aria-pressed={chat}
+                  onClick={() => setChat(true)}
+                >
+                  Course chat{!chat && data.latestChat > seen ? " · New" : ""}
+                </Button>
+              </div>
+              {chat ? (
+                <CourseChat
+                  api={api}
+                  courseId={data.space.courseId}
+                  writes={writes}
+                  editor={editor}
+                  onSeen={markSeen}
+                />
+              ) : (
+                <>
+                  {editor && writes && (
+                    <>
+                      <PostForm
+                        save={(fields) =>
+                          mutate<{ id: string }>(
+                            suffix,
+                            "POST",
+                            fields,
+                            ({ id }) => {
+                              setPostedId(id);
+                              setSearch("");
+                              setCursors([]);
+                            },
+                          )
+                        }
+                      />
+                      {postedId && (
+                        <Link
+                          className={linkClass}
+                          href={`${editorHome}?postId=${postedId}`}
+                        >
+                          Open published post
+                          {mediaEnabled ? " and add images" : ""}
+                        </Link>
+                      )}
+                    </>
+                  )}
+                  <form
+                    className="flex flex-wrap items-end gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      setCursors([]);
+                      setSearch(
+                        String(
+                          new FormData(event.currentTarget).get("search") ?? "",
+                        ).trim(),
                       );
                     }}
-                  />
-                  {postedId && (
-                    <Link className={linkClass} href={discussionHref(postedId)}>
-                      Open posted discussion
-                    </Link>
+                  >
+                    <label className="min-w-0 flex-1 basis-56">
+                      <span className="block">Search posts</span>
+                      <input
+                        className={inputClass}
+                        maxLength={100}
+                        name="search"
+                        type="search"
+                      />
+                    </label>
+                    <Button type="submit" variant="outline">
+                      Search
+                    </Button>
+                  </form>
+                  {data.posts.length ? (
+                    data.posts.map((post) => (
+                      <DiscussionMessage
+                        editor={editor}
+                        key={post.id}
+                        message={post}
+                        inFeed
+                        writes={writes}
+                        mutate={mutate}
+                      />
+                    ))
+                  ) : (
+                    <p>No posts found.</p>
                   )}
-                </div>
-              )}
-              <form
-                className="flex flex-wrap items-end gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setCursors([]);
-                  setSearch(
-                    String(
-                      new FormData(event.currentTarget).get("search") ?? "",
-                    ).trim(),
-                  );
-                }}
-              >
-                <label className="min-w-0 flex-1 basis-56">
-                  <span className="block">Search discussions</span>
-                  <input
-                    className={inputClass}
-                    maxLength={100}
-                    name="search"
-                    type="search"
-                  />
-                </label>
-                <Button type="submit" variant="outline">
-                  Search
-                </Button>
-              </form>
-              {data.posts.length ? (
-                data.posts.map((post) => (
-                  <DiscussionMessage
-                    key={post.id}
-                    message={post}
-                    inFeed
-                    writes={writes}
-                    mutate={mutate}
-                  />
-                ))
-              ) : (
-                <p>No discussions found.</p>
+                </>
               )}
             </>
           )}
           {"post" in data && (
             <>
               <DiscussionMessage
+                editor={editor}
+                globalThread={isGlobal}
                 key={data.post.id}
                 message={data.post}
                 writes={writes}
                 mutate={mutate}
               />
-              {mediaEnabled && (
+              {mediaEnabled && !isGlobal && (
                 <DiscussionMedia
                   key={`media:${data.post.id}`}
                   postId={data.post.id}
-                  own={data.post.mine}
+                  apiBase={api}
+                  own={editor && data.post.mine}
                   writes={writes}
                   locked={data.post.locked}
                 />
               )}
-              <h2 className="font-heading text-2xl">Replies</h2>
-              {!data.comments.length && <p>No replies yet.</p>}
+              <h2 className="font-heading text-2xl">
+                {isGlobal ? "Thread replies" : "Comments"}
+              </h2>
+              {!data.comments.length && (
+                <p>{isGlobal ? "No replies yet." : "No comments yet."}</p>
+              )}
               {data.comments.map((comment) => (
                 <DiscussionMessage
+                  editor={editor}
                   key={comment.id}
                   message={comment}
                   writes={writes}
@@ -504,8 +461,8 @@ export function CommunityView({
               ))}
               {writes && !data.post.locked && (
                 <TextForm
-                  label="Reply"
-                  button="Post reply"
+                  label={isGlobal ? "Reply to thread" : "Comment"}
+                  button={isGlobal ? "Send reply" : "Post comment"}
                   max={4000}
                   onSubmit={async (body) => {
                     if (pendingReply.current?.body !== body)
@@ -518,16 +475,19 @@ export function CommunityView({
                       "POST",
                       pendingReply.current,
                     );
-                    if (saved) pendingReply.current = undefined;
+                    if (saved) {
+                      pendingReply.current = undefined;
+                      setCursors([]);
+                    }
                     return saved;
                   }}
                 />
               )}
             </>
           )}
-          {(after || data.next) && (
+          {!chat && (after || data.next) && (
             <nav
-              aria-label={postId ? "Reply pages" : "Discussion pages"}
+              aria-label={postId ? "Comment pages" : "Post pages"}
               className="flex flex-wrap gap-3"
             >
               {after && (

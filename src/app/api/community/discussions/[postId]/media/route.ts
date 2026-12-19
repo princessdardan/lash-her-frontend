@@ -8,14 +8,3 @@ export async function GET(
 ) {
   return communityRequest(request, "media", (await context.params).postId);
 }
-
-export async function POST(
-  request: Request,
-  context: { params: Promise<{ postId: string }> },
-) {
-  return communityRequest(
-    request,
-    "reserveImage",
-    (await context.params).postId,
-  );
-}

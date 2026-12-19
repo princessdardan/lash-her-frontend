@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { verifyPublishedPhase2Contracts } from "../../scripts/api-contract-compatibility-review.mjs";
 import { contractManifestHash, phase2ContractManifestBinding } from "./release.mjs";
 import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_OPERATOR_ID, SOURCE_WORKFLOW, SOURCE_CI_WORKFLOW, SOURCE_DISPATCH_TYPE,
-  REQUIRED_SOURCE_JOBS, SOURCE_APPROVAL_MODE, AUTOMATIC_SOURCE_APPROVAL_MODE, assertSourceContext,
+  REQUIRED_SOURCE_JOBS, SKIPPED_SIGNED_API_JOBS, SOURCE_APPROVAL_MODE, AUTOMATIC_SOURCE_APPROVAL_MODE, assertSourceContext,
   isAutomaticSourceEvent, isGithubId, isRevision, sourceBranchFor } from "./source-policy.mjs";
 import { createHash } from "node:crypto";
 const sourceHash = (value) => `sha256:${createHash("sha256").update(value).digest("hex")}`;
@@ -38,6 +38,29 @@ export async function verifyCoordinatorRun(api, context) {
   if (head.name !== context.branch || head.commit?.sha !== context.workflowSha) throw new Error("Current coordinator head required");
 }
 
+function isCanonicalApiPush(run) {
+  return run.name === "CI" && run.event === "push" && run.run_attempt === 1 &&
+    String(run.actor?.id) === SOURCE_OPERATOR_ID && String(run.triggering_actor?.id) === SOURCE_OPERATOR_ID;
+}
+
+function qualifiedJobs(name, run, jobs) {
+  const required = REQUIRED_SOURCE_JOBS[name];
+  // The frontend retains its existing successful job checks. Its coordinator
+  // may be automatic or manually dispatched, independently of the API CI mode.
+  if (name === "frontend") {
+    return required.every(jobName => jobs.filter(job => job?.name === jobName).length === 1) &&
+      jobs.every(job => job?.status === "completed" && job.conclusion === "success");
+  }
+  const expected = new Map([
+    ...required.map(jobName => [jobName, "success"]),
+    ...SKIPPED_SIGNED_API_JOBS.map(jobName => [jobName, "skipped"]),
+  ]);
+  return jobs.length === expected.size && new Set(jobs.map(job => job?.name)).size === expected.size &&
+    jobs.every(job => expected.has(job?.name) && job.conclusion === expected.get(job.name) &&
+      job.status === "completed" && job.run_id === run.id && job.run_attempt === run.run_attempt &&
+      job.workflow_name === run.name && job.head_sha === run.head_sha && job.head_branch === run.head_branch);
+}
+
 // Exact revisions and current successful CI are required even when native
 // branch protections are unavailable. Record protection without requiring it.
 export async function inspectSourceRevisions({ branch, revisions, api, automatic = false, frontendOnly = false }) {
@@ -58,11 +81,11 @@ export async function inspectSourceRevisions({ branch, revisions, api, automatic
     if (!Number.isSafeInteger(run?.id) || run.id < 1 || !Number.isSafeInteger(run.run_number) || run.run_number < 1 ||
         !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1 || run.path !== SOURCE_CI_WORKFLOW || run.head_sha !== sha || run.head_branch !== sourceBranch ||
         !isSourceRepository(run.repository, name) || !isSourceRepository(run.head_repository, name) ||
-        !["push", "workflow_dispatch"].includes(run.event) || run.status !== "completed" || run.conclusion !== "success") throw new Error(`${name} current CI run must pass`);
+        (name === "frontend" ? !["push", "workflow_dispatch"].includes(run.event) : !isCanonicalApiPush(run)) ||
+        run.status !== "completed" || run.conclusion !== "success") throw new Error(`${name} current CI run must pass`);
     const jobs = await api(`/repos/${repository}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
     if (!Array.isArray(jobs.jobs) || jobs.total_count !== jobs.jobs.length || jobs.total_count > 100 ||
-        !REQUIRED_SOURCE_JOBS[name].every((required) => jobs.jobs.filter((job) => job.name === required).length === 1) ||
-        !jobs.jobs.every((job) => job.status === "completed" && job.conclusion === "success")) throw new Error(`${name} required jobs must all pass`);
+        !qualifiedJobs(name, run, jobs.jobs)) throw new Error(`${name} required jobs must all pass`);
     const workflow = await api(`/repos/${repository}/contents/.github/workflows/ci.yml?ref=${sha}`);
     if (workflow.type !== "file" || workflow.encoding !== "base64" || !Number.isSafeInteger(workflow.size) || workflow.size < 1 || workflow.size > 262_144 || typeof workflow.content !== "string") throw new Error("Pinned CI workflow required");
     const encoded = workflow.content.replace(/\n/gu, ""), bytes = Buffer.from(encoded, "base64");

@@ -11,11 +11,13 @@ export const PRIVATE_QUALIFICATION_WORKFLOW = ".github/workflows/private-release
 export const PRIVATE_FRONTEND_WORKFLOW = ".github/workflows/frontend-release-images.yml";
 export const PRIVATE_QUALIFICATION_APPROVAL = "private-operator-dispatch";
 export const SOURCE_DISPATCH_TYPE = "source-ci-passed";
+const signedApiJobs = Object.freeze(["quality", "postgres", "containers", "trusted-containers", "attest-private-platform-images"]);
+export const SKIPPED_SIGNED_API_JOBS = Object.freeze(["private-registry-seed", "unprivileged-containers"]);
 export const REQUIRED_SOURCE_JOBS = Object.freeze({
   frontend: ["frontend-operator-migrations", "gateway-and-platform", "application-scope", "quality-and-unit", "database",
     "audit", "build", "browser", "browser (chromium)", "browser (firefox)", "browser (webkit)"],
-  course: ["quality", "postgres", "containers"],
-  community: ["quality", "postgres", "containers"],
+  course: signedApiJobs,
+  community: signedApiJobs,
 });
 export const isRevision = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value) && !/^0+$/u.test(value);
 
