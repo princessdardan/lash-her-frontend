@@ -1126,9 +1126,9 @@ test("Docker child failure output is retained privately outside disposable check
 
 test("CI uploads only the fixed private failure directory and wrapper receipt for three days", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  assert.match(workflow, /Retain private owned fixture failure diagnostics\n\s+if: failure\(\)\n\s+uses: actions\/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f/u);
+  assert.match(workflow, /Retain private owned fixture failure diagnostics\n\s+if: \$\{\{ failure\(\) && needs\.application-scope\.outputs\.owned_migration != 'false' \}\}\n\s+uses: actions\/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f/u);
   const step = parse(workflow).jobs["frontend-operator-migrations"].steps.find(step => step.name === "Retain private owned fixture failure diagnostics");
-  assert.equal(step.if, "failure()");
+  assert.equal(step.if, "${{ failure() && needs.application-scope.outputs.owned_migration != 'false' }}");
   assert.equal(step.with.name, "p2-owned-fixture-failure-${{ github.event.pull_request.head.sha || github.sha }}");
   assert.deepEqual(step.with.path.trim().split(/\r?\n/u), ["${{ runner.temp }}/p2-owned-fixture-failure/", "${{ runner.temp }}/p2-platform-postgres18.json",
     "${{ runner.temp }}/p2-identity-recovery-lifecycle-postgres18.json"]);

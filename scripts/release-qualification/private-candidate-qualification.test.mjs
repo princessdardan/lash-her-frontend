@@ -1,3 +1,4 @@
+import { frontendMigrationFailure, runOwnedFrontendMigrationCommand } from "./run-private-qualification.mjs";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -85,6 +86,14 @@ test("the frontend publisher is disabled by default and builds only the two publ
     assert.ok(names.indexOf(name) < names.indexOf("Verify the native runtime and enforce HIGH/CRITICAL scan"));
   }
   assert.match(job.steps.find(step => step.id === "image").if, /source-image\.outputs\.id == ''/u);
+  const verifier = job.steps.find(step => step.name === "Install the locked migration verifier dependencies");
+  assert.equal(verifier.if, "github.event_name == 'workflow_run'");
+  assert.ok(verifier.run.includes('cp ops/platform/frontend-migration-deps/package{,-lock}.json'));
+  assert.ok(verifier.run.includes('npm ci --prefix "$verifier" --ignore-scripts'));
+  assert.ok(verifier.run.includes('import("./scripts/release-qualification/tested-frontend-image.mjs")'));
+  assert.ok(verifier.run.includes('import("./scripts/release-qualification/select-gateway-reuse.mjs")'));
+  assert.ok(names.indexOf("Verify signed frontend main and exact successful CI") < names.indexOf(verifier.name));
+  assert.ok(names.indexOf(verifier.name) < names.indexOf("Select the exact upstream tested OCI archive"));
   assert.match(job.steps.at(-1).with["subject-digest"], /steps\.tested\.outputs\.digest/u);
 });
 
@@ -230,4 +239,23 @@ test("the isolated Docker socket must match the setup action output and live und
   const symlink = join(directory, "alias");
   symlinkSync(file, symlink);
   assert.throws(() => qualificationDockerHost({ ...env, DOCKER_HOST: symlink, PRIVATE_QUALIFICATION_DOCKER_SOCKET: symlink }));
+});
+
+
+test("frontend migration diagnostics emit only bounded owned fixture checkpoints", () => {
+  const known = { status: "OWNED_FRONTEND_MIGRATION_FAILED", providerTouched: false,
+    phase: "customer-lifecycle-owned-database", fixtureDetail: "ignored synthetic content" };
+  assert.equal(frontendMigrationFailure({ stderr: Buffer.from(JSON.stringify(known)) }), known.phase);
+  assert.equal(frontendMigrationFailure({ code: "ETIMEDOUT" }), "timeout");
+  assert.equal(frontendMigrationFailure({ status: 137 }), "exit-137");
+  assert.equal(frontendMigrationFailure({ code: "ENOBUFS" }), "output-limit");
+  let checkpoint;
+  const child = "console.error(" + JSON.stringify(JSON.stringify(known)) + ");process.exit(1);";
+  assert.throws(() => runOwnedFrontendMigrationCommand(process.execPath, ["-e", child], process.cwd(),
+    {}, stage => { checkpoint = stage; }), { message: "Owned frontend migration fixture refused" });
+  assert.equal(checkpoint, "frontend PostgreSQL migration fixture: customer-lifecycle-owned-database");
+  for (const stderr of [
+    "unexpected raw child output", "x".repeat(32_769), JSON.stringify({ ...known, phase: "unreviewed content" }),
+    JSON.stringify({ ...known, providerTouched: true }), JSON.stringify(known) + "\n" + JSON.stringify(known),
+  ]) assert.equal(frontendMigrationFailure({ stderr }), "unclassified");
 });

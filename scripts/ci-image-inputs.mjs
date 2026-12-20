@@ -2,13 +2,14 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
-import { frontendNonInputs, isApplicationIndependentPath, isApplicationTestIndependentPath } from "./ci-application-scope.mjs";
+import { frontendNonInputs, isApplicationTestIndependentPath, isBroadPlatformIndependentPath, isMigrationVerifierDependency, isRollbackHarnessPath } from "./ci-application-scope.mjs";
 
 const workflowPath = ".github/workflows/ci.yml";
 const jobNames = { frontend: "frontend-operator-migrations", gateway: "gateway-and-platform", application: "application checks" };
 const guard = "${{ steps.image-inputs.outputs.changed == 'true' }}";
 const retainGuard = "${{ !cancelled() && steps.image-inputs.outputs.changed == 'true' }}";
 const installGuard = "${{ steps.image-preflight.outputs.changed != 'false' }}";
+const platformOrImageGuard = "${{ needs.application-scope.outputs.broad_platform != 'false' || steps.image-inputs.outputs.changed == 'true' }}";
 // Keep the exceptions exact. Some host tests and runbooks are themselves
 // referenced by PostgreSQL recovery fixtures and must still trigger CI.
 const frontendDirectories = ["ops/platform/", "ops/staging/", "ops/gateway/runtime/", "drizzle/", "contracts/api-integration/", "vendor/"];
@@ -22,13 +23,24 @@ const frontendFiles = new Set([
   "ops/gateway/staging-review-community.mjs", "ops/gateway/staging-review-notifications.mjs",
 ]);
 
+const gatewayPublisherInputs = new Set([
+  ".github/workflows/frontend-release-images.yml",
+  "ops/platform/frontend-migration-deps/package.json",
+  "ops/platform/frontend-migration-deps/package-lock.json",
+  "scripts/ci-image-inputs.mjs",
+  "scripts/ci-image-inputs.test.mjs",
+  "scripts/release-qualification/tested-frontend-image.mjs",
+  "scripts/release-qualification/unpack-tested-frontend-image.py",
+]);
+
 function imageInput(target, path) {
   if (path === "ops/platform/prewarm-candidate-runtime.mjs") return true;
   if (target === "frontend") {
     if (frontendNonInputs.has(path)) return false;
     return frontendFiles.has(path) || frontendDirectories.some(directory => path.startsWith(directory));
   }
-  return path.startsWith("ops/gateway/") && path !== "ops/gateway/README.md" && !/^ops\/gateway\/[^/]+\.test\.mjs$/u.test(path);
+  return gatewayPublisherInputs.has(path) ||
+    (path.startsWith("ops/gateway/") && path !== "ops/gateway/README.md" && !/^ops\/gateway\/[^/]+\.test\.mjs$/u.test(path));
 }
 
 function git(...args) {
@@ -60,27 +72,35 @@ function imageConfiguration(target, revision) {
   const { steps, ...job } = workflow.jobs[jobNames[target]];
   const buildx = steps.findIndex(step => step.uses?.startsWith("docker/setup-buildx-action@"));
   if (buildx < 0) throw new Error("Expected image build setup in CI");
-  const imageSteps = steps.filter((step, index) => step.id !== "image-inputs" && step.id !== "image-preflight" &&
-    (target === "frontend" || index >= buildx || step.uses?.startsWith("docker/setup-docker-action@")));
+  const imageSteps = steps.filter((step, index) =>
+    index >= buildx && step.id !== "image-inputs" && step.id !== "image-preflight" ||
+    step.uses?.startsWith("docker/setup-docker-action@") ||
+    step.uses?.startsWith("actions/setup-node@") || step.run === "npm ci");
   const { defaults, env, permissions } = workflow;
   return { defaults, env, permissions, job, steps: imageSteps.map(step => {
     // Selection guards do not change the build or scan configuration.
     const { if: condition, ...definition } = step;
-    if (!condition || condition === guard || (step.run === "npm ci" && condition === installGuard)) return definition;
+    if (!condition || condition === guard || condition === platformOrImageGuard || (step.run === "npm ci" && condition === installGuard)) return definition;
     return { ...definition, if: condition === retainGuard ? "${{ !cancelled() }}" : condition };
   }) };
 }
 
 function applicationScope(eventName, event) {
-  if (eventName === "workflow_dispatch") return { reason: "Explicit release qualification", build: true };
+  const full = reason => ({ reason, build: true, platform: true, ownedMigration: true, rollback: true });
+  if (eventName === "workflow_dispatch") return full("Explicit release qualification");
   if (eventName !== "pull_request" &&
       !(eventName === "push" && ["refs/heads/main", "refs/heads/staging"].includes(event?.ref) &&
-        event.forced !== true && event.deleted !== true)) return { reason: "Application scope unavailable", build: true };
+        event.forced !== true && event.deleted !== true)) return full("Application scope unavailable");
   const diff = changedPaths(eventName, event);
-  if (!diff?.paths.length) return { reason: "Change range unavailable", build: true };
+  if (!diff?.paths.length) return full("Change range unavailable");
+  const application = !diff.paths.every(isApplicationTestIndependentPath);
+  const platform = !diff.paths.every(isBroadPlatformIndependentPath);
   return {
-    reason: diff.paths.every(isApplicationTestIndependentPath) ? null : "Application inputs cannot be excluded",
-    build: !diff.paths.every(isApplicationIndependentPath),
+    reason: application ? "Application inputs cannot be excluded" : null,
+    build: application,
+    platform,
+    ownedMigration: platform || diff.paths.some(isMigrationVerifierDependency),
+    rollback: diff.paths.some(isRollbackHarnessPath),
   };
 }
 
@@ -111,6 +131,9 @@ const eventName = process.env.GITHUB_EVENT_NAME;
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
 const scope = target === "application" ? applicationScope(eventName, event) : undefined;
 const reason = scope ? scope.reason : qualificationReason(target, eventName, event, process.argv[3] === "--preflight");
-const build = scope ? `build_changed=${scope.build}\n` : "";
+const build = scope ? `build_changed=${scope.build}\nbroad_platform=${scope.platform}\nowned_migration=${scope.ownedMigration}\nrollback_inputs=${scope.rollback}\n` : "";
 appendFileSync(process.env.GITHUB_OUTPUT, `changed=${Boolean(reason)}\n${build}`);
 console.log(reason ? `${jobNames[target]}: ${reason}.` : `${jobNames[target]}: skipped because its inputs did not change.`);
+if (scope) console.log(scope.platform
+  ? "Platform fixtures: their inputs cannot be excluded."
+  : "Platform fixtures: skipped because their inputs did not change.");

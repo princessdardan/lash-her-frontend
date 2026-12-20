@@ -32,16 +32,46 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   assert.equal(summary.if, "${{ steps.image-inputs.outputs.changed == 'true' }}");
   assert.match(summary.with.path, /frontend-schema-summary\.json/u);
   assert.equal(summary.with["if-no-files-found"], "error");
+  const broad = "needs.application-scope.outputs.broad_platform != 'false'";
+  const ownedMigration = "needs.application-scope.outputs.owned_migration != 'false'";
+  const image = "steps.image-inputs.outputs.changed == 'true'";
   const rehearsal = ci.jobs["quality-and-unit"].steps.find(step => step.run === "python3 ops/platform/host/frontend_transfer_test.py --pull");
-  assert.ok(rehearsal && !rehearsal.if && !ci.jobs["quality-and-unit"].if);
+  assert.equal(rehearsal.if, "${{ " + broad + " }}");
+  assert.equal(ci.jobs["quality-and-unit"].if, undefined);
+  for (const name of ["Qualify Phase 2 roles, release failure and certification scopes on owned PostgreSQL 18",
+    "Prepare the reviewed P2 source for owned HTTP fixtures",
+    "Exercise exact identity, recovery, lifecycle and interrupted-restoration fixtures on owned PostgreSQL 18",
+    "Verify initial Course logins on owned PostgreSQL 18", "Verify Community runtime credential handoff on owned PostgreSQL 18"]) {
+    assert.equal(steps.find(step => step.name === name).if, "${{ " + image + " && " + ownedMigration + " }}");
+  }
+  for (const name of ["Exercise the operator CLI without provider access", "Verify migration-only image boundaries offline",
+    "Scan frontend migration image against verified backport evidence"]) {
+    assert.equal(steps.find(step => step.name === name).if, "${{ " + image + " }}");
+  }
+  const gateway = ci.jobs["gateway-and-platform"].steps;
+  const selectors = ["image-preflight", "image-inputs"].map(id => gateway.findIndex(step => step.id === id));
+  const gatewayInstall = gateway.findIndex(step => step.run === "npm ci");
+  assert.ok(0 <= selectors[0] && selectors[0] < gatewayInstall && gatewayInstall < selectors[1]);
+  const gatewayBuildSetup = gateway.findIndex(step => step.id === "runtime-builder");
+  assert.ok(selectors[1] < gatewayBuildSetup);
+  for (const step of gateway.slice(selectors[1] + 1, gatewayBuildSetup)) {
+    const guard = step.uses?.startsWith("docker/setup-docker-action@") ? broad + " || " + image : broad;
+    assert.equal(step.if, "${{ " + guard + " }}", step.name ?? step.uses ?? step.run);
+  }
   const gate = ci.jobs.browser.steps.find(step => step.name === "Require expected CI dependency results");
   assert.equal(ci.jobs["application-scope"].outputs.required,
     "${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.changed }}");
-  assert.match(ci.jobs["application-scope"].outputs.build_required,
-    /github\.ref == 'refs\/heads\/main' \|\| github\.event_name == 'workflow_dispatch'.*steps\.scope\.outputs\.build_changed/u);
+  assert.equal(ci.jobs["application-scope"].outputs.build_required,
+    "${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.build_changed }}");
+  assert.equal(ci.jobs["application-scope"].outputs.broad_platform,
+    "${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.broad_platform }}");
   assert.equal(gate.env.EXPECTED_PLATFORM_RESULT, "${{ github.event_name == 'pull_request' && 'skipped' || 'success' }}");
   assert.equal(ci.jobs.build.needs, "application-scope");
-  assert.equal(ci.jobs.build.if, "${{ needs.application-scope.outputs.build_required != 'false' }}");
+  assert.equal(ci.jobs.build.if, undefined);
+  const [buildDecision, ...buildSteps] = ci.jobs.build.steps;
+  assert.equal(buildDecision.if, "${{ env.APPLICATION_BUILD_REQUIRED == 'false' }}");
+  assert.match(buildDecision.run, /was skipped.*GITHUB_STEP_SUMMARY/u);
+  for (const step of buildSteps) assert.equal(step.if, "${{ env.APPLICATION_BUILD_REQUIRED == 'true' }}");
   // The exact check names stay present on both protected main and PRs.
   assert.equal(ci.jobs["browser-tests"].name, "browser (${{ matrix.browser }})");
   assert.deepEqual(ci.jobs["browser-tests"].strategy.matrix.browser, ["chromium", "firefox", "webkit"]);
@@ -69,8 +99,7 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   assert.ok(ci.jobs.browser.needs.includes("application-scope"));
   assert.match(gate.env.DEPENDENCIES_PASSED, /needs\.application-scope\.result == 'success'/u);
   assert.equal(ci.jobs.browser.env.BROWSER_TESTS_REQUIRED, "${{ needs.application-scope.outputs.required != 'false' }}");
-  assert.equal(ci.jobs.browser.env.EXPECTED_BUILD_RESULT,
-    "${{ needs.application-scope.outputs.build_required == 'false' && 'skipped' || 'success' }}");
+  assert.equal(ci.jobs.browser.env.EXPECTED_BUILD_RESULT, "success");
   for (const step of ci.jobs.browser.steps) {
     if (step === gate) continue;
     if (step.name === "Record browser coverage out of scope") {
@@ -84,11 +113,11 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   }
   const browserCoverage = ci.jobs.browser.steps.find(step => step.run === "npm run test:browser:verify");
   assert.equal(browserCoverage.if, "${{ env.BROWSER_TESTS_REQUIRED == 'true' }}");
-  const check = (expected, migration, platform, dependencies = "true", expectedBuild = "success", build = expectedBuild, browsers = "success") =>
+  const check = (expected, migration, platform, dependencies = "true", build = "success", browsers = "success") =>
     spawnSync("bash", ["-e", "-c", gate.run], { env: {
       ...process.env,
       DEPENDENCIES_PASSED: dependencies,
-      EXPECTED_BUILD_RESULT: expectedBuild,
+      EXPECTED_BUILD_RESULT: "success",
       BUILD_RESULT: build,
       BROWSER_RESULT: browsers,
       EXPECTED_PLATFORM_RESULT: expected,
@@ -96,10 +125,9 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
       PLATFORM_RESULT: platform,
     } }).status;
   assert.equal(check("skipped", "skipped", "skipped"), 0);
-  assert.equal(check("skipped", "skipped", "skipped", "true", "skipped"), 0);
-  assert.equal(check("skipped", "skipped", "skipped", "true", "skipped", "failure"), 1);
-  assert.equal(check("skipped", "skipped", "skipped", "true", "skipped", "skipped", "skipped"), 1);
-  assert.equal(check("skipped", "skipped", "skipped", "true", "success", "success", "skipped"), 1);
+  assert.equal(check("skipped", "skipped", "skipped", "true", "skipped"), 1);
+  assert.equal(check("skipped", "skipped", "skipped", "true", "failure"), 1);
+  assert.equal(check("skipped", "skipped", "skipped", "true", "success", "skipped"), 1);
   assert.equal(check("success", "success", "success", "true", "success", "skipped"), 1);
   assert.equal(check("skipped", "skipped", "skipped", "false"), 1);
   assert.equal(check("success", "success", "success"), 0);
@@ -117,7 +145,11 @@ test("both source scopes contribute to coverage and script security checks still
   assert.match(commands("quality-and-unit"), /npm run test:unit:scripts/u);
   assert.match(scripts["test:unit:scripts"], /npm run test:security-deps/u);
   assert.match(commands("audit"), /npm run audit:ci/u);
-  assert.doesNotMatch(workflow, /npm run (?:test:unit(?:[ \n]|$)|test:coverage:critical|test:security-deps)/u);
+  const quality = jobs["quality-and-unit"].steps;
+  assert.match(quality.find(step => step.run === "npm run test:security-deps").if,
+    /broad_platform == 'false' && needs\.application-scope\.outputs\.required == 'false'/u);
+  assert.ok(quality.find(step => step.name === "Verify the changed rollback harness without provider access"));
+  assert.doesNotMatch(workflow, /npm run (?:test:unit(?:[ \n]|$)|test:coverage:critical)/u);
 });
 
 test("image qualification follows the changed inputs and full release dispatch", () => {
@@ -137,7 +169,7 @@ test("image qualification follows the changed inputs and full release dispatch",
   const standalone = join(cwd, "preflight.mjs");
   writeFileSync(standalone, readFileSync(script));
   writeFileSync(join(cwd, "ci-application-scope.mjs"), readFileSync(new URL("./ci-application-scope.mjs", import.meta.url)));
-  const check = (type, event, expected, install = expected[0], app = true, appBuild = app) => {
+  const check = (type, event, expected, install = expected[0], app = true, broad = app, rollback = false, ownedMigration = broad) => {
     const eventPath = join(cwd, "event.json"), output = join(cwd, "output");
     writeFileSync(eventPath, JSON.stringify(event));
     const results = [[standalone, "frontend", "--preflight"], [script, "frontend"], [script, "gateway"], [standalone, "application"]].map(args => {
@@ -148,9 +180,9 @@ test("image qualification follows the changed inputs and full release dispatch",
       return readFileSync(output, "utf8").trim();
     });
     assert.deepEqual(results, [...[install, ...expected].map(changed => `changed=${changed}`),
-      `changed=${app}\nbuild_changed=${appBuild}`]);
+      `changed=${app}\nbuild_changed=${app}\nbroad_platform=${broad}\nowned_migration=${ownedMigration}\nrollback_inputs=${rollback}`]);
   };
-  const push = (before, after, expected, install, app) => check("push", { before, after, ref: "refs/heads/staging" }, expected, install, app);
+  const push = (before, after, expected, install, app, broad) => check("push", { before, after, ref: "refs/heads/staging" }, expected, install, app, broad);
 
   git("init", "-q");
   try {
@@ -158,28 +190,62 @@ test("image qualification follows the changed inputs and full release dispatch",
     const documentation = commit("API-INTEGRATION-EXECUTION.md", "Documentation only\n");
     push(initial, documentation, [false, false], false, false);
     check("push", { before: initial, after: documentation, ref: "refs/heads/main" }, [true, false], true, false);
-    check("push", { before: initial, after: documentation, ref: "refs/heads/main", forced: true }, [true, false]);
+    check("push", { before: initial, after: documentation, ref: "refs/heads/main", forced: true }, [true, false], true, true, true, true);
     // Paths from frontend #163, exercised together as one diff.
     let qualification = documentation;
     for (const name of ["ops/platform/phase2-harness-profile.mjs", "ops/platform/published-recovery-harness.mjs",
       "scripts/release-qualification/run-private-qualification.mjs", "scripts/release-qualification/rollback-recovery.test.mjs"]) {
       qualification = commit(name, "// Scope fixture\n");
     }
-    check("push", { before: documentation, after: qualification, ref: "refs/heads/main" }, [true, false], true, false, true);
-    check("pull_request", { pull_request: { base: { sha: documentation }, head: { sha: qualification } } }, [true, false], true, false, true);
+    check("push", { before: documentation, after: qualification, ref: "refs/heads/main" }, [true, false], true, false, false, true);
+    check("pull_request", { pull_request: { base: { sha: documentation }, head: { sha: qualification } } }, [true, false], true, false, false, true);
     const mixed = commit("src/app/page.tsx", "export default function Page() { return null; }\n");
-    check("push", { before: documentation, after: mixed, ref: "refs/heads/main" }, [true, false]);
-    check("pull_request", { pull_request: { base: { sha: documentation }, head: { sha: mixed } } }, [true, false]);
+    check("push", { before: documentation, after: mixed, ref: "refs/heads/main" }, [true, false], true, true, true, true);
+    check("pull_request", { pull_request: { base: { sha: documentation }, head: { sha: mixed } } }, [true, false], true, true, true, true);
 
     git("checkout", "--detach", documentation);
     const ui = commit("src/app/page.tsx", "export default function Page() { return null; }\n");
     push(documentation, ui, [false, false]);
+    let publisherBase = ui;
+    for (const path of [".github/workflows/frontend-release-images.yml",
+      "scripts/release-qualification/tested-frontend-image.mjs", "scripts/release-qualification/unpack-tested-frontend-image.py",
+      "ops/platform/frontend-migration-deps/package.json", "ops/platform/frontend-migration-deps/package-lock.json"]) {
+      const publisherHead = commit(path, "new publisher verification input\n");
+      check("push", { before: publisherBase, after: publisherHead, ref: "refs/heads/main" }, [true, true], true, false, false, false,
+        path.startsWith("ops/platform/frontend-migration-deps/"));
+      publisherBase = publisherHead;
+    }
+    git("checkout", "--detach", ui);
+    const layout = commit("src/app/(site)/layout.tsx", "{/* Keep the jump target aligned with MainWrapper. */}\n");
+    check("push", { before: ui, after: layout, ref: "refs/heads/main" }, [true, false], true, true, false);
+    check("pull_request", { pull_request: { base: { sha: ui }, head: { sha: layout } } }, [false, false], false, true, false);
+
+    const style = commit("src/app/(site)/training/courses.module.css", ".link { color: inherit; }\n");
+    check("push", { before: ui, after: style, ref: "refs/heads/main" }, [true, false], true, true, false);
+
+    // Real changed-path shape of #169. Edits to the selectors run their
+    // test matrix and trigger gateway image validation.
+    let publisherFix = style;
+    for (const path of [".github/workflows/frontend-release-images.yml", "scripts/ci-image-inputs.mjs", "scripts/ci-image-inputs.test.mjs",
+      "scripts/release-qualification/gateway-reuse-binding.mjs", "scripts/release-qualification/gateway-reuse.test.mjs",
+      "scripts/release-qualification/private-candidate-qualification.test.mjs", "scripts/release-qualification/run-private-qualification.mjs"]) {
+      publisherFix = commit(path, "// Publisher correction fixture\n");
+    }
+    check("push", { before: style, after: publisherFix, ref: "refs/heads/main" }, [true, true], true, false);
+    check("pull_request", { pull_request: { base: { sha: style }, head: { sha: publisherFix } } }, [false, true], false, false);
+    const alteredScope = commit("scripts/ci-application-scope.mjs", "// Scope policy change\n");
+    check("push", { before: style, after: alteredScope, ref: "refs/heads/main" }, [true, true]);
+    const mixedPublisher = commit("package-lock.json", "{}\n");
+    check("push", { before: style, after: mixedPublisher, ref: "refs/heads/main" }, [true, true]);
+
+    git("checkout", "--detach", ui);
     const transfer = commit("ops/platform/host/frontend_transfer.py", "# transfer\n");
     const rehearsal = commit("ops/platform/host/frontend_transfer_test.py", "# rehearsal\n");
     const guide = commit("ops/platform/source-gate.md", "Guide\n");
-    push(ui, transfer, [false, false], false, false);
-    push(transfer, rehearsal, [false, false], false, false);
-    push(ui, guide, [false, false], false, false);
+    push(ui, transfer, [false, false], false, false, true);
+    push(transfer, rehearsal, [false, false], false, false, true);
+    push(rehearsal, guide, [false, false], false, false);
+    push(ui, guide, [false, false], false, false, true);
     const ledger = commit("ops/platform/frontend-admission.sql", "-- ledger\n");
     push(ui, ledger, [true, false]);
     const fixture = commit("ops/platform/host/p2_rotation_owned_rehearsal_test.py", "# fixture\n");
@@ -208,23 +274,23 @@ test("image qualification follows the changed inputs and full release dispatch",
 
     git("checkout", "--detach", ui);
     const prHead = commit("docs/guide.md", "A PR based on an earlier commit\n");
-    const pr = (base, head, app, images = [false, false]) =>
-      check("pull_request", { pull_request: { base: { sha: base }, head: { sha: head } } }, images, images[0], app);
+    const pr = (base, head, app, images = [false, false], broad = app, rollback = false) =>
+      check("pull_request", { pull_request: { base: { sha: base }, head: { sha: head } } }, images, images[0], app, broad, rollback);
     pr(scanConfig, prHead, false);
-    pr(ui, guide, false);
+    pr(ui, guide, false, [false, false], true);
     pr(initial, guide, true);
     pr(guide, ledger, true, [true, false]);
-    pr(ui, ui, true);
-    pr("a".repeat(40), prHead, true, [true, true]);
+    pr(ui, ui, true, [false, false], true, true);
+    pr("a".repeat(40), prHead, true, [true, true], true, true);
     const browser = commit("tests/checkout.spec.ts", "browser test\n");
     pr(ui, browser, true);
     git("rm", "src/app/page.tsx");
     const deletion = commit("docs/guide.md", "Updated\n");
     pr(browser, deletion, true);
-    push("0".repeat(40), prHead, [true, true]);
-    check("push", { before: "a".repeat(40), after: prHead, ref: "refs/heads/main" }, [true, true]);
-    check("push", { after: prHead, ref: "refs/heads/main" }, [true, true]);
-    check("pull_request", null, [true, true]);
+    check("push", { before: "0".repeat(40), after: prHead, ref: "refs/heads/staging" }, [true, true], true, true, true, true);
+    check("push", { before: "a".repeat(40), after: prHead, ref: "refs/heads/main" }, [true, true], true, true, true, true);
+    check("push", { after: prHead, ref: "refs/heads/main" }, [true, true], true, true, true, true);
+    check("pull_request", null, [true, true], true, true, true, true);
     // Both sides of renames count, including a deleted application path.
     git("checkout", "--detach", ui);
     mkdirSync(join(cwd, "docs"), { recursive: true });
@@ -243,9 +309,9 @@ test("image qualification follows the changed inputs and full release dispatch",
     const mergeTree = (selected, parent1, parent2) =>
       git("-c", "user.name=CI Test", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
         "commit-tree", git("rev-parse", selected + "^{tree}"), "-p", parent1, "-p", parent2, "-m", "Ambiguous base fixture");
-    pr(mergeTree(documentation, documentation, otherDoc), mergeTree(otherDoc, otherDoc, documentation), true, [true, true]);
+    pr(mergeTree(documentation, documentation, otherDoc), mergeTree(otherDoc, otherDoc, documentation), true, [true, true], true, true);
 
-    check("workflow_dispatch", {}, [true, true]);
+    check("workflow_dispatch", {}, [true, true], true, true, true, true);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
