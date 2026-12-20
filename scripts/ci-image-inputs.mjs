@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
-import { frontendNonInputs, isApplicationIndependentPath } from "./ci-application-scope.mjs";
+import { frontendNonInputs, isApplicationIndependentPath, isApplicationTestIndependentPath } from "./ci-application-scope.mjs";
 
 const workflowPath = ".github/workflows/ci.yml";
-const jobNames = { frontend: "frontend-operator-migrations", gateway: "gateway-and-platform", application: "build and browser tests" };
+const jobNames = { frontend: "frontend-operator-migrations", gateway: "gateway-and-platform", application: "application checks" };
 const guard = "${{ steps.image-inputs.outputs.changed == 'true' }}";
 const retainGuard = "${{ !cancelled() && steps.image-inputs.outputs.changed == 'true' }}";
 const installGuard = "${{ steps.image-preflight.outputs.changed != 'false' }}";
@@ -37,14 +37,15 @@ function git(...args) {
 
 function changedPaths(eventName, event) {
   const pr = eventName === "pull_request";
-  const base = pr ? event.pull_request?.base?.sha : event.before;
-  const head = pr ? event.pull_request?.head?.sha : event.after;
+  const base = pr ? event?.pull_request?.base?.sha : event?.before;
+  const head = pr ? event?.pull_request?.head?.sha : event?.after;
   const revision = value => /^[0-9a-f]{40}$/u.test(value ?? "") && !/^0+$/u.test(value);
   if (!revision(base) || !revision(head)) return null;
   try {
     // PRs compare the submitted changes with their merge base. Pushes compare
     // the two branch states, including multi-commit pushes and merge commits.
-    const start = pr ? git("merge-base", base, head).trim() : base;
+    const start = pr ? git("merge-base", "--all", base, head).trim() : base;
+    if (!revision(start)) return null;
     const paths = git("diff", "--name-only", "--no-renames", "-z", start, head, "--").split("\0").filter(Boolean);
     return { start, head, paths };
   } catch {
@@ -70,18 +71,26 @@ function imageConfiguration(target, revision) {
   }) };
 }
 
+function applicationScope(eventName, event) {
+  if (eventName === "workflow_dispatch") return { reason: "Explicit release qualification", build: true };
+  if (eventName !== "pull_request" &&
+      !(eventName === "push" && ["refs/heads/main", "refs/heads/staging"].includes(event?.ref) &&
+        event.forced !== true && event.deleted !== true)) return { reason: "Application scope unavailable", build: true };
+  const diff = changedPaths(eventName, event);
+  if (!diff?.paths.length) return { reason: "Change range unavailable", build: true };
+  return {
+    reason: diff.paths.every(isApplicationTestIndependentPath) ? null : "Application inputs cannot be excluded",
+    build: !diff.paths.every(isApplicationIndependentPath),
+  };
+}
+
 function qualificationReason(target, eventName, event, preflight) {
-  if (target === "application" && eventName !== "pull_request" &&
-      !(eventName === "push" && event.ref === "refs/heads/staging")) return "Full application checks for release sources and manual runs";
   if (eventName === "workflow_dispatch") return "Explicit release qualification";
-  if (target === "frontend" && eventName === "push" && event.ref === "refs/heads/main") {
+  if (target === "frontend" && eventName === "push" && event?.ref === "refs/heads/main") {
     return "Main pushes require a source-bound PostgreSQL schema summary";
   }
   const diff = changedPaths(eventName, event);
   if (!diff) return "Change range unavailable";
-  if (target === "application") {
-    return diff.paths.length && diff.paths.every(isApplicationIndependentPath) ? null : "Application inputs cannot be excluded";
-  }
   if (diff.paths.some(path => imageInput(target, path))) return "Image or qualification fixture inputs changed";
   if (diff.paths.includes(workflowPath)) {
     if (preflight) return "Workflow comparison requires installed dependencies";
@@ -100,6 +109,8 @@ const target = process.argv[2];
 if (!Object.hasOwn(jobNames, target)) throw new Error("Expected frontend, gateway or application target");
 const eventName = process.env.GITHUB_EVENT_NAME;
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-const reason = qualificationReason(target, eventName, event, process.argv[3] === "--preflight");
-appendFileSync(process.env.GITHUB_OUTPUT, `changed=${Boolean(reason)}\n`);
+const scope = target === "application" ? applicationScope(eventName, event) : undefined;
+const reason = scope ? scope.reason : qualificationReason(target, eventName, event, process.argv[3] === "--preflight");
+const build = scope ? `build_changed=${scope.build}\n` : "";
+appendFileSync(process.env.GITHUB_OUTPUT, `changed=${Boolean(reason)}\n${build}`);
 console.log(reason ? `${jobNames[target]}: ${reason}.` : `${jobNames[target]}: skipped because its inputs did not change.`);
