@@ -12,10 +12,14 @@ const repository = SOURCE_REPOSITORIES.frontend;
 const base = "/repos/" + repository;
 const digest = bytes => "sha256:" + createHash("sha256").update(bytes).digest("hex");
 
-export async function resolveSignedFrontendCi(api, commit) {
+export const resolveSignedFrontendCi = (api, commit) => readSignedFrontendCi(api, commit, false);
+export const readHistoricalSignedFrontendCi = (api, commit) => readSignedFrontendCi(api, commit, true);
+
+async function readSignedFrontendCi(api, commit, historical) {
   assert.ok(isRevision(commit));
   const head = await readCanonicalMain(api, "frontend");
-  assert.equal(head.commit.sha, commit);
+  if (historical) assert.equal(head.protected, true);
+  else assert.equal(head.commit.sha, commit);
   const [workflow, history] = await Promise.all([
     api(base + "/actions/workflows/ci.yml"),
     api(base + `/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${commit}&per_page=2`),
@@ -42,7 +46,7 @@ export async function resolveSignedFrontendCi(api, commit) {
     job.status === "completed" && job.conclusion === "success"));
   await verifyReviewedMerge({ api, service: "frontend", commit, workflowId: String(workflow.id), run });
   const latest = await readCanonicalMain(api, "frontend");
-  assert.equal(latest.commit.sha, commit);
+  assert.equal(latest.commit.sha, head.commit.sha);
   assert.equal(latest.protected, head.protected);
   return { repository: `https://github.com/${repository}.git`, repositoryId: SOURCE_REPOSITORY_IDS.frontend,
     commit, branch: "main", branchProtected: head.protected, requiredChecks: "passed",

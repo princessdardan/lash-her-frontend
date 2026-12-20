@@ -15,6 +15,8 @@ import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
 import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_WORKFLOW, SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
   SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, validContractRevisions } from "../../ops/platform/source-policy.mjs";
 
+import { gatewayReuseBinding, gatewaySelectionBytes, originalGatewayWorkflow } from "./gateway-reuse-binding.mjs";
+
 const issuer = "https://token.actions.githubusercontent.com";
 const predicate = "https://slsa.dev/provenance/v1";
 const profile = "private-api-v1";
@@ -89,10 +91,23 @@ export function validatePrivateImageManifest(candidate) {
     assert.ok(!subjects.has(subject), "Each component must bind a distinct image index");
     subjects.add(subject);
     assert.equal(artifact.selectedSourceCommit, source.commit);
-    assert.deepEqual(artifact.producer, { sourceCommit: source.commit, workflow: workflowFor(candidate, component) });
+    if (key === "gateway" && candidate.imageEvidenceVersion === 3) {
+      assert.ok(qualification?.event && candidate.buildWorkflow.event === "workflow_run");
+      assert.equal(artifact.buildMode, "reused");
+      const origin = artifact.producer.workflow;
+      assert.deepEqual(origin, originalGatewayWorkflow(artifact.producer.sourceCommit, origin.runId));
+      assert.notEqual(origin.runId, candidate.buildWorkflow.runId);
+      assert.notEqual(origin.commit, source.commit);
+      assert.deepEqual(artifact.reusedGateway, { version: 1, inputsSha256: artifact.reusedGateway?.inputsSha256,
+        selectionBundleSha256: artifact.reusedGateway?.selectionBundleSha256 });
+      assert.ok(isArtifactDigest(artifact.reusedGateway.inputsSha256) && isArtifactDigest(artifact.reusedGateway.selectionBundleSha256));
+    } else {
+      assert.deepEqual(artifact.producer, { sourceCommit: source.commit, workflow: workflowFor(candidate, component) });
+      assert.equal(artifact.buildMode, "built");
+      assert.equal(Object.hasOwn(artifact, "reusedGateway"), false);
+    }
     assert.equal(artifact.platform, ARTIFACT_PLATFORM);
     assert.ok(isArtifactDigest(artifact.localImageId));
-    assert.equal(artifact.buildMode, "built");
     assert.equal(Object.hasOwn(artifact, "reusedFrom"), false);
     for (const key of ["sbomSha256", "provenanceSha256", "builderProvenanceSha256", "buildInputsSha256",
       "verificationSha256", "runtimeVerificationSha256"]) assert.ok(isArtifactDigest(artifact[key]), "Immutable component evidence required");
@@ -205,6 +220,13 @@ function checkOfflineAttestation(subject, bundle, options, trust) {
   } finally { rmSync(directory, { force: true, recursive: true }); }
 }
 
+export function verifyGatewaySelectionAttestation({ current, origin, digest, binding, bundle, trust }) {
+  const selection = gatewaySelectionBytes(current, origin, digest, binding);
+  validatePinnedRoot(trust?.public);
+  return checkOfflineAttestation(selection, bundle, { workflow: current, subjectName: "gateway-reuse-selection.json",
+    digest: artifactHash(selection), privateRepository: false }, trust);
+}
+
 export function verifyPrivateImageIndexEvidence({ component, workflow, index, bundle, digest, trust }) {
   assert.ok(ARTIFACT_COMPONENTS.includes(component) && component.source !== "frontend");
   assert.equal(workflow.repository, SOURCE_REPOSITORIES[component.source]);
@@ -289,6 +311,12 @@ export function verifyOfflinePrivateManifest({ file, bundle, expectedHash, trust
     const artifact = candidate.artifacts[key], repository = qualifiedRepository(component);
     assert.equal(inputs[key], artifact.buildInputsSha256, "Exact reviewed build inputs required");
     const digest = canonicalDigest(artifact.image, repository);
+    if (key === "gateway" && candidate.imageEvidenceVersion === 3) {
+      const binding = gatewayReuseBinding(frontend, candidate.sources.frontend.commit, artifact.producer.workflow);
+      assert.equal(binding.inputsSha256, artifact.reusedGateway.inputsSha256);
+      verifyGatewaySelectionAttestation({ current: candidate.buildWorkflow, origin: artifact.producer.workflow, digest, binding, trust,
+        bundle: readPinned(join(evidence, "gateway-reuse-selection-bundle.json"), artifact.reusedGateway.selectionBundleSha256) });
+    }
     const index = readPinned(join(evidence, local + "-index.json"), digest);
     assertRegistryPlatform(index);
     const indexDocument = parse(index);

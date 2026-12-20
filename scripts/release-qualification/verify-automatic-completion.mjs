@@ -6,6 +6,7 @@ import { privateQualificationSourceApi } from "./release-source-authority.mjs";
 import { verifyCompletedPrivateQualification, verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
 import { verifyOfflinePrivateRollback, verifySealedCandidateSignature } from "./private-image-evidence.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
+import { verifyOriginalGatewayRun } from "./select-gateway-reuse.mjs";
 import { assertAutomaticCompletionBinding, verifyFrontendProducer } from "./automatic-private-release.mjs";
 
 let stage = "operator inputs";
@@ -38,6 +39,10 @@ try {
     stage = "previous qualification and producer invocations";
     await verifyCompletedPrivateQualification(api, candidate.qualificationWorkflow, Date.now(), {allowAutomatic: true, requireFresh: false});
     await verifyFrontendProducer(api, candidate.buildWorkflow, candidate.sources.frontend);
+  }
+  if (current.gatewayReused) {
+    stage = "original gateway publication";
+    await verifyOriginalGatewayRun(api, candidate.artifacts.gateway.producer.workflow);
   }
   stage = "rollback evidence";
   const compatibilityFile = join(sealed, "compatibility-proof.json");

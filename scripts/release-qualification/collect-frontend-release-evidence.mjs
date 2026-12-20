@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
+import { gatewayBundleOrigin, gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
+import { readSignedGatewaySelection, verifyOriginalGatewayRun } from "./select-gateway-reuse.mjs";
 import { verifyFrontendImageIndexEvidence } from "./private-image-evidence.mjs";
 import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
 
@@ -59,7 +61,8 @@ export function readPublicFrontendBundles({ component, index, fetch }) {
   });
 }
 
-export function collectFrontendReleaseEvidence({ workflow, evidence, trust }) {
+export async function collectFrontendReleaseEvidence({ workflow, evidence, trust, gatewayReused = false, root, api }) {
+  if (gatewayReused) assert.equal(workflow.event, "workflow_run");
   const repository = SOURCE_REPOSITORIES.frontend;
   assert.deepEqual(workflow, { repository, path: PRIVATE_FRONTEND_WORKFLOW, ref: "refs/heads/main",
     commit: workflow.commit, runId: workflow.runId, attempt: "1",
@@ -76,18 +79,29 @@ export function collectFrontendReleaseEvidence({ workflow, evidence, trust }) {
       const digest = artifactHash(index), reference = `${image}@${digest}`;
       assert.deepEqual(fetch("manifest", reference), index);
       const signed = [];
+      const reused = component.key === "gateway" && gatewayReused;
       for (const bundle of readPublicFrontendBundles({ component, index, fetch })) {
-        let verification;
-        try { verification = verifyFrontendImageIndexEvidence({ component, workflow, index, bundle, digest, trust }); }
-        catch { continue; } // The registry subject may have unrelated historical attestations.
-        signed.push({ bundle, verification });
+        try {
+          const producer = reused ? gatewayBundleOrigin(bundle) : workflow;
+          const binding = reused ? gatewayReuseBinding(root, workflow.commit, producer) : null;
+          const verification = verifyFrontendImageIndexEvidence({ component, workflow: producer, index, bundle, digest, trust });
+          let selection;
+          if (reused) {
+            selection = await readSignedGatewaySelection({ current: workflow, origin: producer, binding, digest, trust });
+            await verifyOriginalGatewayRun(api, producer);
+          }
+          signed.push({ producer, binding, bundle, verification, selection });
+        } catch { /* The registry subject may have unrelated historical attestations. */ }
       }
       assert.equal(signed.length, 1, "Exactly one verified frontend producer invocation required");
-      const buildkit = readPrivateBuildkitEvidence(index, { repository, kind: component.local, commit: workflow.commit },
+      const [{ producer, binding, bundle, verification, selection }] = signed;
+      const buildkit = readPrivateBuildkitEvidence(index, { repository, kind: component.local, commit: producer.commit },
         digest => fetch("manifest", `${image}@${digest}`), digest => fetch("blob", `${image}@${digest}`));
       assert.deepEqual(fetch("manifest", tag), index);
       records.push({ component, reference, files: { index, "buildkit-manifest": buildkit.manifest,
-        "buildkit-provenance": buildkit.provenance, sbom: buildkit.sbom, ...signed[0] } });
+        "buildkit-provenance": buildkit.provenance, sbom: buildkit.sbom, bundle, verification,
+        ...(binding ? { "reuse-origin": Buffer.from(JSON.stringify({ workflow: producer, binding, digest })),
+          "reuse-selection-bundle": selection } : {}) } });
     }
     for (const { component, files } of records) {
       for (const [kind, bytes] of Object.entries(files)) {

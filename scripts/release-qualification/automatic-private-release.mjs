@@ -23,6 +23,7 @@ export function assertAutomaticCompletionBinding(candidate, current, operation) 
   const expected = Object.fromEntries(Object.entries(current.sources).map(([service, proof]) =>
     [service, { ...proof, qualificationTargetProfile: profile }]));
   assert.deepEqual(candidate.sources, expected, "Signed source evidence differs from the current authority");
+  assert.equal(candidate.artifacts?.gateway?.buildMode === "reused", current.gatewayReused === true);
   if (operation === "duplicate") {
     assert.notEqual(candidate.qualificationWorkflow.runId, current.qualificationWorkflow.runId);
   } else {
@@ -69,7 +70,9 @@ export function automaticQualificationContext(env, payload) {
     runId: env.GITHUB_RUN_ID, attempt: "1", event, actorGithubUserId, trigger };
 }
 
-export async function verifyExactReleaseRun(api, workflow, service, path, pending = false) {
+export async function verifyExactReleaseRun(api, workflow, service, path, pending = false, historicalGateway = false) {
+  if (historicalGateway) assert.ok(service === "frontend" && path === PRIVATE_FRONTEND_WORKFLOW &&
+    workflow.event === "workflow_run" && !pending);
   const repository = SOURCE_REPOSITORIES[service];
   const { commit, runId } = workflow;
   assert.ok(workflow.repository === repository && workflow.path === path && workflow.ref === ref && workflow.attempt === "1" &&
@@ -78,7 +81,7 @@ export async function verifyExactReleaseRun(api, workflow, service, path, pendin
   const [registered, run, head] = await Promise.all([api(`${base}/actions/workflows/${path.split("/").at(-1)}`),
     api(`${base}/actions/runs/${runId}`), api(`${base}/branches/main`)]);
   assert.ok(Number.isSafeInteger(registered.id) && registered.path === path && registered.state === "active");
-  assert.ok(head.name === "main" && head.commit.sha === commit);
+  assert.ok(head.name === "main" && (historicalGateway ? head.protected === true : head.commit.sha === commit));
   assert.ok(String(run.id) === runId && run.workflow_id === registered.id && run.path === path && run.head_sha === commit &&
     run.head_branch === "main" && run.event === (workflow.event ?? "workflow_dispatch") && run.run_attempt === 1);
   assert.ok(run.status === (pending ? "in_progress" : "completed") && run.conclusion === (pending ? null : "success"));
@@ -91,11 +94,11 @@ export async function verifyExactReleaseRun(api, workflow, service, path, pendin
   return run;
 }
 
-export async function verifyFrontendProducer(api, workflow, source) {
+export async function verifyFrontendProducer(api, workflow, source, { historicalGateway = false } = {}) {
   const auto = workflow.event === "workflow_run";
   assert.deepEqual(workflow, { repository: SOURCE_REPOSITORIES.frontend, path: PRIVATE_FRONTEND_WORKFLOW,
     ref, commit: workflow.commit, runId: workflow.runId, attempt: "1", ...(auto ? { event: "workflow_run" } : {}) });
-  const run = await verifyExactReleaseRun(api, workflow, "frontend", PRIVATE_FRONTEND_WORKFLOW);
+  const run = await verifyExactReleaseRun(api, workflow, "frontend", PRIVATE_FRONTEND_WORKFLOW, false, historicalGateway);
   const base = "/repos/" + SOURCE_REPOSITORIES.frontend;
   if (auto) {
     assert.ok(source?.ciEvent === "push" && source.ciAttempt === 1 && source.commit === workflow.commit);
@@ -105,15 +108,34 @@ export async function verifyFrontendProducer(api, workflow, source) {
   const { jobs, total_count: count } = await api(`${base}/actions/runs/${workflow.runId}/attempts/1/jobs?per_page=10`);
   assert.ok(count === 2 && jobs.length === 2);
   assert.deepEqual(jobs.map(job => job.name).sort(), ["build (frontend-migration)", "build (gateway)"]);
+  let gatewayReused = false;
   for (const job of jobs) {
     assert.ok(String(job.run_id) === workflow.runId && job.run_attempt === 1 && job.head_sha === workflow.commit &&
       job.status === "completed" && job.conclusion === "success");
     for (const name of ["Verify the native runtime and enforce HIGH/CRITICAL scan", "Publish and verify the exact frontend index",
-      "Attest the exact frontend index", ...(auto ? ["Verify signed frontend main and exact successful CI",
-        "Recheck automatic authority before signing"] : [])]) {
+      ...(auto ? ["Verify signed frontend main and exact successful CI", "Recheck automatic authority before signing"] : [])]) {
       assertOneSuccessfulStep(job, name);
     }
+    const outcome = name => {
+      const steps = job.steps.filter(step => step.name === name);
+      assert.ok(steps.length === 1 && steps[0].status === "completed");
+      return steps[0].conclusion;
+    };
+    const attested = outcome("Attest the exact frontend index");
+    if (auto && !historicalGateway && job.name === "build (gateway)" && attested === "skipped") {
+      assertOneSuccessfulStep(job, "Select a previously signed gateway with unchanged inputs");
+      assertOneSuccessfulStep(job, "Load the verified historical gateway index");
+      assertOneSuccessfulStep(job, "Attest the gateway reuse selection");
+      assert.equal(outcome("Build the public source without publishing"), "skipped");
+      assert.equal(outcome("Restore the exact tested OCI archive"), "skipped");
+      gatewayReused = true;
+    } else {
+      assert.equal(attested, "success");
+      const historical = job.steps.filter(step => step.name === "Load the verified historical gateway index");
+      assert.ok(historical.length <= 1 && historical.every(step => step.status === "completed" && step.conclusion === "skipped"));
+    }
   }
+  return gatewayReused;
 }
 
 export function assertOneSuccessfulStep(job, name) {
@@ -141,8 +163,8 @@ async function selectFrontendProducer(api, commit, source) {
     const [first] = passes.sort((a, b) => a.id - b.id);
     const selected = { repository: SOURCE_REPOSITORIES.frontend, path: PRIVATE_FRONTEND_WORKFLOW, ref, commit,
       runId: String(first.id), attempt: "1", ...(event === "workflow_run" ? { event } : {}) };
-    await verifyFrontendProducer(api, selected, source);
-    return selected;
+    const gatewayReused = await verifyFrontendProducer(api, selected, source);
+    return { workflow: selected, gatewayReused };
   }
   return null;
 }
@@ -182,8 +204,9 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
   }
   const [frontend, ...apis] = await Promise.all([resolveSignedFrontendCi(api, revisions.frontend),
     ...["course", "community"].map(service => resolvePrivatePublisher({ api, service, commit: revisions[service] }))]);
-  const frontendWorkflow = await selectFrontendProducer(api, revisions.frontend, frontend);
-  if (!frontendWorkflow) return null;
+  const selection = await selectFrontendProducer(api, revisions.frontend, frontend);
+  if (!selection) return null;
+  const { workflow: frontendWorkflow, gatewayReused } = selection;
   const producers = { frontend: frontendWorkflow, course: apis[0].workflow, community: apis[1].workflow };
   assert.equal(trigger.runId, producers[trigger.service].runId);
   if (trigger.service !== "course") await verifyNotificationRun(api, trigger);
@@ -202,7 +225,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
   ]);
   const current = await Promise.all(services.map(service => readCanonicalMain(api, service)));
   if (current.some((head, index) => head.commit.sha !== revisions[services[index]])) return null;
-  return { revisions, sources, frontendWorkflow, qualificationWorkflow, producers, tuple: privateSourceTuple(revisions),
+  return { revisions, sources, frontendWorkflow, qualificationWorkflow, producers, ...(gatewayReused ? { gatewayReused } : {}), tuple: privateSourceTuple(revisions),
     frontendWorkflowSha256: hash(frontendWorkflowBytes), qualificationWorkflowSha256: hash(qualificationWorkflowBytes) };
 }
 

@@ -311,6 +311,27 @@ test("automatic private evidence binds the exact tuple, trigger and independentl
   assertAutomaticCompletionBinding(current, duplicate, "duplicate");
   assert.throws(() => assertAutomaticCompletionBinding(current, duplicate, "recheck"));
   assert.throws(() => assertAutomaticCompletionBinding(current, recheck, "duplicate"));
+  const reused = structuredClone(current);
+  reused.imageEvidenceVersion = 3;
+  reused.artifacts.gateway.buildMode = "reused";
+  reused.artifacts.gateway.reusedGateway = { version: 1, inputsSha256: artifactHash("gateway closure"), selectionBundleSha256: artifactHash("selection signature") };
+  const original = { ...reused.buildWorkflow, commit: "f".repeat(40), runId: "4301" };
+  reused.artifacts.gateway.producer = { sourceCommit: original.commit, workflow: original };
+  validatePrivateImageManifest(reused);
+  assert.ok(validateStagingReplacementCandidate(reused).length > 0);
+  assertAutomaticCompletionBinding(reused, { ...recheck, gatewayReused: true }, "recheck");
+  assert.throws(() => assertAutomaticCompletionBinding(reused, recheck, "recheck"));
+  for (const mutate of [
+    bad => { bad.imageEvidenceVersion = 2; },
+    bad => { bad.artifacts.gateway.reusedGateway.inputsSha256 = "unpinned"; },
+    bad => { bad.artifacts.gateway.producer.workflow.runId = bad.buildWorkflow.runId; },
+    bad => { bad.artifacts.gateway.producer.workflow.attempt = "2"; },
+    bad => { bad.artifacts.frontendMigration.producer = bad.artifacts.gateway.producer; },
+    bad => { bad.artifacts.courseRuntime.reusedGateway = bad.artifacts.gateway.reusedGateway; },
+  ]) {
+    const bad = structuredClone(reused); mutate(bad);
+    assert.throws(() => validatePrivateImageManifest(bad));
+  }
   for (const mutate of [
     bad => { delete bad.sources.frontend.qualificationTargetProfile; },
     bad => { bad.sources.frontend.qualificationTargetProfile.id = "wrong-profile"; },

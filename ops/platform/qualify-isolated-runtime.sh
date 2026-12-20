@@ -29,7 +29,13 @@ if [[ -n ${SHARED_NATIVE_CACHE_ROOT:-} ]]; then
   NATIVE_REFERENCE_PENDING=$(mktemp -d "$SHARED_NATIVE_CACHE_ROOT/pending.XXXXXXXX")
   export NATIVE_REFERENCE_PENDING
 fi
-node "${BASH_SOURCE[0]%/*}/prewarm-candidate-runtime.mjs" "${prewarm_args[@]}"
+if [[ "${prewarm_args[3]}" == --no-reference-cache ]]; then
+  [[ -z ${NATIVE_REFERENCE_PENDING:-} ]]
+  [[ "${prewarm_args[0]}" == gateway || "${prewarm_args[0]}" == migration ]]
+  test "$(git -C "${prewarm_args[1]}" rev-parse HEAD)" = "${prewarm_args[2]}" || exit 1
+else
+  node "${BASH_SOURCE[0]%/*}/prewarm-candidate-runtime.mjs" "${prewarm_args[@]}"
+fi
 "$@"
 if [[ -n ${NATIVE_REFERENCE_PENDING:-} ]]; then
   node "${BASH_SOURCE[0]%/*}/prewarm-candidate-runtime.mjs" --publish

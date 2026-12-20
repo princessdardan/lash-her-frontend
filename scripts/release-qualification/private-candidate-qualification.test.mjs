@@ -80,7 +80,12 @@ test("the frontend publisher is disabled by default and builds only the two publ
   assert.equal(job.steps.find(step => step.id === "image").with["build-contexts"], "${{ steps.shared-node.outputs.context }}");
   const verify = job.steps.find(step => step.name === "Verify the native runtime and enforce HIGH/CRITICAL scan");
   assert.equal(verify.env.SHARED_NODE_CONTEXT, "${{ steps.shared-node.outputs.context }}");
-  assert.match(verify.run, /^bash ops\/platform\/qualify-isolated-runtime\.sh/u);
+  assert.match(verify.run, /^bash ops\/platform\/qualify-isolated-runtime\.sh/mu);
+  for (const name of ["Restore the exact tested OCI archive", "Select the exact upstream tested OCI archive"]) {
+    assert.ok(names.indexOf(name) < names.indexOf("Verify the native runtime and enforce HIGH/CRITICAL scan"));
+  }
+  assert.match(job.steps.find(step => step.id === "image").if, /source-image\.outputs\.id == ''/u);
+  assert.match(job.steps.at(-1).with["subject-digest"], /steps\.tested\.outputs\.digest/u);
 });
 
 test("anonymous OCI attestations must link the exact public image index and bundle bytes", () => {

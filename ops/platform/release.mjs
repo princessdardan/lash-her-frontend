@@ -128,7 +128,11 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile, off
     require(digest(artifact?.sbomSha256) && digest(artifact?.provenanceSha256), `${name} SBOM and verified provenance required`);
     require(artifact?.scan === "passed", `${name} dependency/image scan must pass`);
     if (offlinePrivate) {
-      require(value.imageEvidenceVersion === 2, "Private image evidence version required");
+      require([2, 3].includes(value.imageEvidenceVersion), "Private image evidence version required");
+      const gatewayReuse = value.imageEvidenceVersion === 3 && name === "gateway";
+      require(gatewayReuse ? artifact?.buildMode === "reused" && artifact.reusedGateway?.version === 1 &&
+        digest(artifact.reusedGateway.inputsSha256) && digest(artifact.reusedGateway.selectionBundleSha256) :
+        artifact?.buildMode === "built" && !Object.hasOwn(artifact, "reusedGateway"), "Private image evidence mode mismatches its version");
     } else {
       // A private manifest stripped of its version/profile must still be
       // refused by every existing release and staging entry point.
