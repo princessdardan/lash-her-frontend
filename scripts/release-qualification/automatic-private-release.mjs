@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_WORKFLOW,
+import { STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "../../ops/platform/qualification-target-profile.mjs";
+import { isGithubId, isRevision, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_WORKFLOW,
   SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, privateSourceTuple } from "../../ops/platform/source-policy.mjs";
 import { resolveSignedFrontendCi } from "./automatic-frontend-publisher.mjs";
 import { privateQualificationSourceApi, readCanonicalMain, readWorkflowBytes, requireReleaseOwner,
@@ -13,6 +14,23 @@ const course = SOURCE_REPOSITORIES.course;
 const ref = "refs/heads/main";
 const services = Object.keys(SOURCE_REPOSITORIES);
 const hash = bytes => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+export function assertAutomaticCompletionBinding(candidate, current, operation) {
+  assert.ok(["duplicate", "recheck"].includes(operation));
+  assert.equal(candidate.sourceApproval.mode, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL);
+  assert.equal(candidate.sourceApproval.sourceTupleSha256, current.tuple);
+  const profile = STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE;
+  assert.deepEqual(candidate.qualificationTargetProfile, profile);
+  const expected = Object.fromEntries(Object.entries(current.sources).map(([service, proof]) =>
+    [service, { ...proof, qualificationTargetProfile: profile }]));
+  assert.deepEqual(candidate.sources, expected, "Signed source evidence differs from the current authority");
+  if (operation === "duplicate") {
+    assert.notEqual(candidate.qualificationWorkflow.runId, current.qualificationWorkflow.runId);
+  } else {
+    assert.deepEqual(candidate.qualificationWorkflow, current.qualificationWorkflow);
+    assert.deepEqual(candidate.buildWorkflow, current.frontendWorkflow);
+  }
+}
+
 export function automaticQualificationContext(env, payload) {
   assert.ok(env.PRIVATE_QUALIFICATION_AUTO_ENABLED === "true" && env.GITHUB_ACTIONS === "true" &&
     env.RUNNER_ENVIRONMENT === "github-hosted" && env.GITHUB_REPOSITORY === course &&
