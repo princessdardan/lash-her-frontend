@@ -58,3 +58,26 @@ echo scanned >> "$CALLS"; exit "$VERIFY"
     assert.deepEqual(readdirSync(pool), []);
   });
 }
+
+test("tested archives still use a fresh builder and require the exact checked-out source", t => {
+  const tmp = mkdtempSync(join(tmpdir(), "uncached-runtime-test-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const log = join(tmp, "calls");
+  writeFileSync(join(tmp, "docker"), '#!/bin/bash\nprintf "docker %s\\n" "$*" >> "$CALLS"\nif [[ "$2" == create ]]; then echo clean-reference-builder; fi\n',
+    { mode: 0o755 });
+  writeFileSync(join(tmp, "git"), '#!/bin/bash\nprintf "%s\\n" "$FIXTURE_COMMIT"\n', { mode: 0o755 });
+  writeFileSync(join(tmp, "node"), '#!/bin/bash\nprintf "node %s %s\\n" "$BUILDX_BUILDER" "$1" >> "$CALLS"\n',
+    { mode: 0o755 });
+  for (const matches of [true, false]) {
+    writeFileSync(log, "");
+    const source = "a".repeat(40);
+    const result = spawnSync("bash", [helper, "gateway", "/owned-source", source, "--no-reference-cache", "node", "verify.mjs"],
+      { env: { PATH: tmp + delimiter + process.env.PATH, CALLS: log, FIXTURE_COMMIT: matches ? source : "b".repeat(40) } });
+    assert.equal(result.status, matches ? 0 : 1);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
+      "docker buildx create --driver docker-container --driver-opt default-load=true",
+      ...(matches ? ["node clean-reference-builder verify.mjs"] : []),
+      "docker buildx rm clean-reference-builder",
+    ]);
+  }
+});

@@ -6,11 +6,12 @@ import { pathToFileURL } from "node:url";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { recoveryHarnessFailureCheckpoint } from "../../ops/platform/phase2-harness-profile.mjs";
+import { gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
 import { collectFrontendReleaseEvidence } from "./collect-frontend-release-evidence.mjs";
 import { collectPrivateApiEvidence } from "./collect-private-api-evidence.mjs";
 import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
-import { validateOfflineTrustRoots, verifyFrontendImageIndexEvidence, verifyOfflineHistoricalManifest, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
+import { validateOfflineTrustRoots, verifyFrontendImageIndexEvidence, verifyOfflineHistoricalManifest, verifyGatewaySelectionAttestation, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
 import { privateQualificationSourceApi, privateRegistryReader } from "./private-registry-evidence.mjs";
 import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
@@ -71,7 +72,8 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
   verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
   mkdirSync(evidence, { mode: 0o700 });
   enter("frontend publish evidence");
-  const published = collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust });
+  const published = await collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust,
+    gatewayReused: authority.gatewayReused, root: frontend, api });
   enter("private API publish evidence");
   const registry = privateRegistryReader(realpathSync(dockerConfig));
   for (const service of ["course", "community"]) {
@@ -117,8 +119,16 @@ function requireCachedImages({ config, evidence, frontend, env, qualificationWor
     const digest = artifactHash(index);
     assert.equal(image, `ghcr.io/princessdardan/${repository}@${digest}`);
     const verify = publicImage ? verifyFrontendImageIndexEvidence : verifyPrivateImageIndexEvidence;
-    const workflow = authority.producers[source];
+    let workflow = authority.producers[source];
     assert.equal(workflow.commit, config.revisions[source]);
+    if (component.key === "gateway" && authority.gatewayReused) {
+      const reuse = JSON.parse(readArtifactEvidence(fileFor(evidence, "gateway-reuse-origin.json")));
+      assert.equal(reuse.digest, digest);
+      assert.deepEqual(reuse.binding, gatewayReuseBinding(frontend, workflow.commit, reuse.workflow));
+      verifyGatewaySelectionAttestation({ current: workflow, origin: reuse.workflow, digest, binding: reuse.binding, trust,
+        bundle: readArtifactEvidence(fileFor(evidence, "gateway-reuse-selection-bundle.json")) });
+      workflow = reuse.workflow;
+    }
     verify({ component, workflow, index, digest, trust, bundle: readArtifactEvidence(fileFor(evidence, `${local}-bundle.json`)) });
     const [observed] = JSON.parse(run("docker", ["image", "inspect", image], frontend, env));
     assert.ok(observed.RepoDigests?.includes(image) && observed.Os === "linux" && observed.Architecture === "amd64");

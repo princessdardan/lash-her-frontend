@@ -9,7 +9,7 @@ import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { frontendMigrationArtifact } from "../../ops/platform/frontend-migration.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { validateOfflineTrustRoots, validatePrivateImageManifest, verifyFrontendImageIndexEvidence,
-  verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
+  verifyGatewaySelectionAttestation, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
 import { resolvePrivatePublisher } from "./private-registry-evidence.mjs";
 import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
 import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
@@ -18,6 +18,9 @@ import { isRevision, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICA
 import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { assertOneSuccessfulStep, resolveAutomaticRelease, verifyExactReleaseRun,
   verifyFrontendProducer } from "./automatic-private-release.mjs";
+
+import { gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
+import { verifyOriginalGatewayRun } from "./select-gateway-reuse.mjs";
 
 const main = "refs/heads/main";
 
@@ -115,12 +118,24 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
   const read = (component, suffix) => readArtifactEvidence(join(evidence, `${component.local}-${suffix}.json`));
   for (const component of ARTIFACT_COMPONENTS) {
     const { key, local, source: service } = component;
-    const workflow = authority.producers[service];
+    let workflow = authority.producers[service];
     assert.equal(artifactHash(readFileSync(join(sourceDirectory(sourceRoot, service), ".github/workflows/ci.yml"))),
       candidate.sources[service].ciWorkflowSha256);
     assert.ok(isArtifactDigest(inputHashes[key]), "Reviewed build closure required");
     const index = read(component, "index"), bundle = read(component, "bundle"), digest = artifactHash(index);
     const provenance = read(component, "buildkit-provenance"), sbom = read(component, "sbom");
+    let reusedGateway;
+    if (key === "gateway" && authority.gatewayReused) {
+      const reuse = JSON.parse(read(component, "reuse-origin"));
+      assert.equal(reuse.digest, digest);
+      const binding = gatewayReuseBinding(root, workflow.commit, reuse.workflow);
+      assert.deepEqual(reuse.binding, binding);
+      const selectionBundle = read(component, "reuse-selection-bundle");
+      verifyGatewaySelectionAttestation({ current: workflow, origin: reuse.workflow, digest, binding, trust, bundle: selectionBundle });
+      reusedGateway = { ...binding, selectionBundleSha256: artifactHash(selectionBundle) };
+      workflow = reuse.workflow;
+      await verifyOriginalGatewayRun(api, workflow);
+    }
     const repository = service === "frontend" ? artifactRepository(component) : `ghcr.io/princessdardan/lash-her-private-${local}`;
     const image = `${repository}@${digest}`;
     const verify = service === "frontend" ? verifyFrontendImageIndexEvidence : verifyPrivateImageIndexEvidence;
@@ -135,8 +150,9 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     const runtime = readArtifactEvidence(join(evidence, `${local}-runtime`, "verification.json"));
     const runtimeImage = JSON.parse(runtime).image;
     assert.ok(runtimeImage.RepoDigests?.includes(image) && isArtifactDigest(runtimeImage.Id));
-    candidate.artifacts[key] = { image, scan: "passed", platform: ARTIFACT_PLATFORM, buildMode: "built",
-      localImageId: runtimeImage.Id, selectedSourceCommit: workflow.commit, producer: { sourceCommit: workflow.commit, workflow },
+    candidate.artifacts[key] = { image, scan: "passed", platform: ARTIFACT_PLATFORM, buildMode: reusedGateway ? "reused" : "built",
+      ...(reusedGateway ? { reusedGateway } : {}),
+      localImageId: runtimeImage.Id, selectedSourceCommit: candidate.sources[service].commit, producer: { sourceCommit: workflow.commit, workflow },
       sbomSha256: artifactHash(sbom), provenanceSha256: artifactHash(bundle), builderProvenanceSha256: artifactHash(provenance),
       buildInputsSha256: inputHashes[key], verificationSha256: artifactHash(read(component, "verification")),
       runtimeVerificationSha256: artifactHash(runtime) };
@@ -150,7 +166,7 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
       candidate.artifacts.frontendMigration.image.split("@")[1]) };
   const report = readArtifactEvidence(join(evidence, "container-harness.json"));
   const qualified = qualifyHarness(candidate, JSON.parse(report), report, frontendReport);
-  const privateManifest = { ...bindStagingCandidateProfile(qualified, main), version: 4, imageEvidenceVersion: 2, artifactRegistryProfile: "private-api-v1" };
+  const privateManifest = { ...bindStagingCandidateProfile(qualified, main), version: 4, imageEvidenceVersion: authority.gatewayReused ? 3 : 2, artifactRegistryProfile: "private-api-v1" };
   validatePrivateImageManifest(privateManifest);
   assert.deepEqual(await verifyPrivateQualificationInputs(inputs), authority, "Qualification source tuple changed");
   return privateManifest;
