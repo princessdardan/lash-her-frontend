@@ -176,6 +176,44 @@ function privateScans({ sourceRoot, evidence, emptyConfig, enter, ...binding }) 
   }
 }
 
+const ownedMigrationPhases = new Set([
+  "initialization", "cluster", "source-fixture", "p506-physical-witness-pg18", "reference-schema",
+  "operator-search-path-shadow-control", "fresh-cli", "noop-cli", "profiled-current-readonly-cli",
+  "locked-frontend-continuation", "idle-session-loss-during-continuation", "successful-sql-failed-frontend-continuation",
+  "data-bearing-upgrade", "negative-cli", "production-promotion", "durable-frontend-admission",
+  "historical-frontend-logins", "frontend-writer-route-admission", "frontend-reconciliation-owned-route",
+  "frontend-interactive-owned-route", "frontend-worker-owned-route", "frontend-bootstrap-owned-probe",
+  "customer-identity-owned-database", "customer-lifecycle-owned-database", "frontend-identity-admin-lifecycle-owned-routes",
+]);
+
+export function frontendMigrationFailure(error) {
+  if (error?.code === "ETIMEDOUT") return "timeout";
+  if (error?.status === 137) return "exit-137";
+  if (error?.code === "ENOBUFS") return "output-limit";
+  const stderr = error?.stderr;
+  if (!(typeof stderr === "string" || Buffer.isBuffer(stderr)) || Buffer.byteLength(stderr) > 32_768) return "unclassified";
+  const phases = [];
+  for (const line of String(stderr).split("\n")) {
+    try {
+      const result = JSON.parse(line);
+      if (result?.status === "OWNED_FRONTEND_MIGRATION_FAILED" && result.providerTouched === false &&
+          ownedMigrationPhases.has(result.phase)) phases.push(result.phase);
+    } catch { /* Only the owned fixture's fixed machine-readable stage is public in this job. */ }
+  }
+  return phases.length === 1 ? phases[0] : "unclassified";
+}
+
+export function runOwnedFrontendMigrationCommand(program, args, cwd, env, enter) {
+  try {
+    return execFileSync(program, args, {
+      cwd, env, timeout: 180 * 60_000, maxBuffer: 512 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    enter("frontend PostgreSQL migration fixture: " + frontendMigrationFailure(error));
+    throw new Error("Owned frontend migration fixture refused");
+  }
+}
+
 function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
   enter("isolated Docker daemon for rehearsal");
   const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
@@ -198,11 +236,12 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }
     ...["routes.json", "assessment-attempt.mjs", "lesson-resume-position.mjs", "staging-owner-authoring.mjs",
       "staging-owner-authoring-fixture.json", "staging-review-community.mjs", "staging-review-notifications.mjs"].map(file => `ops/gateway/${file}`)];
   enter("frontend PostgreSQL migration fixture");
-  const migration = run("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+  const migration = runOwnedFrontendMigrationCommand("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges", "--memory", "1g", "--pids-limit", "256", "--shm-size", "256m",
     "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
     "--env", `FRONTEND_MIGRATION_IMAGE_DIGEST=${images.frontendMigration.split("@")[1]}`,
-    ...paths.flatMap(path => ["--mount", `type=bind,src=${join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env);
+    ...paths.flatMap(path => ["--mount", `type=bind,src=${join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env, enter);
+  enter("frontend PostgreSQL migration fixture receipt");
   const result = JSON.parse(migration);
   assert.equal(result.status, "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS");
   assert.equal(result.providerTouched, false);

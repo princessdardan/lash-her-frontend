@@ -9,6 +9,7 @@ const inputPaths = [
   "ops/gateway", "contracts/api-integration", ".github/workflows/ci.yml", PRIVATE_FRONTEND_WORKFLOW,
   "ops/platform/artifact-build-inputs.mjs", "ops/platform/artifact-candidate.mjs", "ops/platform/release.mjs",
   "ops/platform/source-policy.mjs", "ops/platform/prewarm-candidate-runtime.mjs", "ops/platform/qualify-isolated-runtime.sh",
+  "ops/platform/frontend-migration-deps/package.json", "ops/platform/frontend-migration-deps/package-lock.json",
   "scripts/ci-image-inputs.mjs", "scripts/ci-application-scope.mjs", "scripts/release-qualification",
 ];
 

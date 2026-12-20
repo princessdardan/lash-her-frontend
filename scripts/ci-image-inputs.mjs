@@ -22,13 +22,22 @@ const frontendFiles = new Set([
   "ops/gateway/staging-review-community.mjs", "ops/gateway/staging-review-notifications.mjs",
 ]);
 
+const gatewayPublisherInputs = new Set([
+  ".github/workflows/frontend-release-images.yml",
+  "ops/platform/frontend-migration-deps/package.json",
+  "ops/platform/frontend-migration-deps/package-lock.json",
+  "scripts/release-qualification/tested-frontend-image.mjs",
+  "scripts/release-qualification/unpack-tested-frontend-image.py",
+]);
+
 function imageInput(target, path) {
   if (path === "ops/platform/prewarm-candidate-runtime.mjs") return true;
   if (target === "frontend") {
     if (frontendNonInputs.has(path)) return false;
     return frontendFiles.has(path) || frontendDirectories.some(directory => path.startsWith(directory));
   }
-  return path.startsWith("ops/gateway/") && path !== "ops/gateway/README.md" && !/^ops\/gateway\/[^/]+\.test\.mjs$/u.test(path);
+  return gatewayPublisherInputs.has(path) ||
+    (path.startsWith("ops/gateway/") && path !== "ops/gateway/README.md" && !/^ops\/gateway\/[^/]+\.test\.mjs$/u.test(path));
 }
 
 function git(...args) {

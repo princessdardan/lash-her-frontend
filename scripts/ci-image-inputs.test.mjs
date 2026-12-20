@@ -174,6 +174,15 @@ test("image qualification follows the changed inputs and full release dispatch",
     git("checkout", "--detach", documentation);
     const ui = commit("src/app/page.tsx", "export default function Page() { return null; }\n");
     push(documentation, ui, [false, false]);
+    let publisherBase = ui;
+    for (const path of [".github/workflows/frontend-release-images.yml",
+      "scripts/release-qualification/tested-frontend-image.mjs", "scripts/release-qualification/unpack-tested-frontend-image.py",
+      "ops/platform/frontend-migration-deps/package.json", "ops/platform/frontend-migration-deps/package-lock.json"]) {
+      const publisherHead = commit(path, "new publisher verification input\n");
+      check("push", { before: publisherBase, after: publisherHead, ref: "refs/heads/main" }, [true, true]);
+      publisherBase = publisherHead;
+    }
+    git("checkout", "--detach", ui);
     const transfer = commit("ops/platform/host/frontend_transfer.py", "# transfer\n");
     const rehearsal = commit("ops/platform/host/frontend_transfer_test.py", "# rehearsal\n");
     const guide = commit("ops/platform/source-gate.md", "Guide\n");
