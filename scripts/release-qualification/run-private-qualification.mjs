@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
+import { recoveryHarnessFailureCheckpoint } from "../../ops/platform/phase2-harness-profile.mjs";
 import { collectFrontendReleaseEvidence } from "./collect-frontend-release-evidence.mjs";
 import { collectPrivateApiEvidence } from "./collect-private-api-evidence.mjs";
 import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
@@ -203,9 +204,19 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }
     sources: binding.config.revisions, images }), { flag: "wx", mode: 0o600 });
   writeFileSync(predecessor, JSON.stringify({ releaseId: previous.releaseId, contractPhase: previous.contractPhase,
     images: Object.fromEntries(Object.entries(previous.artifacts).map(([key, entry]) => [key, entry.image])) }), { flag: "wx", mode: 0o600 });
-  run(process.execPath, [join(frontend, "ops/platform/published-recovery-harness.mjs"), "--source-root", frontend,
-    "--docker-host", env.DOCKER_HOST, "--candidate", selected, "--rollback-candidate", predecessor,
-    "--output", fileFor(evidence, "private-harness-compatibility.json"), "--cached-only", "--private-images"], frontend, env);
+  const recoveryReport = fileFor(evidence, "private-harness-compatibility.json");
+  try {
+    run(process.execPath, [join(frontend, "ops/platform/published-recovery-harness.mjs"), "--source-root", frontend,
+      "--docker-host", env.DOCKER_HOST, "--candidate", selected, "--rollback-candidate", predecessor,
+      "--output", recoveryReport, "--cached-only", "--private-images"], frontend, env);
+  } catch (error) {
+    // Only pass fixed checkpoint labels across the private fixture boundary.
+    let checkpoint;
+    try { checkpoint = recoveryHarnessFailureCheckpoint(JSON.parse(readArtifactEvidence(recoveryReport))); }
+    catch { /* The harness may have exited before writing its receipt. */ }
+    if (checkpoint) enter(`mixed namespace rollback harness: ${checkpoint}`);
+    throw error;
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

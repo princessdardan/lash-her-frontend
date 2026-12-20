@@ -7,7 +7,8 @@ import { build } from "esbuild";
 import { generateKeyPair, exportJWK, exportPKCS8, SignJWT } from "jose";
 import { parseArgs } from "node:util";
 import { localImageId, verifyCleanContainerStop } from "./local-images.mjs";
-import { courseHarnessAuth, disabledCourseWorkerEnvironment, phase2Workers } from "./phase2-harness-profile.mjs";
+import { courseHarnessAuth, disabledCourseWorkerEnvironment, phase2Workers, recoveryRounds,
+  waitForCarriedPublisherRecovery } from "./phase2-harness-profile.mjs";
 import { verifyRecoveredWork } from "./host/staging_work.mjs";
 
 // Supplemental owned test; never deploys or connects to a staging database.
@@ -66,7 +67,7 @@ Object.assign(environment, {
 const composeArgs = ["--host", args["docker-host"], "compose", "--env-file", join(directory, "compose.env"), "--project-name", project, "-f", join(root, "ops/platform/compose.yaml"), "-f", join(directory, "override.yaml")];
 const logPath = join(directory, "harness.log");
 const log = openSync(logPath, "a", 0o600);
-let started = false;
+let started = false, round = "setup", checkpoint = "fixture-setup";
 const rounds = [], sqlReceipts = [], transitions = [];
 let resultReceipt = { status: "PUBLISHED_RECOVERY_HARNESS_FAILED", runId, currentRelease: selected.releaseId, rollbackRelease: previous.releaseId, contractPhase: phase };
 
@@ -168,7 +169,8 @@ try {
   if (!cachedOnly) run("docker", ["pull", "--platform", "linux/amd64", postgresImage]);
   compose(["up", "--pull", "never", "-d", "postgres"]);
   await waitFor("postgres", () => spawnSync("docker", [...composeArgs, "exec", "-T", "postgres", "pg_isready", "-U", "postgres"], { env: environment, stdio: "ignore" }).status === 0);
-  const sql = (name, statement) => JSON.parse(compose(["exec", "-T", "postgres", "psql", "-U", "postgres", "-d", `lash_her_${name}_p1_test`, "-v", "ON_ERROR_STOP=1", "-A", "-t", "-c", statement], { stdio: ["ignore", "pipe", log] }).stdout.toString().trim());
+  const sql = (name, statement, timeout = 180_000) => JSON.parse(compose(["exec", "-T", "postgres", "psql", "-U", "postgres", "-d", `lash_her_${name}_p1_test`, "-v", "ON_ERROR_STOP=1", "-A", "-t", "-c", statement], { stdio: ["ignore", "pipe", log], timeout }).stdout.toString().trim());
+  checkpoint = "database-migrations";
   for (const name of ["course", "community"]) {
     compose(["exec", "-T", "postgres", "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", `CREATE DATABASE lash_her_${name}_p1_test`]);
     const migrated = run("docker", ["run", "--rm", "--pull=never", "--network", `${project}_test_database`, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--memory=512m", "--pids-limit=128",
@@ -193,6 +195,8 @@ try {
   let priorData, carriedEvents, fixture = { userId, courseId };
   seed(fixture);
   for (const [index, candidate] of [selected, previous, selected].entries()) {
+    round = recoveryRounds[index];
+    checkpoint = "service-start";
     environment.GATEWAY_IMAGE = candidate.images.gateway;
     environment.COURSE_RUNTIME_IMAGE = candidate.images.courseRuntime;
     environment.COMMUNITY_RUNTIME_IMAGE = candidate.images.communityRuntime;
@@ -200,6 +204,7 @@ try {
     for (const name of ["results.json", "grant.json", "authority.json", "restart-ready.json", "restarted.json"]) rmSync(join(output, name), { force: true });
     compose(["up", "--pull", "never", "-d", "--force-recreate", "observer", "course-publisher", "course-snapshot", ...additionalWorkers, "gateway"]);
     for (const worker of additionalWorkers) await waitFor(`${worker} disabled readiness`, () => spawnSync("docker", [...composeArgs, "exec", "-T", worker, "node", "-e", workerProbe], { env: environment, stdio: "ignore" }).status === 0, 90_000);
+    checkpoint = "grant-publication";
     await waitFor("grant", () => existsSync(join(output, "grant.json")), 90_000);
     // Initial reconciliation can otherwise populate the projection before the
     // publisher, changing its valid outcome to superseded. Start that worker
@@ -214,11 +219,13 @@ try {
       initialPublication = { inboxApplied: inbox.length, sourceOutboxDelivered: delivered.length };
       return true;
     }, 90_000);
+    checkpoint = "worker-restart";
     compose(["up", "--pull", "never", "-d", "community-worker"]);
     compose(["exec", "-T", "community-api", "node", "/test/authority.mjs"]);
     await waitFor("restart readiness", () => existsSync(join(output, "restart-ready.json")), 90_000);
     compose(["restart", "community-worker"]);
     write("out/restarted.json", { restarted: true });
+    checkpoint = "application-results";
     await waitFor("results", () => existsSync(join(output, "results.json")), 90_000);
     const result = JSON.parse(readFileSync(join(output, "results.json"), "utf8"));
     if (result.records.some((record) => !record.passed)) throw new Error("Published cross-application check failed");
@@ -229,22 +236,28 @@ try {
       if (actual.reference !== expected) throw new Error("Published running image differs from selected digest");
       return { service, containerId: id, ...actual };
     });
+    let recovered = [];
+    if (carriedEvents) {
+      checkpoint = "carried-work";
+      // The grant checked above can be on the early retry's course. The
+      // other course must independently recover its retained lease.
+      recovered = await waitForCarriedPublisherRecovery(carriedEvents, ids => sql("course", `
+        SELECT json_agg(t) FROM (
+          SELECT event_id, canonical_digest, state, lease_owner, lease_expires_at, delivered_at, attempts_in_cycle
+          FROM community_enrollment_outbox WHERE event_id IN (${ids.map(id => `'${id}'`).join(",")})
+          ORDER BY event_id
+        ) t`, 10_000), waitFor);
+    }
+    checkpoint = "data-preservation";
     const data = snapshots();
     if (cachedOnly && JSON.stringify(journalHashes()) !== JSON.stringify(postMigrationJournals)) throw new Error("Owned post-migration journals changed during runtime rehearsal");
     if (priorData && !preserves(priorData, data)) throw new Error("Prior business data changed during application replacement");
-    let recovered = [];
-    if (carriedEvents) {
-      recovered = sql("course", `SELECT json_agg(t) FROM (SELECT event_id,canonical_digest,state,lease_owner,lease_expires_at,delivered_at,attempts_in_cycle FROM community_enrollment_outbox WHERE event_id IN (${carriedEvents.map((event) => `'${event.eventId}'`).join(",")}) ORDER BY event_id) t`);
-      for (const event of carriedEvents) {
-        const row = recovered.find((row) => row.event_id === event.eventId);
-        if (!row || row.canonical_digest !== event.canonicalDigest || row.state !== "delivered" || row.lease_owner !== null || row.lease_expires_at !== null || Date.parse(row.delivered_at) < Date.parse(event.notBefore) || (event.kind === "scheduled-retry" && row.attempts_in_cycle < 1)) throw new Error("Durable lease/retry recovery failed");
-      }
-    }
-    rounds.push({ phase: ["current", "compatible-rollback", "restore-current"][index], releaseId: candidate.releaseId, records: result.records, runningImages, initialPublication,
+    rounds.push({ phase: round, releaseId: candidate.releaseId, records: result.records, runningImages, initialPublication,
       preservedPriorBusinessRows: !priorData || preserves(priorData, data), dataSha256: createHash("sha256").update(JSON.stringify(data)).digest("hex"), recoveredPendingEvents: recovered.length });
     priorData = data;
     // Exercise the production gateway daemon's start and SIGTERM path as well
     // as the owned request driver. Its current OIDC issuer is synthetic.
+    checkpoint = "gateway-readiness";
     compose(["rm", "-f", "gateway"]);
     write("gateway-daemon.yaml", "services:\n  gateway:\n    command: [node, server.mjs]\n");
     run("docker", [...composeArgs.slice(2), "-f", join(directory, "gateway-daemon.yaml"), "up", "--pull", "never", "-d", "--no-deps", "gateway"]);
@@ -263,6 +276,7 @@ try {
       '{"containerId":{{json .Id}},"reference":{{json .Config.Image}},"state":{{json .State}}}', id], { stdio: ["ignore", "pipe", log] }).stdout);
     let publisherStop;
     const stopPublisher = () => {
+      checkpoint = "graceful-stop";
       const running = privateImages ? observeRunning("course-publisher") : undefined;
       compose(["stop", "-t", "30", "course-publisher"]);
       if (running) publisherStop = { running, finishedAt: verifyCleanContainerStop(running, observeStopped(running.containerId)) };
@@ -270,6 +284,7 @@ try {
     const next = [{ userId: randomUUID(), courseId: randomUUID() }, { userId: randomUUID(), courseId: randomUUID() }];
     if (index < 2) {
       stopPublisher();
+      checkpoint = "retain-work";
       compose(["rm", "-s", "-f", "gateway"]);
       if (index === 0) {
         // Use ordinary administrator APIs rather than a SQL seed for the
@@ -298,6 +313,7 @@ try {
         rounds.at(-1).ordinaryAdminFixture = { ...fixtureProof, retainedWork, recoveredWork, outboxDelivered: delivered.length, inboxApplied: inbox.length,
           preservedDataSha256: createHash("sha256").update(JSON.stringify(preserved)).digest("hex") };
         stopPublisher();
+        checkpoint = "retain-work";
         compose(["up", "--pull", "never", "-d", "--no-deps", "community-worker"]);
       }
       for (const value of next) seed(value);
@@ -309,11 +325,13 @@ try {
       carriedEvents = leaseReceipt.events; fixture = next[0];
       transitions.push({ fromRelease: candidate.releaseId, pendingState: leaseReceipt });
       // Recreate the daemon before the common stop, to retain its exit status.
+      checkpoint = "gateway-readiness";
       run("docker", [...composeArgs.slice(2), "-f", join(directory, "gateway-daemon.yaml"), "up", "--pull", "never", "-d", "--no-deps", "gateway"]);
       await waitFor("replacement gateway daemon health", () => spawnSync("docker", [...composeArgs, "exec", "-T", "gateway", "node", "-e", "fetch('http://127.0.0.1:9100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"], { env: environment, stdio: "ignore" }).status === 0);
     }
     // Rounds with lease carryover stop the publisher early. Capture before
     // that stop rather than restarting it and consuming the pending work.
+    checkpoint = "graceful-stop";
     const stopReadyImages = privateImages ? services.map(service =>
       service === "course-publisher" && publisherStop ? publisherStop.running : observeRunning(service)) : runningImages;
     const beforeStop = Date.now();
@@ -342,13 +360,17 @@ try {
     ...(cachedOnly ? { cachedOnly: true, postMigrationJournals } : {}) };
 
 } catch (error) {
-  resultReceipt = { ...resultReceipt, rounds, transitions, ownedMigrations: sqlReceipts, reason: error instanceof Error && /^(?:Published|Owned|Prior|Durable|Process|Isolated|Harness)/u.test(error.message) ? error.message : "Owned recovery fixture failed" };
+  resultReceipt = { ...resultReceipt, rounds, transitions, ownedMigrations: sqlReceipts, failedCheckpoint: { round, checkpoint }, reason: error instanceof Error && /^(?:Published|Owned|Prior|Durable|Process|Isolated|Harness)/u.test(error.message) ? error.message : "Owned recovery fixture failed" };
   process.exitCode = 1;
 } finally {
   if (started) spawnSync("docker", [...composeArgs, "logs", "--no-color"], { env: environment, stdio: ["ignore", log, log], timeout: 10_000 });
   const cleanup = started ? spawnSync("docker", [...composeArgs, "down", "--volumes", "--remove-orphans"], { env: environment, stdio: ["ignore", log, log], timeout: 60_000 }) : { status: 0 };
   resultReceipt.cleanupPassed = cleanup.status === 0;
-  if (!resultReceipt.cleanupPassed) { resultReceipt.status = "PUBLISHED_RECOVERY_HARNESS_CLEANUP_REQUIRES_REVIEW"; process.exitCode = 1; }
+  if (!resultReceipt.cleanupPassed) {
+    resultReceipt.status = "PUBLISHED_RECOVERY_HARNESS_CLEANUP_REQUIRES_REVIEW";
+    resultReceipt.failedCheckpoint ??= { round, checkpoint: "cleanup" };
+    process.exitCode = 1;
+  }
   closeSync(log);
   resultReceipt.fixtureDirectory = directory;
   // All credentials are synthetic, but still discard them after owned cleanup.
