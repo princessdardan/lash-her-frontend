@@ -66,6 +66,7 @@ test("an ordinary frontend change preserves gateway inputs, while CI, contracts,
     ".github/workflows/ci.yml", ".github/workflows/frontend-release-images.yml",
     "ops/platform/artifact-build-inputs.mjs", "ops/platform/artifact-candidate.mjs", "ops/platform/release.mjs",
     "ops/platform/source-policy.mjs", "ops/platform/prewarm-candidate-runtime.mjs", "ops/platform/qualify-isolated-runtime.sh",
+    "ops/platform/frontend-migration-deps/package.json", "ops/platform/frontend-migration-deps/package-lock.json",
     "scripts/ci-image-inputs.mjs", "scripts/ci-application-scope.mjs", "scripts/release-qualification/source-policy.mjs",
   ];
   for (const path of files) write(path, "fixture\n");

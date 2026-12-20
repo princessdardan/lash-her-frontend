@@ -74,6 +74,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-qualification/automatic-frontend-publisher.mjs
+      - name: Install the locked migration verifier dependencies
+        if: github.event_name == 'workflow_run'
+        run: |
+          test ! -e node_modules && test ! -L node_modules
+          verifier=$(mktemp -d "$RUNNER_TEMP/frontend-release-verifier.XXXXXXXX")
+          cp ops/platform/frontend-migration-deps/package{,-lock}.json "$verifier/"
+          npm ci --prefix "$verifier" --ignore-scripts --no-audit --no-fund
+          mv -- "$verifier/node_modules" "$GITHUB_WORKSPACE/node_modules"
+          node --input-type=module -e 'await import("./scripts/release-qualification/tested-frontend-image.mjs"); await import("./scripts/release-qualification/select-gateway-reuse.mjs");'
       - name: Select the exact upstream tested OCI archive
         id: source-image
         if: github.event_name == 'workflow_run'
