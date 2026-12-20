@@ -23,6 +23,7 @@ export default async function SiteLayout({
 
   return (
     <>
+      {/* Keep this jump target aligned with the main-content ID in MainWrapper. */}
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-lh-primary focus:text-white focus:top-0 focus:left-0"
