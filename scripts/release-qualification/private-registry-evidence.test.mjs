@@ -363,6 +363,33 @@ test("frontend PR scope preserves legitimate skipped application jobs and reject
 });
 
 
+test("release proof accepts the scoped rollback PR and still requires all eleven successful main checks", async () => {
+  const f = automaticFixture();
+  const files = [
+    "ops/platform/phase2-harness-profile.mjs",
+    "ops/platform/published-recovery-harness.mjs",
+    "scripts/release-qualification/run-private-qualification.mjs",
+    "scripts/release-qualification/rollback-recovery.test.mjs",
+  ].map(filename => ({ status: "modified", filename }));
+  f.pr.changed_files = files.length;
+  f.routes[f.prRoot + "/files?per_page=100"] = files;
+  const { env, payload } = f.hint("community");
+  const verify = () => resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload));
+  assert.ok(await verify());
+
+  const main = f.routes[f.frontendRoot + "/actions/runs/351/attempts/1/jobs?per_page=100"].jobs;
+  for (const name of ["database", "browser (webkit)", "browser"]) {
+    const job = main.find(job => job.name === name);
+    job.conclusion = "skipped";
+    await assert.rejects(verify());
+    job.conclusion = "success";
+  }
+
+  // Only the database and browser workloads are scoped for this change.
+  f.prJobs.find(job => job.name === "build").conclusion = "skipped";
+  await assert.rejects(verify());
+});
+
 test("the public automatic publisher checks the first successful upstream CI and its active hosted run", async () => {
   const f = automaticFixture();
   const environment = { FRONTEND_RELEASE_AUTO_ENABLED: "true", GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted",

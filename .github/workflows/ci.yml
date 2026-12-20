@@ -393,7 +393,8 @@ jobs:
   application-scope:
     runs-on: ubuntu-latest
     outputs:
-      required: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'true' || steps.scope.outputs.changed }}
+      required: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.changed }}
+      build_required: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'true' || steps.scope.outputs.build_changed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -440,11 +441,14 @@ jobs:
       - run: node --test scripts/release-qualification/*.test.mjs
       - run: npm run test:unit:scripts
       - run: npx drizzle-kit check
+  # Retain the required check and its successful, explicit scope decision
+  # even when the database workload is outside the change.
   database:
+    needs: application-scope
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || needs.application-scope.outputs.required != 'false') && 'postgres:16' || '' }}
         env:
           POSTGRES_DB: lash_her_ci
           POSTGRES_PASSWORD: postgres
@@ -457,6 +461,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      APPLICATION_TESTS_REQUIRED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/staging') || needs.application-scope.outputs.required != 'false' }}
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci?sslmode=disable
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci?sslmode=disable
       PRIVATE_DB_MIGRATION_TARGET: local
@@ -465,18 +470,26 @@ jobs:
       NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
       NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
     steps:
+      - name: Record database checks out of scope
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'false' }}
+        run: echo "Database checks were skipped because their inputs did not change." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
       - name: Verify zero-to-latest migration
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
       - name: Verify migration hash divergence fails closed
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           createdb --host=127.0.0.1 --username=postgres lash_her_ci_lineage
           npm run db:migrate
@@ -494,16 +507,19 @@ jobs:
           PRIVATE_DB_MIGRATION_MAX_TAG: 0035_tricky_photon
           PGPASSWORD: postgres
       - name: Create 0033 upgrade fixture database
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: createdb --host=127.0.0.1 --username=postgres lash_her_ci_upgrade
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture database through 0033
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           CI: "true"
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0033_bored_dexter_bennett
       - name: Seed representative 0033 commerce data
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           # Only non-conflicting representative rows are seeded here. The
           # duplicate-identity legacy rows (duplicate Helcim transactions,
@@ -534,11 +550,13 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture through pre-primary-obligation inference schema
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0040_yummy_living_lightning
       - name: Seed snapshot-only legacy financial classification
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=lash_her_ci_upgrade --set=ON_ERROR_STOP=1 <<'SQL'
           update checkout_orders
@@ -550,11 +568,13 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture through pre-deadline schema
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0049_eminent_arachne
       - name: Seed legacy effective manual policy evidence
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=lash_her_ci_upgrade --set=ON_ERROR_STOP=1 <<'SQL'
           alter table manual_fulfillment_policy_versions
@@ -599,6 +619,7 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Seed legacy duplicate-identity quarantine fixtures
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           # Introduced at the 0049 stage: the quarantine columns and partial
           # unique indexes already exist (checkout_orders + product_shipping_cases
@@ -748,11 +769,13 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture through pre-Helcim-contract schema
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0053_yielding_ultimo
       - name: Seed legacy active Helcim certification without a typed contract
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=lash_her_ci_upgrade --set=ON_ERROR_STOP=1 <<'SQL'
           insert into fulfillment_provider_certifications (
@@ -773,11 +796,13 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture through pre-owner-evidence schema
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0055_good_dormammu
       - name: Seed legacy active readiness records without owner proof
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=lash_her_ci_upgrade --set=ON_ERROR_STOP=1 <<'SQL'
           insert into product_tax_policy_versions (
@@ -815,11 +840,13 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture through pre-outbox-link schema
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0056_remarkable_sage
       - name: Seed 0056 outbox and manual-policy compatibility records
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=lash_her_ci_upgrade --set=ON_ERROR_STOP=1 <<'SQL'
           insert into manual_fulfillment_policy_versions (
@@ -898,11 +925,13 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture through pre-operations-action schema
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0058_worthless_shriek
       - name: Seed 0058 operations compatibility records
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=lash_her_ci_upgrade --set=ON_ERROR_STOP=1 <<'SQL'
           -- Pin redaction_due_at to created_at + 365 days. The column defaults to
@@ -921,11 +950,13 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Migrate fixture through nullable operations evidence schema
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run db:migrate
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PRIVATE_DB_MIGRATION_MAX_TAG: 0059_eminent_praxagora
       - name: Seed 0059 partial operations evidence
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           psql --host=127.0.0.1 --username=postgres --dbname=lash_her_ci_upgrade --set=ON_ERROR_STOP=1 <<'SQL'
           update product_shipment_return_observations
@@ -939,6 +970,7 @@ jobs:
         env:
           PGPASSWORD: postgres
       - name: Verify legacy policy demotions before 0063 retires their tables
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           # 0063 drops manual_fulfillment_policy_versions, product_tax_policy_versions
           # and shipping_service_policies. Assert the pre-drop demote/disable state at
@@ -961,6 +993,7 @@ jobs:
           PRIVATE_DB_MIGRATION_MAX_TAG: 0062_youthful_slayback
           PGPASSWORD: postgres
       - name: Verify data-bearing 0033-to-latest migration
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           # Guard fail branches use 1/(0*random()) rather than a bare 1/0 so the
           # division is evaluated at runtime only when the guard is false; a constant
@@ -981,6 +1014,7 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_ci_upgrade?sslmode=disable
           PGPASSWORD: postgres
       - name: Run both source suites once and enforce critical branch coverage
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           npx --no-install c8 --config scripts/critical-coverage.config.json bash -e -c '
             env -u DATABASE_URL -u TEST_DATABASE_URL -u PRIVATE_DB_MIGRATION_TARGET -u PRIVATE_DB_MIGRATION_HOST \
@@ -1005,7 +1039,7 @@ jobs:
       - run: npm run audit:ci
   build:
     needs: application-scope
-    if: ${{ needs.application-scope.outputs.required != 'false' }}
+    if: ${{ needs.application-scope.outputs.build_required != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -1028,7 +1062,6 @@ jobs:
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
   browser-tests:
     needs: application-scope
-    if: ${{ needs.application-scope.outputs.required != 'false' }}
     name: browser (${{ matrix.browser }})
     # The locked Playwright 1.59.1 distribution has no Ubuntu 26.04 browsers.
     runs-on: ubuntu-24.04
@@ -1041,7 +1074,7 @@ jobs:
         browser: [chromium, firefox, webkit]
     services:
       postgres:
-        image: postgres:16
+        image: ${{ needs.application-scope.outputs.required != 'false' && 'postgres:16' || '' }}
         env:
           POSTGRES_DB: lash_her_browser_ci
           POSTGRES_PASSWORD: postgres
@@ -1054,6 +1087,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      APPLICATION_TESTS_REQUIRED: ${{ needs.application-scope.outputs.required != 'false' }}
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_browser_ci?sslmode=disable
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/lash_her_browser_ci?sslmode=disable
       BOOKING_ADMIN_E2E_ALLOW_RUNTIME_DATABASE_MATCH: isolated
@@ -1063,19 +1097,28 @@ jobs:
       PRIVATE_DB_MIGRATION_HOST: 127.0.0.1
       NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
     steps:
+      - name: Record browser checks out of scope
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'false' }}
+        run: echo "Browser checks were skipped because their inputs did not change." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
       - run: npm run db:migrate
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
       - name: Seed enabled commerce readiness fixtures
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm run test:e2e:seed-commerce
       - name: Prefer official Ubuntu HTTPS archives and bound browser dependency acquisition
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: |
           printf '%s\tpriority:%s\n' \
             'https://archive.ubuntu.com/ubuntu/' 1 \
@@ -1094,8 +1137,10 @@ jobs:
           grep -Fq 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
           apt-config dump | grep -E '^Acquire::(Retries|https?::Timeout) '
       - run: npx playwright install --with-deps ${{ matrix.browser }}
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         timeout-minutes: 20
       - name: Run Playwright suite for ${{ matrix.browser }}
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' }}
         run: npm test -- --project=${{ matrix.browser }} --workers=1 --reporter=line,blob
         env:
           CHITCHATS_CHECKOUT_ENABLED: "true"
@@ -1113,7 +1158,7 @@ jobs:
           NEXT_PUBLIC_SANITY_DATASET: staging-2026-05-10
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
       - name: Upload browser report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.APPLICATION_TESTS_REQUIRED == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: playwright-blob-${{ matrix.browser }}
@@ -1121,7 +1166,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - name: Run isolated tracking consent coverage
-        if: ${{ matrix.browser == 'chromium' }}
+        if: ${{ env.APPLICATION_TESTS_REQUIRED == 'true' && matrix.browser == 'chromium' }}
         run: npx playwright test --config tests/tracking-consent.playwright.config.ts
   # Preserve the existing browser check name and verify coverage across every
   # project after merging reports. Browser tests do not consume build artifacts
@@ -1141,27 +1186,32 @@ jobs:
       ]
     if: ${{ !cancelled() }}
     env:
-      EXPECTED_APP_RESULT: ${{ needs.application-scope.outputs.required == 'false' && 'skipped' || 'success' }}
+      BROWSER_TESTS_REQUIRED: ${{ needs.application-scope.outputs.required != 'false' }}
+      EXPECTED_BUILD_RESULT: ${{ needs.application-scope.outputs.build_required == 'false' && 'skipped' || 'success' }}
     steps:
+      - name: Record browser coverage out of scope
+        if: ${{ env.BROWSER_TESTS_REQUIRED == 'false' }}
+        run: echo "Browser coverage was skipped because its inputs did not change." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: ${{ env.BROWSER_TESTS_REQUIRED == 'true' }}
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
-        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
+        if: ${{ env.BROWSER_TESTS_REQUIRED == 'true' }}
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
+        if: ${{ env.BROWSER_TESTS_REQUIRED == 'true' }}
       - uses: actions/download-artifact@v4
-        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
+        if: ${{ env.BROWSER_TESTS_REQUIRED == 'true' }}
         with:
           pattern: playwright-blob-*
           path: blob-report/
           merge-multiple: true
       - name: Merge browser reports
-        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
+        if: ${{ env.BROWSER_TESTS_REQUIRED == 'true' }}
         run: npx playwright merge-reports --reporter=json,html blob-report/
         env:
           PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/playwright-results.json
@@ -1174,10 +1224,10 @@ jobs:
       # teardown removed the admin-operations scenarios
       # (scripts/verify-playwright-coverage.mjs).
       - name: Verify required browser coverage executed
-        if: ${{ env.EXPECTED_APP_RESULT == 'success' }}
+        if: ${{ env.BROWSER_TESTS_REQUIRED == 'true' }}
         run: npm run test:browser:verify
       - name: Upload merged browser report
-        if: ${{ !cancelled() && env.EXPECTED_APP_RESULT == 'success' }}
+        if: ${{ !cancelled() && env.BROWSER_TESTS_REQUIRED == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report
@@ -1190,8 +1240,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           test "$DEPENDENCIES_PASSED" = "true"
-          test "$BUILD_RESULT" = "$EXPECTED_APP_RESULT"
-          test "$BROWSER_RESULT" = "$EXPECTED_APP_RESULT"
+          test "$BUILD_RESULT" = "$EXPECTED_BUILD_RESULT"
+          test "$BROWSER_RESULT" = "success"
           test "$MIGRATION_RESULT" = "$EXPECTED_PLATFORM_RESULT"
           test "$PLATFORM_RESULT" = "$EXPECTED_PLATFORM_RESULT"
         env:
