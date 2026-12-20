@@ -14,9 +14,14 @@ concurrency:
 
 jobs:
   frontend-operator-migrations:
+    needs: application-scope
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
+    env:
+      TESTED_OCI: >-
+        ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.FRONTEND_RELEASE_AUTO_ENABLED == 'true' &&
+        github.repository_id == '1114139712' && github.repository_owner_id == '8996309' && github.actor_id == '8996309' && github.triggering_actor == 'princessdardan' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -55,13 +60,18 @@ jobs:
         id: build-frontend-migration
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
-          context: .
+          context: ${{ env.TESTED_OCI == 'true' && format('https://github.com/princessdardan/lash-her-frontend.git#{0}', github.sha) || '.' }}
           platforms: linux/amd64
           file: ops/platform/Dockerfile.frontend-migration
           build-args: FRONTEND_SOURCE_COMMIT=${{ github.event.pull_request.head.sha || github.sha }}
           push: false
-          load: true
+          load: ${{ env.TESTED_OCI != 'true' }}
+          outputs: ${{ env.TESTED_OCI == 'true' && format('type=oci,dest={0}/frontend-migration-image.tar', runner.temp) || '' }}
           tags: lash-her-frontend-migration:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
+            com.lashher.source.repository=https://github.com/princessdardan/lash-her-frontend.git
+            com.lashher.source.revision=${{ github.sha }}
           build-contexts: ${{ steps.shared-node.outputs.context }}
           sbom: true
           provenance: mode=max
@@ -69,6 +79,17 @@ jobs:
           cache-to: |
             type=gha,scope=frontend-migration,mode=max
             type=local,dest=${{ runner.temp }}/frontend-migration-reference-cache,mode=max
+      - name: Load and bind the exact public image for CI
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/frontend-migration-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive frontend-migration "$archive")" = "$EXPECTED_DIGEST"
+          docker image load --input "$archive"
+          docker image tag "$EXPECTED_DIGEST" lash-her-frontend-migration:ci
+          test "$(docker image inspect --format '{{.Descriptor.digest}}' lash-her-frontend-migration:ci)" = "$EXPECTED_DIGEST"
+
       - name: Verify migration-only image boundaries offline
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: |
@@ -124,7 +145,7 @@ jobs:
           FRONTEND_FIXTURE_RESULTS: ${{ runner.temp }}/frontend-schema/postgres18.json
           FRONTEND_FIXTURE_SUMMARY: ${{ runner.temp }}/frontend-schema-summary.json
       - name: Qualify Phase 2 roles, release failure and certification scopes on owned PostgreSQL 18
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: ${{ steps.image-inputs.outputs.changed == 'true' && needs.application-scope.outputs.owned_migration != 'false' }}
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --memory 1g --pids-limit 256 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
@@ -151,7 +172,7 @@ jobs:
             --entrypoint node lash-her-frontend-migration:postgres18-test \
             ops/platform/test-p2-platform-local.mjs > "$RUNNER_TEMP/p2-platform-postgres18.json"
       - name: Prepare the reviewed P2 source for owned HTTP fixtures
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: ${{ steps.image-inputs.outputs.changed == 'true' && needs.application-scope.outputs.owned_migration != 'false' }}
         env:
           P2_OWNED_FRONTEND_REVISION: 174ae9fe407956ba009e94356a39cc8e5032a904
         run: |
@@ -164,7 +185,7 @@ jobs:
           npm ci --ignore-scripts --prefix ops/gateway
           node --test --test-name-pattern='fixed current certification plan joins' ops/platform/p2-profiled-current-release.test.mjs
       - name: Exercise exact identity, recovery, lifecycle and interrupted-restoration fixtures on owned PostgreSQL 18
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: ${{ steps.image-inputs.outputs.changed == 'true' && needs.application-scope.outputs.owned_migration != 'false' }}
         timeout-minutes: 30
         env:
           PLATFORM_SOURCE_READ_TOKEN: ${{ secrets.PLATFORM_SOURCE_READ_TOKEN }}
@@ -173,7 +194,7 @@ jobs:
           node ops/platform/prepare-p2-identity-probe-fixtures.mjs --recovery-postgres18 --lifecycle-postgres18 \
             > "$RUNNER_TEMP/p2-identity-recovery-lifecycle-postgres18.json"
       - name: Retain private owned fixture failure diagnostics
-        if: failure()
+        if: ${{ failure() && needs.application-scope.outputs.owned_migration != 'false' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: p2-owned-fixture-failure-${{ github.event.pull_request.head.sha || github.sha }}
@@ -184,7 +205,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
       - name: Verify initial Course logins on owned PostgreSQL 18
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: ${{ steps.image-inputs.outputs.changed == 'true' && needs.application-scope.outputs.owned_migration != 'false' }}
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --memory 512m --pids-limit 128 --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
@@ -195,7 +216,7 @@ jobs:
             --workdir /source --entrypoint node lash-her-frontend-migration:postgres18-test \
             ops/staging/tests/course-initial-logins.integration.mjs
       - name: Verify Community runtime credential handoff on owned PostgreSQL 18
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: ${{ steps.image-inputs.outputs.changed == 'true' && needs.application-scope.outputs.owned_migration != 'false' }}
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --memory 512m --pids-limit 128 --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
@@ -251,10 +272,33 @@ jobs:
             ${{ runner.temp }}/frontend-runtime/
           if-no-files-found: error
           retention-days: 10
+      - name: Name the tested image archive
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/frontend-migration-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive frontend-migration "$archive")" = "$EXPECTED_DIGEST"
+          mkdir -m 700 "$RUNNER_TEMP/tested-frontend-migration"
+          mv "$archive" "$RUNNER_TEMP/tested-frontend-migration/image.tar"
+      - name: Transfer the exact tested public image
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-frontend-migration-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/tested-frontend-migration/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   gateway-and-platform:
+    needs: application-scope
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
+    env:
+      TESTED_OCI: >-
+        ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.FRONTEND_RELEASE_AUTO_ENABLED == 'true' &&
+        github.repository_id == '1114139712' && github.repository_owner_id == '8996309' && github.actor_id == '8996309' && github.triggering_actor == 'princessdardan' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -264,26 +308,39 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 24
-          cache: npm
+          cache: ${{ needs.application-scope.outputs.broad_platform != 'false' && 'npm' || '' }}
           cache-dependency-path: |
             package-lock.json
             ops/gateway/package-lock.json
+      - name: Check for gateway inputs before installing dependencies
+        id: image-preflight
+        run: node scripts/ci-image-inputs.mjs gateway --preflight
+      - run: npm ci
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' || steps.image-preflight.outputs.changed != 'false' }}
+      - name: Detect gateway image qualification inputs
+        id: image-inputs
+        run: node scripts/ci-image-inputs.mjs gateway
       - name: Enable the containerd image store for attested local builds
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' || steps.image-inputs.outputs.changed == 'true' }}
         uses: docker/setup-docker-action@7ec28a010822b4626af4874f9448a4b05ac6f3e5
         with:
           version: v29.4.0
           daemon-config: |
             {"features":{"containerd-snapshotter":true}}
-      - run: npm ci
       - run: npm ci --ignore-scripts --prefix ops/gateway
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
       - run: node --test ops/gateway/*.test.mjs ops/platform/*.test.mjs
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
       - run: python3 -m unittest discover -s ops/platform/host -p '*_test.py'
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
       - name: Rehearse host forwarding rules in an isolated network namespace
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
         run: |
           docker build -f ops/platform/host/Dockerfile.test -t lash-her-firewall-test:ci ops/platform/host
           docker run --rm --network none --read-only --cap-drop ALL --cap-add NET_ADMIN \
             --security-opt no-new-privileges --tmpfs /tmp:size=32m --tmpfs /run:size=1m lash-her-firewall-test:ci
       - name: Verify recreation source receiver and maintenance units offline
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
         run: |
           node --input-type=module > "$RUNNER_TEMP/owned-source-receivers.json" <<'NODE'
           import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -315,14 +372,13 @@ jobs:
             --entrypoint python3 lash-her-firewall-test:ci \
             -B /source/ops/platform/harness/owned-recreation-controls.py
       - name: Verify actual Docker inspection with optional healthchecks
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
         run: >-
           python3 ops/platform/harness/owned-docker-inspection.py
           --image-id "$(docker image ls --quiet --no-trunc lash-her-firewall-test:ci)"
           --output "$RUNNER_TEMP/lash-owned-docker-inspection.json"
       - run: npm audit --audit-level=moderate --prefix ops/gateway
-      - name: Detect gateway image qualification inputs
-        id: image-inputs
-        run: node scripts/ci-image-inputs.mjs gateway
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
       - if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         id: runtime-builder
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
@@ -332,14 +388,21 @@ jobs:
         run: node ops/gateway/runtime/shared-node.mjs ci ops/gateway/Dockerfile linux/amd64
       - name: Build gateway and private TLS artifact
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        id: build-gateway
         timeout-minutes: 160
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
-          context: ops/gateway
+          context: ${{ env.TESTED_OCI == 'true' && format('https://github.com/princessdardan/lash-her-frontend.git#{0}:ops/gateway', github.sha) || 'ops/gateway' }}
+          file: ${{ env.TESTED_OCI == 'true' && 'Dockerfile' || 'ops/gateway/Dockerfile' }}
           platforms: linux/amd64
           push: false
-          load: true
+          load: ${{ env.TESTED_OCI != 'true' }}
+          outputs: ${{ env.TESTED_OCI == 'true' && format('type=oci,dest={0}/gateway-image.tar', runner.temp) || '' }}
           tags: lash-her-gateway:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
+            com.lashher.source.repository=https://github.com/princessdardan/lash-her-frontend.git
+            com.lashher.source.revision=${{ github.sha }}
           build-contexts: ${{ steps.shared-node.outputs.context }}
           sbom: true
           provenance: mode=max
@@ -347,6 +410,17 @@ jobs:
           cache-to: |
             type=gha,scope=ci-platform-gateway,mode=max
             type=local,dest=${{ runner.temp }}/ci-platform-gateway-reference-cache,mode=max
+      - name: Load and bind the exact public image for CI
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-gateway.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/gateway-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive gateway "$archive")" = "$EXPECTED_DIGEST"
+          docker image load --input "$archive"
+          docker image tag "$EXPECTED_DIGEST" lash-her-gateway:ci
+          test "$(docker image inspect --format '{{.Descriptor.digest}}' lash-her-gateway:ci)" = "$EXPECTED_DIGEST"
+
       - name: Verify gateway entrypoint imports in the restricted image
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: >-
@@ -390,11 +464,32 @@ jobs:
             ${{ runner.temp }}/gateway-runtime/
           if-no-files-found: error
           retention-days: 10
+      - name: Name the tested image archive
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-gateway.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/gateway-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive gateway "$archive")" = "$EXPECTED_DIGEST"
+          mkdir -m 700 "$RUNNER_TEMP/tested-gateway"
+          mv "$archive" "$RUNNER_TEMP/tested-gateway/image.tar"
+      - name: Transfer the exact tested public image
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-gateway-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/tested-gateway/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   application-scope:
     runs-on: ubuntu-latest
     outputs:
       required: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.changed }}
-      build_required: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && 'true' || steps.scope.outputs.build_changed }}
+      build_required: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.build_changed }}
+      broad_platform: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.broad_platform }}
+      owned_migration: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.owned_migration }}
+      rollback_inputs: ${{ steps.scope.outputs.rollback_inputs }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -404,6 +499,7 @@ jobs:
       - id: scope
         run: node scripts/ci-image-inputs.mjs application
   quality-and-unit:
+    needs: application-scope
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -427,20 +523,32 @@ jobs:
             if (bundle.manifest.status === "released") verifyPublishedPhase2Contracts(process.cwd(), process.env.FRONTEND_SOURCE_REVISION);
           '
       - run: npm run test:staging-release
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
       - run: node --test scripts/ci-image-inputs.test.mjs
       - name: Verify release controls with synthetic inputs on pull requests
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' && needs.application-scope.outputs.broad_platform != 'false' }}
         run: |
           node --test ops/platform/{artifact-candidate,platform,staging-acceptance,production-deployment,production-successor,compatibility-rehearsal,local-square-replay,ephemeral-staging,ephemeral-mtls}.test.mjs ops/gateway/oidc.test.mjs
           python3 -m unittest discover -s ops/platform/host -p 'successor_*test.py'
       - name: Rehearse single-writer transfer on isolated PostgreSQL 18
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
         timeout-minutes: 5
         run: python3 ops/platform/host/frontend_transfer_test.py --pull
       - run: npx tsc --noEmit
+        if: ${{ needs.application-scope.outputs.required != 'false' }}
       - run: npm run lint
+        if: ${{ needs.application-scope.outputs.required != 'false' }}
       - run: node --test scripts/release-qualification/*.test.mjs
+      - name: Verify the changed rollback harness without provider access
+        if: ${{ needs.application-scope.outputs.rollback_inputs == 'true' &&
+          (github.event_name == 'pull_request' || needs.application-scope.outputs.broad_platform == 'false') }}
+        run: node --test ops/platform/{compatibility-rehearsal,phase2-harness-profile,community-media-recovery}.test.mjs
       - run: npm run test:unit:scripts
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' || needs.application-scope.outputs.required != 'false' }}
+      - run: npm run test:security-deps
+        if: ${{ needs.application-scope.outputs.broad_platform == 'false' && needs.application-scope.outputs.required == 'false' }}
       - run: npx drizzle-kit check
+        if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
   # Retain the required check and its successful, explicit scope decision
   # even when the database workload is outside the change.
   database:
@@ -1039,19 +1147,27 @@ jobs:
       - run: npm run audit:ci
   build:
     needs: application-scope
-    if: ${{ needs.application-scope.outputs.build_required != 'false' }}
     runs-on: ubuntu-latest
+    env:
+      APPLICATION_BUILD_REQUIRED: ${{ needs.application-scope.outputs.build_required != 'false' }}
     steps:
+      - name: Record application build out of scope
+        if: ${{ env.APPLICATION_BUILD_REQUIRED == 'false' }}
+        run: echo "Application build was skipped because its inputs did not change." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: ${{ env.APPLICATION_BUILD_REQUIRED == 'true' }}
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: ${{ env.APPLICATION_BUILD_REQUIRED == 'true' }}
         with:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+        if: ${{ env.APPLICATION_BUILD_REQUIRED == 'true' }}
       - run: npm run build
+        if: ${{ env.APPLICATION_BUILD_REQUIRED == 'true' }}
         env:
           CHITCHATS_CHECKOUT_ENABLED: "false"
           CHITCHATS_US_SHIPPING_ENABLED: "false"
@@ -1187,7 +1303,7 @@ jobs:
     if: ${{ !cancelled() }}
     env:
       BROWSER_TESTS_REQUIRED: ${{ needs.application-scope.outputs.required != 'false' }}
-      EXPECTED_BUILD_RESULT: ${{ needs.application-scope.outputs.build_required == 'false' && 'skipped' || 'success' }}
+      EXPECTED_BUILD_RESULT: success
     steps:
       - name: Record browser coverage out of scope
         if: ${{ env.BROWSER_TESTS_REQUIRED == 'false' }}

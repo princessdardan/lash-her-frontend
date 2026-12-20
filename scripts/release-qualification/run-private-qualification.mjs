@@ -6,11 +6,12 @@ import { pathToFileURL } from "node:url";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { recoveryHarnessFailureCheckpoint } from "../../ops/platform/phase2-harness-profile.mjs";
+import { gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
 import { collectFrontendReleaseEvidence } from "./collect-frontend-release-evidence.mjs";
 import { collectPrivateApiEvidence } from "./collect-private-api-evidence.mjs";
 import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
-import { validateOfflineTrustRoots, verifyFrontendImageIndexEvidence, verifyOfflineHistoricalManifest, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
+import { validateOfflineTrustRoots, verifyFrontendImageIndexEvidence, verifyOfflineHistoricalManifest, verifyGatewaySelectionAttestation, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
 import { privateQualificationSourceApi, privateRegistryReader } from "./private-registry-evidence.mjs";
 import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
@@ -71,7 +72,8 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
   verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
   mkdirSync(evidence, { mode: 0o700 });
   enter("frontend publish evidence");
-  const published = collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust });
+  const published = await collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust,
+    gatewayReused: authority.gatewayReused, root: frontend, api });
   enter("private API publish evidence");
   const registry = privateRegistryReader(realpathSync(dockerConfig));
   for (const service of ["course", "community"]) {
@@ -117,8 +119,16 @@ function requireCachedImages({ config, evidence, frontend, env, qualificationWor
     const digest = artifactHash(index);
     assert.equal(image, `ghcr.io/princessdardan/${repository}@${digest}`);
     const verify = publicImage ? verifyFrontendImageIndexEvidence : verifyPrivateImageIndexEvidence;
-    const workflow = authority.producers[source];
+    let workflow = authority.producers[source];
     assert.equal(workflow.commit, config.revisions[source]);
+    if (component.key === "gateway" && authority.gatewayReused) {
+      const reuse = JSON.parse(readArtifactEvidence(fileFor(evidence, "gateway-reuse-origin.json")));
+      assert.equal(reuse.digest, digest);
+      assert.deepEqual(reuse.binding, gatewayReuseBinding(frontend, workflow.commit, reuse.workflow));
+      verifyGatewaySelectionAttestation({ current: workflow, origin: reuse.workflow, digest, binding: reuse.binding, trust,
+        bundle: readArtifactEvidence(fileFor(evidence, "gateway-reuse-selection-bundle.json")) });
+      workflow = reuse.workflow;
+    }
     verify({ component, workflow, index, digest, trust, bundle: readArtifactEvidence(fileFor(evidence, `${local}-bundle.json`)) });
     const [observed] = JSON.parse(run("docker", ["image", "inspect", image], frontend, env));
     assert.ok(observed.RepoDigests?.includes(image) && observed.Os === "linux" && observed.Architecture === "amd64");
@@ -166,6 +176,44 @@ function privateScans({ sourceRoot, evidence, emptyConfig, enter, ...binding }) 
   }
 }
 
+const ownedMigrationPhases = new Set([
+  "initialization", "cluster", "source-fixture", "p506-physical-witness-pg18", "reference-schema",
+  "operator-search-path-shadow-control", "fresh-cli", "noop-cli", "profiled-current-readonly-cli",
+  "locked-frontend-continuation", "idle-session-loss-during-continuation", "successful-sql-failed-frontend-continuation",
+  "data-bearing-upgrade", "negative-cli", "production-promotion", "durable-frontend-admission",
+  "historical-frontend-logins", "frontend-writer-route-admission", "frontend-reconciliation-owned-route",
+  "frontend-interactive-owned-route", "frontend-worker-owned-route", "frontend-bootstrap-owned-probe",
+  "customer-identity-owned-database", "customer-lifecycle-owned-database", "frontend-identity-admin-lifecycle-owned-routes",
+]);
+
+export function frontendMigrationFailure(error) {
+  if (error?.code === "ETIMEDOUT") return "timeout";
+  if (error?.status === 137) return "exit-137";
+  if (error?.code === "ENOBUFS") return "output-limit";
+  const stderr = error?.stderr;
+  if (!(typeof stderr === "string" || Buffer.isBuffer(stderr)) || Buffer.byteLength(stderr) > 32_768) return "unclassified";
+  const phases = [];
+  for (const line of String(stderr).split("\n")) {
+    try {
+      const result = JSON.parse(line);
+      if (result?.status === "OWNED_FRONTEND_MIGRATION_FAILED" && result.providerTouched === false &&
+          ownedMigrationPhases.has(result.phase)) phases.push(result.phase);
+    } catch { /* Only the owned fixture's fixed machine-readable stage is public in this job. */ }
+  }
+  return phases.length === 1 ? phases[0] : "unclassified";
+}
+
+export function runOwnedFrontendMigrationCommand(program, args, cwd, env, enter) {
+  try {
+    return execFileSync(program, args, {
+      cwd, env, timeout: 180 * 60_000, maxBuffer: 512 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    enter("frontend PostgreSQL migration fixture: " + frontendMigrationFailure(error));
+    throw new Error("Owned frontend migration fixture refused");
+  }
+}
+
 function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
   enter("isolated Docker daemon for rehearsal");
   const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
@@ -188,11 +236,12 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }
     ...["routes.json", "assessment-attempt.mjs", "lesson-resume-position.mjs", "staging-owner-authoring.mjs",
       "staging-owner-authoring-fixture.json", "staging-review-community.mjs", "staging-review-notifications.mjs"].map(file => `ops/gateway/${file}`)];
   enter("frontend PostgreSQL migration fixture");
-  const migration = run("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+  const migration = runOwnedFrontendMigrationCommand("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
     "--security-opt", "no-new-privileges", "--memory", "1g", "--pids-limit", "256", "--shm-size", "256m",
     "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
     "--env", `FRONTEND_MIGRATION_IMAGE_DIGEST=${images.frontendMigration.split("@")[1]}`,
-    ...paths.flatMap(path => ["--mount", `type=bind,src=${join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env);
+    ...paths.flatMap(path => ["--mount", `type=bind,src=${join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env, enter);
+  enter("frontend PostgreSQL migration fixture receipt");
   const result = JSON.parse(migration);
   assert.equal(result.status, "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS");
   assert.equal(result.providerTouched, false);

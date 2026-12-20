@@ -430,3 +430,31 @@ test("a verified merge may close one second later without moving the frontend an
   frontend.prJobs[0].completed_at = frontend.pr.closed_at;
   await assert.rejects(check());
 });
+
+test("automatic resolver only accepts a fully verified reuse path for the gateway", async () => {
+  const adopt = (fixture, component = 0) => {
+    const steps = fixture.producerJobs[component].steps;
+    steps.find(step => step.name === "Attest the exact frontend index").conclusion = "skipped";
+    for (const [name, conclusion] of [
+      ["Select a previously signed gateway with unchanged inputs", "success"],
+      ["Load the verified historical gateway index", "success"],
+      ["Attest the gateway reuse selection", "success"],
+      ["Build the public source without publishing", "skipped"],
+      ["Restore the exact tested OCI archive", "skipped"],
+    ]) steps.push({ name, status: "completed", conclusion });
+    return steps;
+  };
+  const resolveReuse = async f => {
+    const { env, payload } = f.hint("frontend");
+    return resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload));
+  };
+  const valid = automaticFixture();
+  adopt(valid);
+  assert.equal((await resolveReuse(valid)).gatewayReused, true);
+  const migration = automaticFixture();
+  adopt(migration, 1);
+  await assert.rejects(resolveReuse(migration));
+  const partial = automaticFixture();
+  adopt(partial).find(step => step.name === "Attest the gateway reuse selection").conclusion = "skipped";
+  await assert.rejects(resolveReuse(partial));
+});

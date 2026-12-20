@@ -3,6 +3,8 @@ import test from "node:test";
 import { artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
 import { assertFrontendBuildkitSource, assertPrivateBuildkitSource, readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 
+import { verifyTestedFrontendArchive } from "./tested-frontend-image.mjs";
+
 const repository = "princessdardan/lash-her-course-api";
 const source = `https://github.com/${repository}.git`;
 const commit = "a".repeat(40);
@@ -102,6 +104,17 @@ test("frontend raw provenance pins both exact remote Git contexts and their Dock
       v => { v.externalParameters.request.root.configSource.path = "unreviewed/Dockerfile"; },
       v => { v.externalParameters.configSource.digest.sha1 = "b".repeat(40); },
       v => { v.resolvedDependencies = [{ uri: git, digest: { sha1: "b".repeat(40) } }]; }];
+    const mediaType = "application/vnd.oci.image.index.v1+json";
+    const { index, manifest, blobs } = f.resolve(undefined, index => { index.mediaType = mediaType; });
+    const top = bytes({ schemaVersion: 2, mediaType, manifests: [{ mediaType, digest: artifactHash(bytes(index)),
+      size: bytes(index).length, annotations: { "io.containerd.image.name": "docker.io/library/lash-her-" + kind + ":ci",
+        "org.opencontainers.image.ref.name": "ci" } }] });
+    for (const content of [bytes(index), bytes(manifest)]) blobs.set(artifactHash(content), content);
+    const read = name => name === "index.json" ? top : blobs.get("sha256:" + name.split("/").at(-1));
+    assert.equal(verifyTestedFrontendArchive({ component: kind, commit, read }), artifactHash(bytes(index)));
+    assert.throws(() => verifyTestedFrontendArchive({ component: kind, commit: "b".repeat(40), read }));
+    assert.throws(() => verifyTestedFrontendArchive({ component: kind, commit,
+      read: name => name === "index.json" ? top : bytes({ modified: true }) }));
     for (const mutate of checks) {
       const unsafe = structuredClone(f.provenance);
       mutate(unsafe.predicate.buildDefinition);
