@@ -72,6 +72,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-qualification/automatic-frontend-publisher.mjs
+      - name: Select the exact upstream tested OCI archive
+        id: source-image
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-qualification/tested-frontend-image.mjs plan "$COMPONENT"
       - name: Enable attested local image storage
         uses: docker/setup-docker-action@7ec28a010822b4626af4874f9448a4b05ac6f3e5
         with:
@@ -85,6 +91,7 @@ jobs:
           RECIPE: ${{ matrix.recipe }}
         run: node ops/gateway/runtime/shared-node.mjs ci "$RECIPE" linux/amd64
       - name: Build the public source without publishing
+        if: steps.source-image.outputs.id == ''
         id: image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -104,6 +111,29 @@ jobs:
             com.lashher.source.revision=${{ github.sha }}
           cache-from: type=gha,scope=frontend-release-${{ matrix.component }}
           cache-to: type=local,dest=${{ runner.temp }}/frontend-release-reference,mode=max
+      - name: Restore the exact tested OCI archive
+        id: tested
+        if: steps.source-image.outputs.id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_ID: ${{ steps.source-image.outputs.id }}
+          ARCHIVE_SHA256: ${{ steps.source-image.outputs.checksum }}
+          ARCHIVE_BYTES: ${{ steps.source-image.outputs.bytes }}
+        run: |
+          [[ "$ARCHIVE_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          directory=$(mktemp -d "$RUNNER_TEMP/tested-frontend-image.XXXXXXXX")
+          trap 'rm -rf -- "$directory"' EXIT
+          if ! (ulimit -f 524288; gh api "repos/princessdardan/lash-her-frontend/actions/artifacts/$ARCHIVE_ID/zip") >"$directory/image.zip" 2>/dev/null; then
+            echo 'TESTED_FRONTEND_IMAGE_DOWNLOAD_REFUSED' >&2
+            exit 1
+          fi
+          unset GH_TOKEN
+          python3 scripts/release-qualification/unpack-tested-frontend-image.py "$directory/image.zip" "$directory/image.tar" "$ARCHIVE_SHA256" "$ARCHIVE_BYTES"
+          digest=$(node scripts/release-qualification/tested-frontend-image.mjs archive "$COMPONENT" "$directory/image.tar")
+          docker image load --input "$directory/image.tar"
+          docker image tag "$digest" "$LOCAL_IMAGE"
+          test "$(docker image inspect --format '{{.Descriptor.digest}}' "$LOCAL_IMAGE")" = "$digest"
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
       - name: Retain the unfiltered runtime scan locally
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
@@ -116,12 +146,15 @@ jobs:
           TRIVY_LIST_ALL_PKGS: 'true'
       - name: Verify the native runtime and enforce HIGH/CRITICAL scan
         env:
+          TESTED_DIGEST: ${{ steps.tested.outputs.digest }}
           NATIVE_KIND: ${{ matrix.native }}
           FRONTEND_RUNTIME_IMAGE: ${{ matrix.native }}
-          EXPECTED_DIGEST: ${{ steps.image.outputs.digest }}
+          EXPECTED_DIGEST: ${{ steps.tested.outputs.digest || steps.image.outputs.digest }}
           SHARED_NODE_CONTEXT: ${{ steps.shared-node.outputs.context }}
         run: |
-          bash ops/platform/qualify-isolated-runtime.sh "$NATIVE_KIND" "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$RUNNER_TEMP/frontend-release-reference" \
+          reference_cache="$RUNNER_TEMP/frontend-release-reference"
+          if [[ -n "$TESTED_DIGEST" ]]; then reference_cache=--no-reference-cache; fi
+          bash ops/platform/qualify-isolated-runtime.sh "$NATIVE_KIND" "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$reference_cache" \
             node ops/gateway/runtime/verify.mjs "$LOCAL_IMAGE" "$RUNNER_TEMP/frontend-release-raw.json" "$RUNNER_TEMP/frontend-release-runtime"
           docker image inspect "$LOCAL_IMAGE" | jq -e --arg digest "$EXPECTED_DIGEST" --arg sha "$GITHUB_SHA" '
             length == 1 and .[0].Descriptor.digest == $digest and .[0].Os == "linux" and .[0].Architecture == "amd64" and
@@ -136,7 +169,7 @@ jobs:
       - name: Publish and verify the exact frontend index
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_DIGEST: ${{ steps.image.outputs.digest }}
+          EXPECTED_DIGEST: ${{ steps.tested.outputs.digest || steps.image.outputs.digest }}
         run: |
           [[ "$EXPECTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           package="lash-her-platform-$COMPONENT"
@@ -169,5 +202,5 @@ jobs:
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.image.outputs.digest }}
+          subject-digest: ${{ steps.tested.outputs.digest || steps.image.outputs.digest }}
           push-to-registry: true

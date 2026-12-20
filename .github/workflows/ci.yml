@@ -17,6 +17,10 @@ jobs:
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
+    env:
+      TESTED_OCI: >-
+        ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.FRONTEND_RELEASE_AUTO_ENABLED == 'true' &&
+        github.repository_id == '1114139712' && github.repository_owner_id == '8996309' && github.actor_id == '8996309' && github.triggering_actor == 'princessdardan' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -55,13 +59,18 @@ jobs:
         id: build-frontend-migration
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
-          context: .
+          context: ${{ env.TESTED_OCI == 'true' && format('https://github.com/princessdardan/lash-her-frontend.git#{0}', github.sha) || '.' }}
           platforms: linux/amd64
           file: ops/platform/Dockerfile.frontend-migration
           build-args: FRONTEND_SOURCE_COMMIT=${{ github.event.pull_request.head.sha || github.sha }}
           push: false
-          load: true
+          load: ${{ env.TESTED_OCI != 'true' }}
+          outputs: ${{ env.TESTED_OCI == 'true' && format('type=oci,dest={0}/frontend-migration-image.tar', runner.temp) || '' }}
           tags: lash-her-frontend-migration:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
+            com.lashher.source.repository=https://github.com/princessdardan/lash-her-frontend.git
+            com.lashher.source.revision=${{ github.sha }}
           build-contexts: ${{ steps.shared-node.outputs.context }}
           sbom: true
           provenance: mode=max
@@ -69,6 +78,17 @@ jobs:
           cache-to: |
             type=gha,scope=frontend-migration,mode=max
             type=local,dest=${{ runner.temp }}/frontend-migration-reference-cache,mode=max
+      - name: Load and bind the exact public image for CI
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/frontend-migration-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive frontend-migration "$archive")" = "$EXPECTED_DIGEST"
+          docker image load --input "$archive"
+          docker image tag "$EXPECTED_DIGEST" lash-her-frontend-migration:ci
+          test "$(docker image inspect --format '{{.Descriptor.digest}}' lash-her-frontend-migration:ci)" = "$EXPECTED_DIGEST"
+
       - name: Verify migration-only image boundaries offline
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: |
@@ -251,10 +271,32 @@ jobs:
             ${{ runner.temp }}/frontend-runtime/
           if-no-files-found: error
           retention-days: 10
+      - name: Name the tested image archive
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/frontend-migration-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive frontend-migration "$archive")" = "$EXPECTED_DIGEST"
+          mkdir -m 700 "$RUNNER_TEMP/tested-frontend-migration"
+          mv "$archive" "$RUNNER_TEMP/tested-frontend-migration/image.tar"
+      - name: Transfer the exact tested public image
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-frontend-migration-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/tested-frontend-migration/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   gateway-and-platform:
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
+    env:
+      TESTED_OCI: >-
+        ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.FRONTEND_RELEASE_AUTO_ENABLED == 'true' &&
+        github.repository_id == '1114139712' && github.repository_owner_id == '8996309' && github.actor_id == '8996309' && github.triggering_actor == 'princessdardan' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -332,14 +374,21 @@ jobs:
         run: node ops/gateway/runtime/shared-node.mjs ci ops/gateway/Dockerfile linux/amd64
       - name: Build gateway and private TLS artifact
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        id: build-gateway
         timeout-minutes: 160
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
-          context: ops/gateway
+          context: ${{ env.TESTED_OCI == 'true' && format('https://github.com/princessdardan/lash-her-frontend.git#{0}:ops/gateway', github.sha) || 'ops/gateway' }}
+          file: ${{ env.TESTED_OCI == 'true' && 'Dockerfile' || 'ops/gateway/Dockerfile' }}
           platforms: linux/amd64
           push: false
-          load: true
+          load: ${{ env.TESTED_OCI != 'true' }}
+          outputs: ${{ env.TESTED_OCI == 'true' && format('type=oci,dest={0}/gateway-image.tar', runner.temp) || '' }}
           tags: lash-her-gateway:ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
+            com.lashher.source.repository=https://github.com/princessdardan/lash-her-frontend.git
+            com.lashher.source.revision=${{ github.sha }}
           build-contexts: ${{ steps.shared-node.outputs.context }}
           sbom: true
           provenance: mode=max
@@ -347,6 +396,17 @@ jobs:
           cache-to: |
             type=gha,scope=ci-platform-gateway,mode=max
             type=local,dest=${{ runner.temp }}/ci-platform-gateway-reference-cache,mode=max
+      - name: Load and bind the exact public image for CI
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-gateway.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/gateway-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive gateway "$archive")" = "$EXPECTED_DIGEST"
+          docker image load --input "$archive"
+          docker image tag "$EXPECTED_DIGEST" lash-her-gateway:ci
+          test "$(docker image inspect --format '{{.Descriptor.digest}}' lash-her-gateway:ci)" = "$EXPECTED_DIGEST"
+
       - name: Verify gateway entrypoint imports in the restricted image
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: >-
@@ -390,6 +450,24 @@ jobs:
             ${{ runner.temp }}/gateway-runtime/
           if-no-files-found: error
           retention-days: 10
+      - name: Name the tested image archive
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        env:
+          EXPECTED_DIGEST: ${{ steps.build-gateway.outputs.digest }}
+        run: |
+          archive="$RUNNER_TEMP/gateway-image.tar"
+          test "$(node scripts/release-qualification/tested-frontend-image.mjs archive gateway "$archive")" = "$EXPECTED_DIGEST"
+          mkdir -m 700 "$RUNNER_TEMP/tested-gateway"
+          mv "$archive" "$RUNNER_TEMP/tested-gateway/image.tar"
+      - name: Transfer the exact tested public image
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: tested-gateway-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/tested-gateway/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   application-scope:
     runs-on: ubuntu-latest
     outputs:
