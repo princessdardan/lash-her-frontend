@@ -40,6 +40,19 @@ const timestamp = value => {
   return parsed;
 };
 
+function reviewedMergeTime(pull) {
+  const merged = timestamp(pull.merged_at);
+  const closed = timestamp(pull.closed_at);
+  for (const [value, time] of [[pull.merged_at, merged], [pull.closed_at, closed]]) {
+    const canonical = new Date(time).toISOString();
+    assert.ok(value === canonical || value === canonical.replace(/\.000Z$/u, "Z"), "Canonical GitHub merge timestamp required");
+  }
+  // GitHub may record PR closure one second after the merge. Every CI
+  // boundary below still uses the actual merge time.
+  assert.ok(closed === merged || closed === merged + 1000, "PR must close at merge or one second later");
+  return merged;
+}
+
 export async function verifyReviewedMerge({ api, service, commit, workflowId, run }) {
   assert.ok(Object.hasOwn(SOURCE_REPOSITORIES, service));
   assert.ok(isRevision(commit) && isGithubId(workflowId));
@@ -72,8 +85,7 @@ export async function verifyReviewedMerge({ api, service, commit, workflowId, ru
   assert.equal(pull.base.ref, main);
   assert.ok(isRevision(pull.base.sha) && isRevision(pull.head.sha) && typeof pull.head.ref === "string" && pull.head.ref && pull.head.ref !== main);
   assert.deepEqual(object.parents?.map(parent => parent.sha), [pull.base.sha, pull.head.sha]);
-  const mergedAt = timestamp(pull.merged_at), delivered = timestamp(run.created_at) - mergedAt;
-  assert.equal(timestamp(pull.closed_at), mergedAt);
+  const mergedAt = reviewedMergeTime(pull), delivered = timestamp(run.created_at) - mergedAt;
   assert.ok(delivered >= 0 && delivered <= 15 * 60_000);
   const history = await api(`${repo}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${pull.head.sha}&per_page=100`);
   assert.ok(Array.isArray(history.workflow_runs) && history.total_count === history.workflow_runs.length && history.total_count <= 100);

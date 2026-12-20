@@ -385,3 +385,21 @@ test("the public automatic publisher checks the first successful upstream CI and
   f.producer.run_attempt = 2;
   await assert.rejects(run());
 });
+
+
+test("a verified merge may close one second later without moving the frontend and API CI cutoff", async () => {
+  const api = publicationFixture("course");
+  api.pull.closed_at = "2026-12-18T10:00:01Z";
+  assert.equal((await api.resolve()).workflow.commit, commit);
+  for (const timestamp of ["2026-12-18T09:59:59Z", "2026-12-18T10:00:02Z", "2026-02-30T10:00:00Z", "invalid"]) {
+    api.pull.closed_at = timestamp;
+    await assert.rejects(api.resolve());
+  }
+  const frontend = automaticFixture();
+  const {env, payload} = frontend.hint("frontend");
+  const check = () => resolveAutomaticRelease(frontend.api, automaticQualificationContext(env, payload));
+  frontend.pr.closed_at = "2026-12-18T10:00:01Z";
+  assert.ok(await check());
+  frontend.prJobs[0].completed_at = frontend.pr.closed_at;
+  await assert.rejects(check());
+});

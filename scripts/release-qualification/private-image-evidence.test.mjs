@@ -7,6 +7,7 @@ import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository } from "../../ops
 import { bindStagingCandidateProfile } from "../../ops/platform/artifact-candidate.mjs";
 import { assertOfflineImageAttestation, checkMixedNamespaceRollback, offlineAttestationArguments,
   validateOfflineTrustRoots, validatePrivateImageManifest, verifyOfflinePrivateManifest, verifyOfflineHistoricalManifest } from "./private-image-evidence.mjs";
+import { assertAutomaticCompletionBinding } from "./automatic-private-release.mjs";
 import { validateStagingReplacementCandidate } from "../../ops/platform/release.mjs";
 import { PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_WORKFLOW,
   SOURCE_CI_WORKFLOW, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, privateSourceTuple } from "../../ops/platform/source-policy.mjs";
@@ -295,6 +296,34 @@ test("automatic private evidence binds the exact tuple, trigger and independentl
   current.buildWorkflow.event = "workflow_run";
   for (const name of ["gateway", "frontendMigration"]) current.artifacts[name].producer.workflow = structuredClone(current.buildWorkflow);
   validatePrivateImageManifest(current);
+  // The verified resolver returns raw source records. Qualification applies
+  // the signed profile to each carrier before the final sealing recheck.
+  const authority = Object.fromEntries(Object.entries(current.sources).map(([service, source]) => {
+    const { qualificationTargetProfile, ...proof } = source;
+    assert.deepEqual(qualificationTargetProfile, current.qualificationTargetProfile);
+    return [service, proof];
+  }));
+  assert.notDeepEqual(current.sources, authority);
+  const recheck = { sources: authority, tuple: current.sourceApproval.sourceTupleSha256,
+    qualificationWorkflow: structuredClone(signer), frontendWorkflow: structuredClone(current.buildWorkflow) };
+  const duplicate = { ...recheck, qualificationWorkflow: { ...signer, runId: "8363" } };
+  assertAutomaticCompletionBinding(current, recheck, "recheck");
+  assertAutomaticCompletionBinding(current, duplicate, "duplicate");
+  assert.throws(() => assertAutomaticCompletionBinding(current, duplicate, "recheck"));
+  assert.throws(() => assertAutomaticCompletionBinding(current, recheck, "duplicate"));
+  for (const mutate of [
+    bad => { delete bad.sources.frontend.qualificationTargetProfile; },
+    bad => { bad.sources.frontend.qualificationTargetProfile.id = "wrong-profile"; },
+    bad => { bad.qualificationTargetProfile.sha256 = artifactHash("other profile"); },
+    bad => { bad.sources.course.commit = "f".repeat(40); },
+    bad => { bad.sources.community.ciRunId = "9999"; },
+    bad => { bad.sources.community.unverifiedExtraField = true; },
+  ]) {
+    const bad = structuredClone(current);
+    mutate(bad);
+    assert.throws(() => assertAutomaticCompletionBinding(bad, recheck, "recheck"));
+    assert.throws(() => assertAutomaticCompletionBinding(bad, duplicate, "duplicate"));
+  }
   assert.ok(validateStagingReplacementCandidate(current).length);
   for (const mutate of [
     bad => { bad.qualificationWorkflow.trigger.runId = "555"; },
