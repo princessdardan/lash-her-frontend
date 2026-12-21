@@ -31,7 +31,7 @@
 
 ## Integration navigation
 
-- Start Course/Community work at `API-INTEGRATION-EXECUTION.md#active-staging-work`. Use `docs/api-integration/README.md` to find the checkpoint and the contract or runbook for the selected flow. Use the current checkpoint for production and rollback. Earlier preparation records are historical.
+- For Course/Community staging, release coordination, or rollout work, start at `API-INTEGRATION-EXECUTION.md#active-staging-work`. For source analysis and feature design, start with the relevant implementation and tests. Use `docs/api-integration/README.md` to find the checkpoint and the contract or runbook for the selected flow. Use the current checkpoint for production and rollback. Earlier preparation records are historical.
 
 ## Code paths that matter
 
