@@ -250,6 +250,7 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
   }));
   const physical = Object.fromEntries(controlResources.map(r => [r.LogicalResourceId,r.PhysicalResourceId]));
   let state = "DISABLED", applied = false, request, fresh = 0;
+  let hasReplacementFence = true;
   const original = { ...fixedControlParameters, FoundationBucket: settings.bucket, ReleaseId: prior.plan.releaseId,
     LaunchNonce: prior.plan.launchNonce, LaunchBy: "2026-12-17T00:15:00Z", ExpiryCodeSha256: "f".repeat(64), ExpiryCodeVersion: "old" };
   const aws = async (service, op, args) => {
@@ -258,7 +259,9 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
       Parameters: applied ? request.Parameters : Object.entries(original).map(([ParameterKey, ParameterValue]) => ({ParameterKey, ParameterValue}))
     }] };
     if (op === "get-template") return { TemplateBody: templateBody };
-    if (op === "get-stack-policy" && args.includes(controlStackArn)) return { StackPolicyBody: JSON.stringify(privateControlStackPolicy()) };
+    if (op === "get-stack-policy" && args.includes(controlStackArn)) {
+      return hasReplacementFence ? { StackPolicyBody: JSON.stringify(privateControlStackPolicy()) } : {};
+    }
     if (op === "list-stack-resources" && args.includes(controlStackArn)) return { StackResourceSummaries: controlResources };
     if (op === "describe-rule") return { Arn: `arn:aws:events:us-east-1:${account}:rule/${rule}`, State: state, ScheduleExpression: "rate(5 minutes)" };
     if (op === "list-targets-by-rule") return { Targets: [{ Arn: functionArn }] };
@@ -313,6 +316,13 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
   await assert.rejects(run());
   assert.equal(request, undefined);
   state = "DISABLED";
+  hasReplacementFence = false;
+  await assert.rejects(run(), /Private control replacement fence required/u);
+  assert.equal(claimed, undefined);
+  assert.equal(request, undefined);
+  assert.equal(applied, false);
+  assert.equal(state, "DISABLED");
+  hasReplacementFence = true;
   assert.match((await run()).approvedNonce, /^[a-f0-9]{32}$/u);
   assert.equal(fresh, 3);
   assert.equal(state, "ENABLED");
