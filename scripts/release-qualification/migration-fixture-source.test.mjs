@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { prepareMigrationFixtureSource } from "./migration-fixture-source.mjs";
 
@@ -17,9 +17,19 @@ test("the migration fixture retains all code and excludes stylesheet bytes from 
   writeFileSync(join(checkout,"src","base.css"),"body{}\n");
   writeFileSync(join(checkout,"src","app","entry.css"),".entry{}\n");
   writeFileSync(join(checkout,"src","app","entry.ts"),"export const route = 1;\n");
+  writeFileSync(join(checkout,"src","app","readable-tool.sh"),"#!/bin/sh\n");
+  chmodSync(join(checkout,"src","app","readable-tool.sh"),0o755);
   git("add",".");
   git("commit","-qm","projection inputs");
-  const fixture = prepareMigrationFixtureSource(checkout,git("rev-parse","HEAD"),scratch);
+  const previousMask = process.umask(0o077);
+  let fixture;
+  try { fixture = prepareMigrationFixtureSource(checkout,git("rev-parse","HEAD"),scratch); }
+  finally { process.umask(previousMask); }
+  const mode = path => statSync(path).mode & 0o777;
+  assert.equal(mode(dirname(fixture)),0o700);
+  for (const path of [fixture,join(fixture,"app")]) assert.equal(mode(path),0o755);
+  assert.equal(mode(join(fixture,"app","entry.ts")),0o644);
+  assert.equal(mode(join(fixture,"app","readable-tool.sh")),0o755);
   assert.equal(readFileSync(join(fixture,"app","entry.ts"),"utf8"),"export const route = 1;\n");
   assert.equal(existsSync(join(fixture,"base.css")),false);
   assert.equal(existsSync(join(fixture,"app","entry.css")),false);
