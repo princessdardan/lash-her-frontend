@@ -70,6 +70,15 @@ function recipe(component) {
   return { file: "Dockerfile", sha: apiRecipe[component.source], ignore: ".dockerignore", inputs: [...apiShared, ...inputs] };
 }
 
+// The separate migration equivalence check uses the same reviewed recipe
+// closure. Existing release fingerprints continue binding the literal SHA.
+export function migrationImageRecipe(key) {
+  const component = ARTIFACT_COMPONENTS.find(item => item.key === key && item.sourceBound);
+  if (!component) throw new Error("Reviewed migration component required");
+  const specification = recipe(component);
+  return { source: component.source, ...specification, inputs: [...specification.inputs] };
+}
+
 export function isReviewedNativeRecipe(kind, bytes) {
   const sha = artifactHash(bytes).slice(7);
   if (kind === "api") return Object.values(apiRecipe).includes(sha);

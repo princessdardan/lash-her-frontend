@@ -332,6 +332,29 @@ test("automatic private evidence binds the exact tuple, trigger and independentl
     const bad = structuredClone(reused); mutate(bad);
     assert.throws(() => validatePrivateImageManifest(bad));
   }
+  const migration = structuredClone(reused);
+  migration.imageEvidenceVersion = 4;
+  migration.artifacts.frontendMigration.buildMode = "reused";
+  migration.artifacts.frontendMigration.producer = {sourceCommit:original.commit,workflow:original};
+  migration.artifacts.frontendMigration.reusedMigration = {
+    version:1,inputsSha256:artifactHash("migration closure"),selectionBundleSha256:artifactHash("selected migration"),
+    schemaReceiptSha256:artifactHash("original schema"),schemaBundleSha256:artifactHash("schema signature"),
+  };
+  validatePrivateImageManifest(migration);
+  assert.ok(validateStagingReplacementCandidate(migration).length>0);
+  assertAutomaticCompletionBinding(migration,{...recheck,gatewayReused:true,migrationReused:true},"recheck");
+  assert.throws(()=>assertAutomaticCompletionBinding(migration,{...recheck,gatewayReused:true},"recheck"));
+  for (const mutate of [
+    value=>{value.imageEvidenceVersion=3;},
+    value=>{delete value.artifacts.frontendMigration.reusedMigration.schemaBundleSha256;},
+    value=>{value.artifacts.frontendMigration.producer.workflow.runId=value.buildWorkflow.runId;},
+    value=>{value.artifacts.frontendMigration.producer.workflow.attempt="2";},
+    value=>{value.artifacts.courseMigration.reusedMigration=value.artifacts.frontendMigration.reusedMigration;},
+  ]) {
+    const bad=structuredClone(migration);
+    mutate(bad);
+    assert.throws(()=>validatePrivateImageManifest(bad));
+  }
   for (const mutate of [
     bad => { delete bad.sources.frontend.qualificationTargetProfile; },
     bad => { bad.sources.frontend.qualificationTargetProfile.id = "wrong-profile"; },

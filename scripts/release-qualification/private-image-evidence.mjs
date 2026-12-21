@@ -16,6 +16,12 @@ import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATIO
   SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, validContractRevisions } from "../../ops/platform/source-policy.mjs";
 
 import { gatewayReuseBinding, gatewaySelectionBytes, originalGatewayWorkflow } from "./gateway-reuse-binding.mjs";
+import { migrationImageSelectionBytes } from "./migration-image-selection.mjs";
+import { readPublicMigrationSchema } from "./migration-public-schema-evidence.mjs";
+import { verifyMigrationSelectionFiles } from "./verify-migration-image-source.mjs";
+import { retainedFixtureDir, verifyRetainedPrivateFixtureOffline } from "./retained-migration-fixture.mjs";
+import { frontendMigrationArtifact } from "../../ops/platform/frontend-migration.mjs";
+import { bindFrontendSchemaEvidence } from "../../ops/platform/artifact-candidate.mjs";
 
 const issuer = "https://token.actions.githubusercontent.com";
 const predicate = "https://slsa.dev/provenance/v1";
@@ -92,7 +98,7 @@ export function validatePrivateImageManifest(candidate) {
     assert.ok(!subjects.has(subject), "Each component must bind a distinct image index");
     subjects.add(subject);
     assert.equal(artifact.selectedSourceCommit, source.commit);
-    if (key === "gateway" && candidate.imageEvidenceVersion === 3) {
+    if (key === "gateway" && [3,4].includes(candidate.imageEvidenceVersion) && artifact.buildMode === "reused") {
       assert.ok(qualification?.event && candidate.buildWorkflow.event === "workflow_run");
       assert.equal(artifact.buildMode, "reused");
       const origin = artifact.producer.workflow;
@@ -102,6 +108,17 @@ export function validatePrivateImageManifest(candidate) {
       assert.deepEqual(artifact.reusedGateway, { version: 1, inputsSha256: artifact.reusedGateway?.inputsSha256,
         selectionBundleSha256: artifact.reusedGateway?.selectionBundleSha256 });
       assert.ok(isArtifactDigest(artifact.reusedGateway.inputsSha256) && isArtifactDigest(artifact.reusedGateway.selectionBundleSha256));
+    } else if (key === "frontendMigration" && candidate.imageEvidenceVersion === 4) {
+      assert.ok(qualification?.event && candidate.buildWorkflow.event === "workflow_run");
+      assert.equal(artifact.buildMode,"reused");
+      const origin = artifact.producer.workflow;
+      assert.deepEqual(origin,originalGatewayWorkflow(artifact.producer.sourceCommit,origin.runId));
+      assert.notEqual(origin.commit,source.commit);
+      assert.notEqual(origin.runId,candidate.buildWorkflow.runId);
+      const reuse = artifact.reusedMigration;
+      assert.deepEqual(Object.keys(reuse).sort(),["inputsSha256","schemaBundleSha256","schemaReceiptSha256","selectionBundleSha256","version"]);
+      assert.equal(reuse.version,1);
+      for (const key of ["inputsSha256","schemaBundleSha256","schemaReceiptSha256","selectionBundleSha256"]) assert.ok(isArtifactDigest(reuse[key]));
     } else {
       assert.deepEqual(artifact.producer, { sourceCommit: source.commit, workflow: workflowFor(candidate, component) });
       assert.equal(artifact.buildMode, "built");
@@ -228,6 +245,21 @@ export function verifyGatewaySelectionAttestation({ current, origin, digest, bin
     digest: artifactHash(selection), privateRepository: false }, trust);
 }
 
+export function verifyFrontendMigrationSelectionAttestation({ bundle, trust, ...binding }) {
+  const selection = migrationImageSelectionBytes(binding);
+  validatePinnedRoot(trust?.public);
+  return checkOfflineAttestation(selection, bundle, { workflow: binding.current, subjectName: "frontend-migration-reuse-selection.json",
+    digest: artifactHash(selection), privateRepository: false }, trust);
+}
+
+export function verifyPublicMigrationSchemaAttestation({ body, bundle, original, expected, trust }) {
+  const checked = readPublicMigrationSchema(body, expected);
+  validatePinnedRoot(trust?.public);
+  checkOfflineAttestation(body, bundle, { workflow: original, subjectName: "frontend-migration-public-schema.json",
+    digest: checked.digest, privateRepository: false }, trust);
+  return checked;
+}
+
 export function verifyPrivateImageIndexEvidence({ component, workflow, index, bundle, digest, trust }) {
   assert.ok(ARTIFACT_COMPONENTS.includes(component) && component.source !== "frontend");
   assert.equal(workflow.repository, SOURCE_REPOSITORIES[component.source]);
@@ -304,6 +336,7 @@ export function verifyOfflinePrivateManifest({ file, bundle, expectedHash, trust
       candidate.sourceApproval.qualificationWorkflowSha256);
   }
   const inputs = artifactBuildInputs(sourceRoot, candidate);
+  let migrationSelection;
   for (const [service, selected] of Object.entries(candidate.sources)) {
     readPinned(join(sourceDirectory(sourceRoot, service), SOURCE_CI_WORKFLOW), selected.ciWorkflowSha256);
   }
@@ -312,11 +345,23 @@ export function verifyOfflinePrivateManifest({ file, bundle, expectedHash, trust
     const artifact = candidate.artifacts[key], repository = qualifiedRepository(component);
     assert.equal(inputs[key], artifact.buildInputsSha256, "Exact reviewed build inputs required");
     const digest = canonicalDigest(artifact.image, repository);
-    if (key === "gateway" && candidate.imageEvidenceVersion === 3) {
+    if (key === "gateway" && [3,4].includes(candidate.imageEvidenceVersion) && artifact.buildMode === "reused") {
       const binding = gatewayReuseBinding(frontend, candidate.sources.frontend.commit, artifact.producer.workflow);
       assert.equal(binding.inputsSha256, artifact.reusedGateway.inputsSha256);
       verifyGatewaySelectionAttestation({ current: candidate.buildWorkflow, origin: artifact.producer.workflow, digest, binding, trust,
         bundle: readPinned(join(evidence, "gateway-reuse-selection-bundle.json"), artifact.reusedGateway.selectionBundleSha256) });
+    }
+    if (key === "frontendMigration" && candidate.imageEvidenceVersion === 4) {
+      const reuse = artifact.reusedMigration;
+      for (const [filename, field] of [["selection-bundle","selectionBundleSha256"],["schema-receipt","schemaReceiptSha256"],
+        ["schema-bundle","schemaBundleSha256"]]) {
+        readPinned(join(evidence,`frontend-migration-migration-${filename}.json`),reuse[field]);
+      }
+      migrationSelection = verifyMigrationSelectionFiles({evidence,sourceRoot,revision:candidate.sources.frontend.commit,
+        current:candidate.buildWorkflow,image:artifact.image,trust});
+      assert.deepEqual(migrationSelection.binding.original,artifact.producer.workflow);
+      assert.equal(migrationSelection.binding.inputsSha256,reuse.inputsSha256);
+      assert.equal(migrationSelection.schema.schemaBaselineSha256,candidate.frontendMigration.schemaBaselines[18]);
     }
     const index = readPinned(join(evidence, local + "-index.json"), digest);
     assertRegistryPlatform(index);
@@ -348,7 +393,19 @@ export function verifyOfflinePrivateManifest({ file, bundle, expectedHash, trust
   }
   const report = readPinned(join(evidence, "container-harness.json"), candidate.integration.reportSha256);
   const rehearsal = parse(readArtifactEvidence(join(evidence, "frontend-migration-rehearsal.json")));
-  const qualified = qualifyHarness(candidate, parse(report), report, rehearsal);
+  const migration = candidate.artifacts.frontendMigration, fixture = candidate.frontendMigration.fixtureProof;
+  const schema = bindFrontendSchemaEvidence(undefined,rehearsal,frontendMigrationArtifact(frontend),
+    migration.producer.sourceCommit,migration.image.split("@")[1]);
+  assert.deepEqual(schema.schemaBaselines,candidate.frontendMigration.schemaBaselines);
+  if (fixture?.mode === "reused") {
+    const {dependencyObservation} = parse(readArtifactEvidence(join(evidence,"frontend-migration-retained-dependencies.json")));
+    const revisions = Object.fromEntries(Object.entries(candidate.sources).map(([service,value])=>[service,value.commit]));
+    const origin = verifyRetainedPrivateFixtureOffline({directory:join(evidence,retainedFixtureDir),trust,sourceRoot,revisions,
+      signedSelection:migrationSelection?.binding,migrationImageDigest:migration.image.split("@")[1],dependencyObservation});
+    assert.deepEqual(origin.fixtureProof,fixture);
+    assert.deepEqual(origin.rehearsal,rehearsal);
+  }
+  const qualified = qualifyHarness(candidate, parse(report), report, rehearsal,migration.producer.sourceCommit);
   for (const [key, result] of Object.entries(qualified.integration)) assert.equal(candidate.integration[key], result);
   return { state: "offline-image-evidence-verified", liveAuthorized: false, candidateSha256: expectedHash, candidate };
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { frontendMigrationCli } from "./frontend-migration.mjs";
 import { verifyPackagedFrontendSource } from "./frontend-image-source.mjs";
 import { runP2FrontendReplacementProbeCli } from "./p2-frontend-replacement-probe.mjs";
@@ -7,8 +8,13 @@ import { runP2FrontendReplacementClosedCli } from "./p2-frontend-replacement-clo
 
 try {
   const args = process.argv.slice(2);
-  const { commit } = verifyPackagedFrontendSource();
-  if (args.length === 1 && args[0] === "--observe-replacement-lock") {
+  const source = verifyPackagedFrontendSource();
+  const { commit } = source;
+  if (args[0] === "--packaged-source-proof") {
+    if (args.length !== 1) throw new Error("FRONTEND_PACKAGED_SOURCE_REFUSED");
+    const sourceManifestSha256 = "sha256:" + createHash("sha256").update(JSON.stringify(source)).digest("hex");
+    console.log(JSON.stringify({version: 1, producerSourceCommit: commit, sourceManifestSha256, migrationAuthorized: false}));
+  } else if (args.length === 1 && args[0] === "--observe-replacement-lock") {
     await runP2FrontendReplacementProbeCli(sourceCommit => {
       if (sourceCommit !== commit) throw new Error("FRONTEND_PACKAGED_SOURCE_REFUSED");
     });

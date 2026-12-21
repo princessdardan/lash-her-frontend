@@ -98,7 +98,11 @@ test("the frontend publisher is disabled by default and builds only the two publ
   assert.ok(verifier.run.includes('import("./scripts/release-qualification/select-gateway-reuse.mjs")'));
   assert.ok(names.indexOf("Verify signed frontend main and exact successful CI") < names.indexOf(verifier.name));
   assert.ok(names.indexOf(verifier.name) < names.indexOf("Select the exact upstream tested OCI archive"));
-  assert.match(job.steps.at(-1).with["subject-digest"], /steps\.tested\.outputs\.digest/u);
+  const attestation = job.steps.find(step => step.name === "Attest the exact frontend index");
+  assert.match(attestation.with["subject-digest"], /steps\.tested\.outputs\.digest/u);
+  const retained = job.steps.find(step => step.name === "Retain the signed schema proof with the original migration index");
+  assert.match(retained.if, /steps\.migration-schema-attestation\.outcome == 'success'/u);
+  assert.match(retained.run, /oras attach .*"\$IMAGE@\$MIGRATION_DIGEST"/su);
 });
 
 test("anonymous OCI attestations must link the exact public image index and bundle bytes", () => {

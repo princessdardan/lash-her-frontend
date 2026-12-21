@@ -19,7 +19,7 @@ const uploadStep = "Transfer the exact tested public image";
 const repositoryId = Number(SOURCE_REPOSITORY_IDS.frontend);
 const nameFor = (component, run) => "tested-" + component + "-" + run + "-1";
 
-export function selectTestedFrontendImage({ component, proof, jobs, listing }) {
+function testedJob(component, proof, jobs) {
   assert.ok(Object.hasOwn(components, component) && isRevision(proof.commit) && isGithubId(proof.ciRunId));
   const names = components[component];
   const matches = jobs.filter(job => job.name === names.job);
@@ -27,15 +27,43 @@ export function selectTestedFrontendImage({ component, proof, jobs, listing }) {
   const [job] = matches;
   assert.ok(String(job.run_id) === proof.ciRunId && job.run_attempt === 1 && job.head_branch === "main" &&
     job.head_sha === proof.commit && job.status === "completed" && job.conclusion === "success");
-  const step = name => {
-    const rows = job.steps.filter(row => row.name === name);
-    assert.ok(rows.length === 1 && rows[0].status === "completed");
-    return rows[0].conclusion;
-  };
+  return job;
+}
+
+function testedStep(job,name) {
+  const rows = job.steps.filter(row => row.name === name);
+  assert.ok(rows.length === 1 && rows[0].status === "completed");
+  return rows[0].conclusion;
+}
+
+export function hasTestedMigrationReuse(proof,jobs) {
+  const job = testedJob("frontend-migration",proof,jobs);
+  const reuseStep = "Transfer the selected migration proof to its publisher";
+  const candidates = job.steps.filter(step => step.name === reuseStep);
+  assert.ok(candidates.length <= 1 && candidates.every(step => step.status === "completed" &&
+    ["success","skipped"].includes(step.conclusion)));
+  if (candidates[0]?.conclusion !== "success") return false;
+  assert.equal(testedStep(job,components["frontend-migration"].buildStep),"skipped");
+  assert.equal(testedStep(job,uploadStep),"skipped");
+  for (const name of ["Select a signed migration image and retained schema proof","Load the verified historical migration index",
+    "Verify migration-only image boundaries offline","Scan frontend migration image against verified backport evidence"]) {
+    assert.equal(testedStep(job,name),"success");
+  }
+  return true;
+}
+
+export function selectTestedFrontendImage({ component, proof, jobs, listing }) {
+  const job = testedJob(component,proof,jobs);
+  const names = components[component];
+  const step = name => testedStep(job,name);
   assert.ok(listing.total_count === listing.artifacts?.length && listing.total_count <= 1);
   if (component === "gateway" && step(names.buildStep) === "skipped") {
     assert.equal(step(uploadStep), "skipped");
     assert.equal(listing.total_count, 0);
+    return null;
+  }
+  if (component === "frontend-migration" && hasTestedMigrationReuse(proof,jobs)) {
+    assert.equal(listing.total_count,0,"Unexpected tested archive alongside migration reuse");
     return null;
   }
   assert.equal(step(names.buildStep), "success");
@@ -89,6 +117,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         api(base + "/attempts/1/jobs?per_page=100"),
         api(base + "/artifacts?per_page=2&name=" + nameFor(component, proof.ciRunId)),
       ]);
+      assert.equal(jobs.total_count,jobs.jobs.length);
       const selected = selectTestedFrontendImage({ component, proof, jobs: jobs.jobs, listing });
       if (selected) appendFileSync(env.GITHUB_OUTPUT,
         "id=" + selected.id + "\nchecksum=" + selected.checksum + "\nbytes=" + selected.bytes + "\n");

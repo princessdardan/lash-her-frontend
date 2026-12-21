@@ -328,7 +328,8 @@ export function collectArtifactCandidate(directory, sourceRoot, environment = pr
   return candidate;
 }
 
-export function qualifyHarness(candidate, report, reportBytes = JSON.stringify(report), frontendReport = undefined) {
+export function qualifyHarness(candidate, report, reportBytes = JSON.stringify(report), frontendReport = undefined,
+  migrationProducerSource = candidate.sources?.frontend?.commit) {
   const required = ["frontend-sdk-oidc-catalog-tls", "signed-project-and-public-route-boundaries", "authenticated-idempotent-enrollment",
     "private-peer-spoofing-and-direct-backend-denial", "signed-mux-only-exception", "publisher-projection-and-worker-loop",
     "actual-community-authority-client", "worker-restart-requested", "worker-recovered-after-restart",
@@ -338,7 +339,7 @@ export function qualifyHarness(candidate, report, reportBytes = JSON.stringify(r
       !report.records.every((item) => item.passed === true) || !ARTIFACT_COMPONENTS.filter((component) => component.key !== "frontendMigration").every((component) =>
         /^sha256:[0-9a-f]{64}$/u.test(candidate?.artifacts?.[component.key]?.localImageId ?? "") &&
         candidate.artifacts[component.key].localImageId === report.images?.[component.local])) throw new Error("Exact candidate harness evidence required");
-  const schema = verifyFrontendSchemaSummary(frontendReport, candidate.frontendMigration, candidate.sources?.frontend?.commit);
+  const schema = verifyFrontendSchemaSummary(frontendReport, candidate.frontendMigration, migrationProducerSource);
   const rehearsalSha256 = hash(JSON.stringify(frontendReport));
   if (frontendReport.migrationImageDigest !== candidate.artifacts?.frontendMigration?.image?.split("@")[1] ||
       (candidate.frontendMigration?.candidateRehearsalSha256 !== undefined &&

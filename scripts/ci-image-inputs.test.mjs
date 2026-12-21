@@ -37,9 +37,19 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   assert.equal(steps[install].if, "${{ steps.image-preflight.outputs.changed != 'false' }}");
   assert.equal(steps[selector].run, "node scripts/ci-image-inputs.mjs frontend");
   const summary = steps.find(step => step.with?.name === "frontend-operator-schema-summary");
-  assert.equal(summary.if, "${{ steps.image-inputs.outputs.changed == 'true' }}");
+  assert.equal(summary.if, "steps.image-inputs.outputs.changed == 'true' && steps.migration-reuse.outputs.digest == ''");
   assert.match(summary.with.path, /frontend-schema-summary\.json/u);
   assert.equal(summary.with["if-no-files-found"], "error");
+  const select = steps.find(step=>step.id==="migration-reuse");
+  assert.match(select.if,/env\.TESTED_OCI == 'true'/u);
+  assert.match(select.if,/owned_migration == 'false'/u);
+  for (const expected of ["Build the immutable frontend migration image without publishing","Build owned frontend PostgreSQL 18 fixture",
+    "Exercise the operator CLI without provider access","Transfer the exact tested public image"]) {
+    assert.match(steps.find(step=>step.name===expected).if,/steps\.migration-reuse\.outputs\.digest == ''/u);
+  }
+  assert.match(steps.find(step=>step.name==="Load the verified historical migration index").if,/steps\.migration-reuse\.outputs\.digest != ''/u);
+  assert.match(steps.find(step=>step.name==="Scan frontend migration image against verified backport evidence").if,
+    /steps\.image-inputs\.outputs\.changed == 'true'/u);
   const broad = "needs.application-scope.outputs.broad_platform != 'false'";
   const ownedMigration = "needs.application-scope.outputs.owned_migration != 'false'";
   const image = "steps.image-inputs.outputs.changed == 'true'";
@@ -52,7 +62,7 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
     "Verify initial Course logins on owned PostgreSQL 18", "Verify Community runtime credential handoff on owned PostgreSQL 18"]) {
     assert.equal(steps.find(step => step.name === name).if, "${{ " + image + " && " + ownedMigration + " }}");
   }
-  for (const name of ["Exercise the operator CLI without provider access", "Verify migration-only image boundaries offline",
+  for (const name of ["Verify migration-only image boundaries offline",
     "Scan frontend migration image against verified backport evidence"]) {
     assert.equal(steps.find(step => step.name === name).if, "${{ " + image + " }}");
   }
@@ -241,6 +251,18 @@ test("image qualification follows the changed inputs and full release dispatch",
     }
     check("push", { before: style, after: publisherFix, ref: "refs/heads/main" }, [true, true], true, false);
     check("pull_request", { pull_request: { base: { sha: style }, head: { sha: publisherFix } } }, [false, true], false, false);
+    // Exact #173 path shape: source authority tools and their regression tests.
+    git("checkout", "--detach", style);
+    let authorityFix = style;
+    for (const file of ["automatic-frontend-publisher.mjs", "automatic-private-release.mjs", "private-registry-evidence.test.mjs",
+      "private-source-read.test.mjs", "release-source-authority.mjs", "verify-automatic-completion.mjs"]) {
+      authorityFix = commit("scripts/release-qualification/" + file, "// Release authority fixture\n");
+    }
+    check("push", { before: style, after: authorityFix, ref: "refs/heads/main" }, [true, false], true, false);
+    check("pull_request", { pull_request: { base: { sha: style }, head: { sha: authorityFix } } }, [false, false], false, false);
+    const uncertain = commit("scripts/release-qualification/unreviewed/config.json", "{}\n");
+    check("pull_request", { pull_request: { base: { sha: style }, head: { sha: uncertain } } }, [false, false], false, true, true);
+    git("checkout", "--detach", publisherFix);
     const alteredScope = commit("scripts/ci-application-scope.mjs", "// Scope policy change\n");
     check("push", { before: style, after: alteredScope, ref: "refs/heads/main" }, [true, true]);
     const mixedPublisher = commit("package-lock.json", "{}\n");

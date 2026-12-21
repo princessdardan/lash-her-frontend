@@ -54,8 +54,33 @@ jobs:
         id: shared-node
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         run: node ops/gateway/runtime/shared-node.mjs ci ops/platform/Dockerfile.frontend-migration linux/amd64
+      - name: Select a signed migration image and retained schema proof
+        id: migration-reuse
+        if: >-
+          steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true' &&
+          needs.application-scope.outputs.owned_migration == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if oras_path=$(bash scripts/release-qualification/install-public-proof-oras.sh); then
+            PATH="$oras_path:$PATH" node scripts/release-qualification/select-migration-reuse.mjs ci "$RUNNER_TEMP"
+          fi
+      - name: Load the verified historical migration index
+        if: steps.migration-reuse.outputs.digest != ''
+        env:
+          DIGEST: ${{ steps.migration-reuse.outputs.digest }}
+          PRODUCER_REVISION: ${{ steps.migration-reuse.outputs.source }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ && "$PRODUCER_REVISION" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          image="ghcr.io/princessdardan/lash-her-platform-frontend-migration@$DIGEST"
+          docker pull --platform linux/amd64 "$image"
+          docker image tag "$image" lash-her-frontend-migration:ci
+          docker image inspect lash-her-frontend-migration:ci | jq -e --arg digest "$DIGEST" --arg sha "$PRODUCER_REVISION" '
+            length == 1 and .[0].Descriptor.digest == $digest and .[0].Os == "linux" and .[0].Architecture == "amd64" and
+            .[0].Config.Labels["com.lashher.source.repository"] == "https://github.com/princessdardan/lash-her-frontend.git" and
+            .[0].Config.Labels["com.lashher.source.revision"] == $sha' >/dev/null
       - name: Build the immutable frontend migration image without publishing
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: steps.image-inputs.outputs.changed == 'true' && steps.migration-reuse.outputs.digest == ''
         timeout-minutes: 160
         id: build-frontend-migration
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
@@ -80,7 +105,7 @@ jobs:
             type=gha,scope=frontend-migration,mode=max
             type=local,dest=${{ runner.temp }}/frontend-migration-reference-cache,mode=max
       - name: Load and bind the exact public image for CI
-        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true' && steps.migration-reuse.outputs.digest == ''
         env:
           EXPECTED_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
         run: |
@@ -102,16 +127,26 @@ jobs:
                 if(fs.existsSync(p))process.exit(1);
             '
       - name: Build owned frontend PostgreSQL 18 fixture
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: steps.image-inputs.outputs.changed == 'true' && steps.migration-reuse.outputs.digest == ''
         run: >-
           docker build --builder "$(docker context show)" -f ops/platform/Dockerfile.frontend-migration-test
           --build-arg MIGRATION_IMAGE=lash-her-frontend-migration:ci
           -t lash-her-frontend-migration:postgres18-test ops/platform
       - name: Exercise the operator CLI without provider access
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: steps.image-inputs.outputs.changed == 'true' && steps.migration-reuse.outputs.digest == ''
         run: |
           umask 077
           mkdir -m 700 "$RUNNER_TEMP/frontend-schema"
+          projected=false
+          if fixture_source=$(node scripts/release-qualification/migration-fixture-source.mjs "$PWD" "$SOURCE_REVISION" "$RUNNER_TEMP"); then
+            projected=true
+          else
+            fixture_source="$PWD/src"
+          fi
+          fixture_digest=""
+          if [[ "$projected" == true && "$TESTED_OCI" == true ]]; then
+            fixture_digest=$(docker image inspect --format '{{.Descriptor.digest}}' lash-her-frontend-migration:postgres18-test) || fixture_digest=""
+          fi
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --memory 1g --pids-limit 256 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 \
             --env FRONTEND_MIGRATION_EXPORT_SCHEMA=true --env FRONTEND_MIGRATION_IMAGE_DIGEST \
@@ -126,7 +161,7 @@ jobs:
             --mount "type=bind,src=$PWD/ops/gateway/staging-review-notifications.mjs,dst=/source/ops/gateway/staging-review-notifications.mjs,readonly" \
             --mount "type=bind,src=$PWD/drizzle,dst=/source/drizzle,readonly" \
             --mount "type=bind,src=$PWD/node_modules,dst=/source/node_modules,readonly" \
-            --mount "type=bind,src=$PWD/src,dst=/source/src,readonly" \
+            --mount "type=bind,src=$fixture_source,dst=/source/src,readonly" \
             --mount "type=bind,src=$PWD/scripts,dst=/source/scripts,readonly" \
             --mount "type=bind,src=$PWD/tsconfig.json,dst=/source/tsconfig.json,readonly" \
             --mount "type=bind,src=$PWD/package.json,dst=/source/package.json,readonly" \
@@ -140,7 +175,13 @@ jobs:
             if(summary.status!=="FRONTEND_MIGRATION_OWNED_POSTGRES_PASS"||summary.postgresMajor!==18||!schemaBaseline)process.exit(1);
             writeFileSync(process.env.FRONTEND_FIXTURE_SUMMARY,JSON.stringify(summary)+"\n",{flag:"wx",mode:0o600});
           '
+          if [[ "$fixture_digest" =~ ^sha256:[0-9a-f]{64}$ ]] &&
+            [[ $(docker image inspect --format '{{.Descriptor.digest}}' lash-her-frontend-migration:postgres18-test) == "$fixture_digest" ]]; then
+            node scripts/release-qualification/migration-public-schema-evidence.mjs "$fixture_digest" "$FRONTEND_FIXTURE_SUMMARY" \
+              "$RUNNER_TEMP/frontend-migration-public-schema.json" || true
+          fi
         env:
+          SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           FRONTEND_MIGRATION_IMAGE_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
           FRONTEND_FIXTURE_RESULTS: ${{ runner.temp }}/frontend-schema/postgres18.json
           FRONTEND_FIXTURE_SUMMARY: ${{ runner.temp }}/frontend-schema-summary.json
@@ -227,7 +268,7 @@ jobs:
             --workdir /source --entrypoint node lash-her-frontend-migration:postgres18-test \
             ops/staging/tests/community-runtime-login.integration.mjs
       - name: Retain source-bound digest summary without private schema definitions
-        if: ${{ steps.image-inputs.outputs.changed == 'true' }}
+        if: steps.image-inputs.outputs.changed == 'true' && steps.migration-reuse.outputs.digest == ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: frontend-operator-schema-summary
@@ -237,6 +278,14 @@ jobs:
             ${{ runner.temp }}/p2-identity-recovery-lifecycle-postgres18.json
           if-no-files-found: error
           retention-days: 10
+      - name: Retain the scope-limited public migration proof
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true' && steps.migration-reuse.outputs.digest == ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: frontend-migration-public-schema
+          path: ${{ runner.temp }}/frontend-migration-public-schema.json
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Retain raw frontend-runtime scan
         if: ${{ steps.image-inputs.outputs.changed == 'true' }}
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
@@ -273,7 +322,7 @@ jobs:
           if-no-files-found: error
           retention-days: 10
       - name: Name the tested image archive
-        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true' && steps.migration-reuse.outputs.digest == ''
         env:
           EXPECTED_DIGEST: ${{ steps.build-frontend-migration.outputs.digest }}
         run: |
@@ -282,7 +331,7 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/tested-frontend-migration"
           mv "$archive" "$RUNNER_TEMP/tested-frontend-migration/image.tar"
       - name: Transfer the exact tested public image
-        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true'
+        if: steps.image-inputs.outputs.changed == 'true' && env.TESTED_OCI == 'true' && steps.migration-reuse.outputs.digest == ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: tested-frontend-migration-${{ github.run_id }}-1
@@ -290,6 +339,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Transfer the selected migration proof to its publisher
+        if: steps.migration-reuse.outputs.digest != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: frontend-migration-reuse
+          path: ${{ runner.temp }}/frontend-migration-reuse.json
+          if-no-files-found: error
+          retention-days: 1
   gateway-and-platform:
     needs: application-scope
     if: ${{ needs.application-scope.outputs.documentation_only != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}

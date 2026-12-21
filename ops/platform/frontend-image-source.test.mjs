@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, cpSync, copyFileSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, cpSync, copyFileSync, writeFileSync, rmSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { writePackagedFrontendSource, verifyPackagedFrontendSource } from "./frontend-image-source.mjs";
@@ -152,11 +153,34 @@ test("minimal image dependencies stay aligned with the application lock", () => 
 
 test("image entrypoint never offers checkout or environment source-verification bypasses", () => {
   // The real entrypoint refuses outside an image before inspecting job inputs.
-  for (const mode of ["--manifest-only", "--observe-replacement-lock", "--abort-replacement",
+  for (const mode of ["--manifest-only", "--packaged-source-proof", "--observe-replacement-lock", "--abort-replacement",
     "--observe-replacement-written", "--observe-replacement-closed"]) {
     const result = spawnSync(process.execPath, ["ops/platform/frontend-image.mjs", mode], {
       cwd: source, input: "{}", encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH },
     });
     assert.equal(result.status, 1); assert.match(result.stderr, /FRONTEND_PACKAGED_SOURCE_REFUSED/u);
   }
+});
+
+test("packaged source proof is read-only and refuses additional arguments or tampered bytes", () => {
+  const root = fixture();
+  try {
+    writePackagedFrontendSource("a".repeat(40), root);
+    const packageEntry = createRequire(import.meta.url).resolve("pg/package.json");
+    symlinkSync(dirname(dirname(packageEntry)), join(root, "node_modules"), "dir");
+    const run = (...args) => spawnSync(process.execPath, ["ops/platform/frontend-image.mjs", "--packaged-source-proof", ...args], {
+      cwd: root, encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH },
+    });
+    const proof = run();
+    assert.equal(proof.status, 0, proof.stderr);
+    assert.deepEqual(JSON.parse(proof.stdout), {
+      version: 1,
+      producerSourceCommit: "a".repeat(40),
+      sourceManifestSha256: "sha256:" + sha256(JSON.stringify(verifyPackagedFrontendSource(root))),
+      migrationAuthorized: false,
+    });
+    assert.equal(run("--apply").status, 1);
+    writeFileSync(join(root, "src/lib/private-db/migration-lineage.ts"), "modified\n");
+    assert.equal(run().status, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

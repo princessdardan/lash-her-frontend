@@ -387,8 +387,9 @@ test("release proof accepts the scoped rollback PR and still requires all eleven
     job.conclusion = "success";
   }
 
-  // Only the database and browser workloads are scoped for this change.
   f.prJobs.find(job => job.name === "build").conclusion = "skipped";
+  assert.ok(await verify());
+  files[0].filename = "src/app/page.tsx";
   await assert.rejects(verify());
 });
 
@@ -448,7 +449,7 @@ test("a verified merge may close one second later without moving the frontend an
   await assert.rejects(check());
 });
 
-test("automatic resolver only accepts a fully verified reuse path for the gateway", async () => {
+test("automatic resolver requires the exact separate publisher reuse paths", async () => {
   const adopt = (fixture, component = 0) => {
     const steps = fixture.producerJobs[component].steps;
     steps.find(step => step.name === "Attest the exact frontend index").conclusion = "skipped";
@@ -470,6 +471,18 @@ test("automatic resolver only accepts a fully verified reuse path for the gatewa
   assert.equal((await resolveReuse(valid)).gatewayReused, true);
   const migration = automaticFixture();
   adopt(migration, 1);
+  await assert.rejects(resolveReuse(migration));
+  const migrationSteps = migration.producerJobs[1].steps;
+  const aliases = new Map([
+    ["Select a previously signed gateway with unchanged inputs","Revalidate the signed migration origin and schema"],
+    ["Load the verified historical gateway index","Load the verified historical migration index"],
+    ["Attest the gateway reuse selection","Attest the migration reuse selection"],
+  ]);
+  for (const step of migrationSteps) step.name = aliases.get(step.name)??step.name;
+  const result = await resolveReuse(migration);
+  assert.equal(result.migrationReused,true);
+  assert.equal(result.gatewayReused,undefined);
+  migrationSteps.find(step=>step.name==="Attest the migration reuse selection").conclusion="skipped";
   await assert.rejects(resolveReuse(migration));
   const partial = automaticFixture();
   adopt(partial).find(step => step.name === "Attest the gateway reuse selection").conclusion = "skipped";

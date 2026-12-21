@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
-import { selectTestedFrontendImage } from "./tested-frontend-image.mjs";
+import { hasTestedMigrationReuse, selectTestedFrontendImage } from "./tested-frontend-image.mjs";
 
 const commit = "a".repeat(40), ciRunId = "321", repoId = 1114139712;
 const ok = name => ({ name, status: "completed", conclusion: "success" });
@@ -59,6 +59,31 @@ test("only an explicitly skipped gateway build keeps the existing build path", (
     else assert.throws(() => selectTestedFrontendImage(input));
     input.listing = listing;
     assert.throws(() => selectTestedFrontendImage(input));
+  }
+});
+
+test("upstream successful migration reuse is readable by both publisher handoffs without a build archive", () => {
+  function reuse() {
+    const fixture = proofFixture("frontend-migration");
+    fixture.listing={total_count:0,artifacts:[]};
+    for (const step of fixture.jobs[0].steps) step.conclusion="skipped";
+    for (const name of ["Select a signed migration image and retained schema proof","Load the verified historical migration index",
+      "Verify migration-only image boundaries offline","Scan frontend migration image against verified backport evidence",
+      "Transfer the selected migration proof to its publisher"]) fixture.jobs[0].steps.push(ok(name));
+    return fixture;
+  }
+  const selected = reuse();
+  assert.equal(selectTestedFrontendImage(selected),null);
+  assert.ok(hasTestedMigrationReuse(selected.proof,selected.jobs));
+  for (const mutate of [
+    value=>{value.listing=proofFixture("frontend-migration").listing;},
+    value=>{value.jobs[0].steps[0].conclusion="success";},
+    value=>{value.jobs[0].steps.pop();},
+    value=>{value.jobs[0].steps.find(step=>step.name==="Scan frontend migration image against verified backport evidence").conclusion="skipped";},
+    value=>{value.jobs[0].steps.push(ok("Transfer the selected migration proof to its publisher"));},
+  ]) {
+    const malformed = reuse(); mutate(malformed);
+    assert.throws(()=>selectTestedFrontendImage(malformed));
   }
 });
 

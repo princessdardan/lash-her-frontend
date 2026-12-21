@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactBuildInputs, artifactHash, artifactRepository,
   isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
@@ -20,6 +20,9 @@ import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { assertOneSuccessfulStep, resolveAutomaticRelease, verifyExactReleaseRun,
   verifyFrontendProducer } from "./automatic-private-release.mjs";
 
+import { exercisedMigrationFixtureProof } from "./migration-fixture-record.mjs";
+import { verifyMigrationSelectionFiles, verifyOriginalMigrationPublisher } from "./verify-migration-image-source.mjs";
+import { retainedFixtureDir, verifyRetainedPrivateFixture } from "./retained-migration-fixture.mjs";
 import { gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
 import { verifyOriginalGatewayRun } from "./select-gateway-reuse.mjs";
 
@@ -113,6 +116,7 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     approval: { ...template.approval, releaseId }, artifacts: {} };
 
   const inputHashes = artifactBuildInputs(sourceRoot, candidate);
+  let selectedMigration;
   const read = (component, suffix) => readArtifactEvidence(join(evidence, `${component.local}-${suffix}.json`));
   for (const component of ARTIFACT_COMPONENTS) {
     const { key, local, source: service } = component;
@@ -122,7 +126,7 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     assert.ok(isArtifactDigest(inputHashes[key]), "Reviewed build closure required");
     const index = read(component, "index"), bundle = read(component, "bundle"), digest = artifactHash(index);
     const provenance = read(component, "buildkit-provenance"), sbom = read(component, "sbom");
-    let reusedGateway;
+    let reusedGateway, reusedMigration;
     if (key === "gateway" && authority.gatewayReused) {
       const reuse = JSON.parse(read(component, "reuse-origin"));
       assert.equal(reuse.digest, digest);
@@ -133,6 +137,15 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
       reusedGateway = { ...binding, selectionBundleSha256: artifactHash(selectionBundle) };
       workflow = reuse.workflow;
       await verifyOriginalGatewayRun(api, workflow);
+    } else if (key === "frontendMigration" && authority.migrationReused) {
+      selectedMigration = await verifyMigrationSelectionFiles({evidence,sourceRoot,revision:revisions.frontend,current:workflow,
+        image:artifactRepository(component)+"@"+digest,trust});
+      workflow = selectedMigration.binding.original;
+      await verifyOriginalMigrationPublisher(api,workflow);
+      reusedMigration = {version:1,inputsSha256:selectedMigration.binding.inputsSha256,
+        selectionBundleSha256:artifactHash(read(component,"migration-selection-bundle")),
+        schemaReceiptSha256:selectedMigration.binding.schemaReceiptSha256,
+        schemaBundleSha256:artifactHash(read(component,"migration-schema-bundle"))};
     }
     const repository = service === "frontend" ? artifactRepository(component) : `ghcr.io/princessdardan/lash-her-private-${local}`;
     const image = `${repository}@${digest}`;
@@ -148,23 +161,41 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     const runtime = readArtifactEvidence(join(evidence, `${local}-runtime`, "verification.json"));
     const runtimeImage = JSON.parse(runtime).image;
     assert.ok(runtimeImage.RepoDigests?.includes(image) && isArtifactDigest(runtimeImage.Id));
-    candidate.artifacts[key] = { image, scan: "passed", platform: ARTIFACT_PLATFORM, buildMode: reusedGateway ? "reused" : "built",
-      ...(reusedGateway ? { reusedGateway } : {}),
+    candidate.artifacts[key] = { image, scan: "passed", platform: ARTIFACT_PLATFORM, buildMode: reusedGateway || reusedMigration ? "reused" : "built",
+      ...(reusedGateway ? { reusedGateway } : {}), ...(reusedMigration ? { reusedMigration } : {}),
       localImageId: runtimeImage.Id, selectedSourceCommit: candidate.sources[service].commit, producer: { sourceCommit: workflow.sourceCommit ?? workflow.commit, workflow },
       sbomSha256: artifactHash(sbom), provenanceSha256: artifactHash(bundle), builderProvenanceSha256: artifactHash(provenance),
       buildInputsSha256: inputHashes[key], verificationSha256: artifactHash(read(component, "verification")),
       runtimeVerificationSha256: artifactHash(runtime) };
   }
   const frontendArtifact = frontendMigrationArtifact(root);
-  const frontendReport = JSON.parse(readArtifactEvidence(join(evidence, "frontend-migration-rehearsal.json")));
-  candidate.frontendMigration = { sourceCommit: revisions.frontend, sqlArtifactSha256: frontendArtifact.sqlArtifactSha256,
-    contractPhase: "p2", phase2ContractManifestSha256: candidate.phase2ContractManifestSha256,
-    contractManifestSha256: candidate.contractManifestSha256,
-    ...bindFrontendSchemaEvidence(undefined, frontendReport, frontendArtifact, revisions.frontend,
-      candidate.artifacts.frontendMigration.image.split("@")[1]) };
-  const report = readArtifactEvidence(join(evidence, "container-harness.json"));
-  const qualified = qualifyHarness(candidate, JSON.parse(report), report, frontendReport);
-  const privateManifest = { ...bindStagingCandidateProfile(qualified, main), version: 4, imageEvidenceVersion: authority.gatewayReused ? 3 : 2, artifactRegistryProfile: "private-api-v1" };
+  const frontendReport = JSON.parse(readArtifactEvidence(join(evidence,"frontend-migration-rehearsal.json")));
+  const migration = candidate.artifacts.frontendMigration;
+  const migrationImageDigest = migration.image.split("@")[1], producerSource = migration.producer.sourceCommit;
+  const schema = bindFrontendSchemaEvidence(undefined,frontendReport,frontendArtifact,producerSource,migrationImageDigest);
+  if (selectedMigration) assert.equal(schema.schemaBaselines[18],selectedMigration.schema.schemaBaselineSha256);
+  candidate.frontendMigration = {sourceCommit:revisions.frontend,sqlArtifactSha256:frontendArtifact.sqlArtifactSha256,
+    contractPhase:"p2",phase2ContractManifestSha256:candidate.phase2ContractManifestSha256,
+    contractManifestSha256:candidate.contractManifestSha256,...schema};
+  const retained = join(evidence,retainedFixtureDir);
+  const fixtureInputs = join(evidence,"frontend-migration-fixture-inputs.json");
+  if (existsSync(retained)) {
+    assert.equal(existsSync(fixtureInputs),false);
+    const {dependencyObservation} = JSON.parse(readArtifactEvidence(join(evidence,"frontend-migration-retained-dependencies.json")));
+    const prior = await verifyRetainedPrivateFixture({directory:retained,trust,api,sourceRoot,revisions,
+      migrationImageDigest,dependencyObservation,signedSelection:selectedMigration?.binding,
+      expectedHintBotId:process.env.PRIVATE_QUALIFICATION_HINT_BOT_ID});
+    assert.deepEqual(prior.rehearsal,frontendReport);
+    candidate.frontendMigration.fixtureProof = prior.fixtureProof;
+  } else if (existsSync(fixtureInputs)) {
+    const observed = JSON.parse(readArtifactEvidence(fixtureInputs));
+    assert.equal(observed.migrationImageDigest,migrationImageDigest);
+    candidate.frontendMigration.fixtureProof = exercisedMigrationFixtureProof({sourceRoot,revisions,observed,rehearsal:frontendReport,producerSource});
+  }
+  const report = readArtifactEvidence(join(evidence,"container-harness.json"));
+  const qualified = qualifyHarness(candidate,JSON.parse(report),report,frontendReport,producerSource);
+  const privateManifest = { ...bindStagingCandidateProfile(qualified,main),version:4,
+    imageEvidenceVersion:authority.migrationReused ? 4 : authority.gatewayReused ? 3 : 2,artifactRegistryProfile:"private-api-v1" };
   validatePrivateImageManifest(privateManifest);
   assert.deepEqual(await verifyPrivateQualificationInputs(inputs), authority, "Qualification source tuple changed");
   return privateManifest;
