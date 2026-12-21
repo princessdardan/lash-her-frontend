@@ -9,6 +9,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { parse } from "yaml";
 import { frontendMigrationArtifact } from "./frontend-migration.mjs";
+import { prepareMigrationFixtureSource } from "../../scripts/release-qualification/migration-fixture-source.mjs";
 
 const source = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
@@ -77,14 +78,21 @@ test(`${fixture.name} readonly mounts can load the actual protected route and va
   assert.ok(run);
   const mounts = [...run.matchAll(/--mount "type=bind,src=([^,"]+),dst=([^,"]+),readonly"/gu)]
     .map(([, source, destination]) => ({ source, destination })).sort((a, b) => b.destination.length - a.destination.length);
+  const app = realpathSync(mkdtempSync(join(tmpdir(), "frontend-mounted-import-")));
+  let projectedSource;
   const mountedSource = file => {
     const destination = `/source/${file}`;
     const mount = mounts.find(item => destination === item.destination || destination.startsWith(`${item.destination}/`));
     assert.ok(mount, `Owned fixture does not mount ${file}`);
+    const relativePath = destination.slice(mount.destination.length).replace(/^\//u, "");
+    if (fixture.name === "source CI" && mount.source === "$fixture_source") {
+      assert.equal(mount.destination, "/source/src");
+      assert.ok(projectedSource);
+      return resolve(projectedSource, relativePath);
+    }
     assert.ok(mount.source === fixture.prefix || mount.source.startsWith(`${fixture.prefix}/`));
-    return resolve(source, mount.source.slice(fixture.prefix.length).replace(/^\//u, ""), destination.slice(mount.destination.length).replace(/^\//u, ""));
+    return resolve(source, mount.source.slice(fixture.prefix.length).replace(/^\//u, ""), relativePath);
   };
-  const app = realpathSync(mkdtempSync(join(tmpdir(), "frontend-mounted-import-")));
   const copy = file => { const target = join(app, file); mkdirSync(dirname(target), { recursive: true }); copyFileSync(mountedSource(file), target); };
   const copied = new Set();
   const copyRuntimeImports = file => {
@@ -105,6 +113,11 @@ test(`${fixture.name} readonly mounts can load the actual protected route and va
     }
   };
   try {
+    if (fixture.name === "source CI") {
+      const revision = execFileSync("git", ["rev-parse", "HEAD"], {cwd: source, encoding: "utf8", timeout: 5_000}).trim();
+      projectedSource = prepareMigrationFixtureSource(source, revision, app);
+      assert.equal(existsSync(join(projectedSource, "app/globals.css")), false);
+    }
     for (const file of ["package.json", "tsconfig.json", "scripts/register-server-only-test.mjs"]) copy(file);
     symlinkSync(realpathSync(mountedSource("node_modules")), join(app, "node_modules"), "dir");
     const entries = ["src/lib/api-integration/response-validation.ts", "src/lib/api-integration/candidate-validation.ts",

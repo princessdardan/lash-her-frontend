@@ -3,9 +3,11 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
+import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { recoveryHarnessFailureCheckpoint } from "../../ops/platform/phase2-harness-profile.mjs";
+import { fixtureSourceProjection, prepareMigrationFixtureSource } from "./migration-fixture-source.mjs";
+import { migrationFixtureDependenciesSha256 } from "./migration-fixture-dependencies.mjs";
 import { gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
 import { collectFrontendReleaseEvidence } from "./collect-frontend-release-evidence.mjs";
 import { collectPrivateApiEvidence } from "./collect-private-api-evidence.mjs";
@@ -233,6 +235,19 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }
   const testImage = `lash-her-frontend-migration:private-postgres18-${process.env.GITHUB_RUN_ID}`;
   run("docker", ["build", "--builder", "default", "-f", "ops/platform/Dockerfile.frontend-migration-test",
     "--build-arg", "MIGRATION_IMAGE=lash-her-frontend-migration:p1-local", "-t", testImage, "ops/platform"], frontend, env);
+  const fixtureImageDigest = () => run("docker", ["image", "inspect", "--format", "{{.Descriptor.digest}}", testImage],
+    frontend, env).toString("utf8").trim();
+  let observed;
+  let fixtureSource = join(frontend, "src");
+  try {
+    fixtureSource = prepareMigrationFixtureSource(frontend, binding.config.revisions.frontend, env.RUNNER_TEMP);
+    const fixtureDigest = fixtureImageDigest();
+    assert.ok(isArtifactDigest(fixtureDigest));
+    observed = { migrationImageDigest: images.frontendMigration.split("@")[1], fixtureImageDigest: fixtureDigest,
+      installedDependenciesSha256: migrationFixtureDependenciesSha256(join(frontend, "node_modules")), sourceProjection: fixtureSourceProjection };
+  } catch {
+    enter("reusable frontend fixture input evidence unavailable");
+  }
   const paths = ["ops/platform", "ops/staging/first-release.json", "drizzle", "node_modules", "src", "scripts", "tsconfig.json",
     "package.json", "contracts/api-integration/v1", "contracts/api-integration/p2-candidate", "contracts/api-integration/course-dispute-resolution.json",
     ...["routes.json", "assessment-attempt.mjs", "lesson-resume-position.mjs", "staging-owner-authoring.mjs",
@@ -242,12 +257,16 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }
     "--security-opt", "no-new-privileges", "--memory", "1g", "--pids-limit", "256", "--shm-size", "256m",
     "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
     "--env", `FRONTEND_MIGRATION_IMAGE_DIGEST=${images.frontendMigration.split("@")[1]}`,
-    ...paths.flatMap(path => ["--mount", `type=bind,src=${join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env, enter);
+    ...paths.flatMap(path => ["--mount", `type=bind,src=${path === "src" ? fixtureSource : join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env, enter);
   enter("frontend PostgreSQL migration fixture receipt");
   const result = JSON.parse(migration);
   assert.equal(result.status, "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS");
   assert.equal(result.providerTouched, false);
   writeFileSync(fileFor(evidence, "frontend-migration-rehearsal.json"), migration, { mode: 0o600, flag: "wx" });
+  if (observed) {
+    assert.equal(fixtureImageDigest(), observed.fixtureImageDigest, "Fixture image changed during exercise");
+    writeFileSync(fileFor(evidence, "frontend-migration-fixture-inputs.json"), JSON.stringify(observed) + "\n", { mode: 0o600, flag: "wx" });
+  }
   enter("mixed namespace rollback harness");
   const previous = verifyOfflineHistoricalManifest({ ...binding.config.predecessor, trust: binding.trust });
   const selected = fileFor(evidence, "recovery-selected.json"), predecessor = fileFor(evidence, "recovery-predecessor.json");

@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { migrationFixtureDependenciesSha256 } from "./migration-fixture-dependencies.mjs";
+
+test("fixture dependency evidence binds mounted bytes, executable mode and internal link topology", t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "fixture-dependencies-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const deps = join(root, "node_modules");
+  mkdirSync(deps);
+  assert.throws(() => migrationFixtureDependenciesSha256(deps), /empty/u);
+  const pkg = join(deps, "package");
+  const command = join(pkg, "bin.mjs"), bin = join(deps, ".bin", "bin");
+  mkdirSync(pkg);
+  mkdirSync(join(deps, ".bin"));
+  writeFileSync(command, "export {}\n", { mode: 0o600 });
+  symlinkSync("../package/bin.mjs", bin);
+  const baseline = migrationFixtureDependenciesSha256(deps);
+  assert.equal(migrationFixtureDependenciesSha256(deps), baseline);
+  writeFileSync(command, "export const changed = true;\n");
+  const edited = migrationFixtureDependenciesSha256(deps);
+  assert.notEqual(edited, baseline);
+  chmodSync(command, 0o700);
+  assert.notEqual(migrationFixtureDependenciesSha256(deps), edited);
+  rmSync(bin);
+  const outside = join(root, "other.mjs");
+  writeFileSync(outside, "fixture only\n");
+  symlinkSync("../../other.mjs", bin);
+  assert.throws(() => migrationFixtureDependenciesSha256(deps), /escapes/u);
+});

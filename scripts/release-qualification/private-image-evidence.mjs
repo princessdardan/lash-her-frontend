@@ -16,6 +16,8 @@ import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATIO
   SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW, validContractRevisions } from "../../ops/platform/source-policy.mjs";
 
 import { gatewayReuseBinding, gatewaySelectionBytes, originalGatewayWorkflow } from "./gateway-reuse-binding.mjs";
+import { migrationImageSelectionBytes } from "./migration-image-selection.mjs";
+import { readPublicMigrationSchema } from "./migration-public-schema-evidence.mjs";
 
 const issuer = "https://token.actions.githubusercontent.com";
 const predicate = "https://slsa.dev/provenance/v1";
@@ -226,6 +228,21 @@ export function verifyGatewaySelectionAttestation({ current, origin, digest, bin
   validatePinnedRoot(trust?.public);
   return checkOfflineAttestation(selection, bundle, { workflow: current, subjectName: "gateway-reuse-selection.json",
     digest: artifactHash(selection), privateRepository: false }, trust);
+}
+
+export function verifyFrontendMigrationSelectionAttestation({ bundle, trust, ...binding }) {
+  const selection = migrationImageSelectionBytes(binding);
+  validatePinnedRoot(trust?.public);
+  return checkOfflineAttestation(selection, bundle, { workflow: binding.current, subjectName: "frontend-migration-reuse-selection.json",
+    digest: artifactHash(selection), privateRepository: false }, trust);
+}
+
+export function verifyPublicMigrationSchemaAttestation({ body, bundle, original, expected, trust }) {
+  const checked = readPublicMigrationSchema(body, expected);
+  validatePinnedRoot(trust?.public);
+  checkOfflineAttestation(body, bundle, { workflow: original, subjectName: "frontend-migration-public-schema.json",
+    digest: checked.digest, privateRepository: false }, trust);
+  return checked;
 }
 
 export function verifyPrivateImageIndexEvidence({ component, workflow, index, bundle, digest, trust }) {

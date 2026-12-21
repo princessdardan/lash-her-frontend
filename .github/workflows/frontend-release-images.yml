@@ -91,7 +91,11 @@ jobs:
           cp ops/platform/frontend-migration-deps/package{,-lock}.json "$verifier/"
           npm ci --prefix "$verifier" --ignore-scripts --no-audit --no-fund
           mv -- "$verifier/node_modules" "$GITHUB_WORKSPACE/node_modules"
-          node --input-type=module -e 'await import("./scripts/release-qualification/tested-frontend-image.mjs"); await import("./scripts/release-qualification/select-gateway-reuse.mjs");'
+          node --input-type=module -e '
+            await import("./scripts/release-qualification/tested-frontend-image.mjs");
+            await import("./scripts/release-qualification/select-gateway-reuse.mjs");
+            await import("./scripts/release-qualification/collect-tested-migration-schema.mjs");
+          '
       - name: Select the exact upstream tested OCI archive
         id: source-image
         if: steps.authority.outputs.revision != '' && github.event_name == 'workflow_run'
@@ -247,6 +251,14 @@ jobs:
             docker buildx imagetools inspect --raw "$reference" >"$RUNNER_TEMP/frontend-readback.json"
             test "sha256:$(sha256sum "$RUNNER_TEMP/frontend-readback.json" | cut -d' ' -f1)" = "$EXPECTED_DIGEST"
           done
+      - name: Restore the exact tested public migration schema proof
+        id: migration-schema
+        if: steps.authority.outputs.revision != '' && matrix.component == 'frontend-migration' && steps.tested.outputs.digest != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_MIGRATION_DIGEST: ${{ steps.tested.outputs.digest }}
+        run: node scripts/release-qualification/collect-tested-migration-schema.mjs
       - name: Recheck automatic authority before signing
         if: steps.authority.outputs.revision != '' && github.event_name == 'workflow_run'
         env:
@@ -265,3 +277,41 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.image.outputs.digest }}
           push-to-registry: true
+
+      - name: Attest the exact tested migration schema proof
+        id: migration-schema-attestation
+        continue-on-error: true
+        if: steps.authority.outputs.revision != '' && steps.migration-schema.outputs.digest != ''
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-name: frontend-migration-public-schema.json
+          subject-digest: ${{ steps.migration-schema.outputs.digest }}
+
+      - name: Retain the signed schema proof with the original migration index
+        if: steps.authority.outputs.revision != '' && steps.migration-schema-attestation.outcome == 'success'
+        continue-on-error: true
+        env:
+          SCHEMA_BUNDLE: ${{ steps.migration-schema-attestation.outputs.bundle-path }}
+          SCHEMA_SHA256: ${{ steps.migration-schema.outputs.digest }}
+          MIGRATION_DIGEST: ${{ steps.tested.outputs.digest }}
+        run: |
+          [[ "$IMAGE" == ghcr.io/princessdardan/lash-her-platform-frontend-migration &&
+             "$SCHEMA_SHA256" =~ ^sha256:[0-9a-f]{64}$ && "$MIGRATION_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/migration-schema-oci.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          receipt="$RUNNER_TEMP/frontend-migration-public-schema.json"
+          test "sha256:$(sha256sum "$receipt" | cut -d' ' -f1)" = "$SCHEMA_SHA256"
+          test -f "$SCHEMA_BUNDLE" && test ! -L "$SCHEMA_BUNDLE"
+          test "$(stat -c %s "$SCHEMA_BUNDLE")" -le 131072
+          cp -- "$receipt" "$scratch/schema.json"
+          cp -- "$SCHEMA_BUNDLE" "$scratch/schema.sigstore.json"
+          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-max-time 120 --connect-timeout 10 --max-time 150 --max-filesize 25000000 \
+            https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz -o "$scratch/oras.tar.gz"
+          printf '%s  %s\n' a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6 "$scratch/oras.tar.gz" | sha256sum -c -
+          tar -xzf "$scratch/oras.tar.gz" -C "$scratch" oras
+          (
+            cd "$scratch"
+            ./oras attach --distribution-spec v1.1-referrers-tag --artifact-type application/vnd.lashher.frontend-migration-schema.v1 \
+              "$IMAGE@$MIGRATION_DIGEST" schema.json:application/json schema.sigstore.json:application/vnd.dev.sigstore.bundle.v0.3+json
+          )

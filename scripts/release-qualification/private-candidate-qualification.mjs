@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactBuildInputs, artifactHash, artifactRepository,
   isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
@@ -20,6 +20,7 @@ import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { assertOneSuccessfulStep, resolveAutomaticRelease, verifyExactReleaseRun,
   verifyFrontendProducer } from "./automatic-private-release.mjs";
 
+import { exercisedMigrationFixtureProof } from "./migration-fixture-record.mjs";
 import { gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
 import { verifyOriginalGatewayRun } from "./select-gateway-reuse.mjs";
 
@@ -162,6 +163,12 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     contractManifestSha256: candidate.contractManifestSha256,
     ...bindFrontendSchemaEvidence(undefined, frontendReport, frontendArtifact, revisions.frontend,
       candidate.artifacts.frontendMigration.image.split("@")[1]) };
+  const fixtureInputs = join(evidence, "frontend-migration-fixture-inputs.json");
+  if (existsSync(fixtureInputs)) {
+    const observed = JSON.parse(readArtifactEvidence(fixtureInputs));
+    assert.equal(observed.migrationImageDigest, candidate.artifacts.frontendMigration.image.split("@")[1]);
+    candidate.frontendMigration.fixtureProof = exercisedMigrationFixtureProof({ sourceRoot, revisions, observed, rehearsal: frontendReport });
+  }
   const report = readArtifactEvidence(join(evidence, "container-harness.json"));
   const qualified = qualifyHarness(candidate, JSON.parse(report), report, frontendReport);
   const privateManifest = { ...bindStagingCandidateProfile(qualified, main), version: 4, imageEvidenceVersion: authority.gatewayReused ? 3 : 2, artifactRegistryProfile: "private-api-v1" };
