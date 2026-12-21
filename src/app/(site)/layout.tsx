@@ -23,7 +23,7 @@ export default async function SiteLayout({
 
   return (
     <>
-      {/* The skip link targets the main-content ID rendered by MainWrapper. */}
+      {/* MainWrapper renders the main-content target for this skip link. */}
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-lh-primary focus:text-white focus:top-0 focus:left-0"
