@@ -3,12 +3,13 @@ import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { discoverFrontendProducers } from "../frontend-producer-discovery.mjs";
 import { STAGING_CURRENT_QUALIFICATION_TARGET_PROFILE } from "../../ops/platform/qualification-target-profile.mjs";
 import { isGithubId, isRevision, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_FRONTEND_WORKFLOW, PRIVATE_QUALIFICATION_WORKFLOW,
   SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, privateSourceTuple } from "../../ops/platform/source-policy.mjs";
 import { resolveSignedFrontendCi } from "./automatic-frontend-publisher.mjs";
-import { privateQualificationSourceApi, readCanonicalMain, readWorkflowBytes, requireReleaseOwner,
-  requireReleaseRepository, resolvePrivatePublisher } from "./release-source-authority.mjs";
+import { privateQualificationSourceApi, readCanonicalMain, readDeployableMain, readWorkflowBytes,
+  requireCurrentDeployableRevision, requireReleaseOwner, requireReleaseRepository, resolvePrivatePublisher } from "./release-source-authority.mjs";
 
 const course = SOURCE_REPOSITORIES.course;
 const ref = "refs/heads/main";
@@ -48,7 +49,7 @@ export function automaticQualificationContext(env, payload) {
     const upstream = payload.workflow_run;
     assert.ok(payload.action === "completed" && upstream?.event === "push" && upstream.path === SOURCE_CI_WORKFLOW &&
       upstream.run_attempt === 1 && upstream.status === "completed" && upstream.conclusion === "success" &&
-      upstream.head_sha === env.GITHUB_SHA && upstream.head_branch === "main");
+      isRevision(upstream.head_sha) && upstream.head_branch === "main");
     requireReleaseOwner(upstream.actor);
     for (const repo of [upstream.repository, upstream.head_repository]) requireReleaseRepository(repo, "course");
     trigger = { service: "course", commit: upstream.head_sha, runId: String(upstream.id) };
@@ -70,6 +71,18 @@ export function automaticQualificationContext(env, payload) {
     runId: env.GITHUB_RUN_ID, attempt: "1", event, actorGithubUserId, trigger };
 }
 
+async function requireWorkflowSource(api, service, workflow, head) {
+  const source = workflow.sourceCommit ?? workflow.commit;
+  if (workflow.sourceCommit === undefined) {
+    return requireCurrentDeployableRevision(api, service, source, head);
+  }
+  assert.ok(isRevision(source) && source !== workflow.commit && workflow.event);
+  const current = await readDeployableMain(api, service);
+  assert.equal(current.revision, source, "Deployable source advanced");
+  assert.ok(current.documentation.includes(workflow.commit), "Workflow execution revision is outside the verified source ancestry");
+  return current;
+}
+
 export async function verifyExactReleaseRun(api, workflow, service, path, pending = false, historicalGateway = false) {
   if (historicalGateway) assert.ok(service === "frontend" && path === PRIVATE_FRONTEND_WORKFLOW &&
     workflow.event === "workflow_run" && !pending);
@@ -81,7 +94,8 @@ export async function verifyExactReleaseRun(api, workflow, service, path, pendin
   const [registered, run, head] = await Promise.all([api(`${base}/actions/workflows/${path.split("/").at(-1)}`),
     api(`${base}/actions/runs/${runId}`), api(`${base}/branches/main`)]);
   assert.ok(Number.isSafeInteger(registered.id) && registered.path === path && registered.state === "active");
-  assert.ok(head.name === "main" && (historicalGateway ? head.protected === true : head.commit.sha === commit));
+  if (historicalGateway) assert.ok(head.name === "main" && head.protected === true);
+  else await requireWorkflowSource(api, service, workflow, head);
   assert.ok(String(run.id) === runId && run.workflow_id === registered.id && run.path === path && run.head_sha === commit &&
     run.head_branch === "main" && run.event === (workflow.event ?? "workflow_dispatch") && run.run_attempt === 1);
   assert.ok(run.status === (pending ? "in_progress" : "completed") && run.conclusion === (pending ? null : "success"));
@@ -94,14 +108,21 @@ export async function verifyExactReleaseRun(api, workflow, service, path, pendin
   return run;
 }
 
+export function frontendProducerWorkflow(commit, runId, event, sourceCommit = commit) {
+  assert.ok(isRevision(commit) && isGithubId(runId) && isRevision(sourceCommit));
+  assert.ok(event === undefined || event === "workflow_run");
+  assert.ok(sourceCommit === commit || event === "workflow_run");
+  return { repository: SOURCE_REPOSITORIES.frontend, path: PRIVATE_FRONTEND_WORKFLOW, ref, commit,
+    runId, attempt: "1", ...(event ? { event } : {}), ...(sourceCommit !== commit ? { sourceCommit } : {}) };
+}
+
 export async function verifyFrontendProducer(api, workflow, source, { historicalGateway = false } = {}) {
   const auto = workflow.event === "workflow_run";
-  assert.deepEqual(workflow, { repository: SOURCE_REPOSITORIES.frontend, path: PRIVATE_FRONTEND_WORKFLOW,
-    ref, commit: workflow.commit, runId: workflow.runId, attempt: "1", ...(auto ? { event: "workflow_run" } : {}) });
+  assert.deepEqual(workflow, frontendProducerWorkflow(workflow.commit, workflow.runId, workflow.event, workflow.sourceCommit));
   const run = await verifyExactReleaseRun(api, workflow, "frontend", PRIVATE_FRONTEND_WORKFLOW, false, historicalGateway);
   const base = "/repos/" + SOURCE_REPOSITORIES.frontend;
   if (auto) {
-    assert.ok(source?.ciEvent === "push" && source.ciAttempt === 1 && source.commit === workflow.commit);
+    assert.ok(source?.ciEvent === "push" && source.ciAttempt === 1 && source.commit === (workflow.sourceCommit ?? workflow.commit));
     const upstream = await api(base + "/actions/runs/" + source.ciRunId);
     assert.ok(Number.isFinite(Date.parse(run.created_at)) && Date.parse(run.created_at) >= Date.parse(upstream.updated_at));
   }
@@ -143,28 +164,20 @@ export function assertOneSuccessfulStep(job, name) {
   assert.ok(steps?.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success");
 }
 
-async function selectFrontendProducer(api, commit, source) {
-  const base = "/repos/" + SOURCE_REPOSITORIES.frontend;
+async function selectFrontendProducer(api, projection, source) {
   for (const event of ["workflow_run", "workflow_dispatch"]) {
-    const listing = await api(`${base}/actions/workflows/frontend-release-images.yml/runs?event=${event}&branch=main&head_sha=${commit}&per_page=100`);
-    assert.ok(Array.isArray(listing.workflow_runs) && listing.total_count === listing.workflow_runs.length && listing.total_count <= 100);
-    const passes = listing.workflow_runs.filter(run => run.status === "completed" && run.conclusion === "success");
+    const { passes, pending, failed } = await discoverFrontendProducers(api, projection, event);
     if (!passes.length) {
       if (event === "workflow_run") {
-        if (listing.workflow_runs.some(run => run.status !== "completed")) return null;
-        assert.ok(listing.workflow_runs.every(run => run.conclusion === "skipped"),
-          "Automatic frontend producer failed");
+        if (pending) return null;
+        assert.ok(!failed, "Automatic frontend producer failed");
       }
       continue;
     }
-    assert.ok(passes.every(run => Number.isSafeInteger(run.id) && run.id > 0) &&
-      new Set(passes.map(run => run.id)).size === passes.length);
-    // Keep the first completed publisher stable under redelivery or manual refresh.
-    const [first] = passes.sort((a, b) => a.id - b.id);
-    const selected = { repository: SOURCE_REPOSITORIES.frontend, path: PRIVATE_FRONTEND_WORKFLOW, ref, commit,
-      runId: String(first.id), attempt: "1", ...(event === "workflow_run" ? { event } : {}) };
-    const gatewayReused = await verifyFrontendProducer(api, selected, source);
-    return { workflow: selected, gatewayReused };
+    const [first] = passes;
+    const workflow = frontendProducerWorkflow(first.commit, String(first.run.id), event === "workflow_run" ? event : undefined,
+      projection.revision);
+    return { workflow, gatewayReused: await verifyFrontendProducer(api, workflow, source) };
   }
   return null;
 }
@@ -178,18 +191,31 @@ async function verifyNotificationRun(api, trigger) {
     api(base + "/actions/workflows/notify-private-release.yml")]);
   assert.ok(Number.isSafeInteger(registered.id) && registered.path === path && registered.state === "active" &&
     String(run.id) === trigger.notificationRunId && run.workflow_id === registered.id && run.path === path &&
-    run.head_sha === trigger.commit && run.head_branch === "main" && run.run_attempt === 1 &&
+    isRevision(run.head_sha) && run.head_branch === "main" && run.run_attempt === 1 &&
     run.event === (trigger.delivery === "automatic" ? "workflow_run" : "workflow_dispatch") &&
     ((run.status === "in_progress" && run.conclusion === null) || (run.status === "completed" && run.conclusion === "success")));
   for (const actor of [run.actor, run.triggering_actor]) requireReleaseOwner(actor);
   for (const repo of [run.repository, run.head_repository]) requireReleaseRepository(repo, trigger.service);
+  if (run.head_sha !== trigger.commit) {
+    const current = await readDeployableMain(api, trigger.service);
+    assert.equal(current.revision, trigger.commit);
+    assert.ok(current.documentation.includes(run.head_sha), "Notification execution revision is outside the verified source ancestry");
+  }
 }
 
 export async function resolveAutomaticRelease(api, qualificationWorkflow) {
-  const revisions = Object.fromEntries(await Promise.all(services.map(async service =>
-    [service, (await readCanonicalMain(api, service)).commit.sha])));
+  const projections = Object.fromEntries(await Promise.all(services.map(async service =>
+    [service, await readDeployableMain(api, service)])));
+  const revisions = Object.fromEntries(services.map(service => [service, projections[service].revision]));
   const { trigger } = qualificationWorkflow;
-  if (qualificationWorkflow.commit !== revisions.course || trigger.commit !== revisions[trigger.service]) return null;
+  if (trigger.commit !== revisions[trigger.service]) return null;
+  if (qualificationWorkflow.sourceCommit !== undefined) assert.equal(qualificationWorkflow.sourceCommit, revisions.course);
+  if (qualificationWorkflow.commit !== revisions.course) {
+    if (!projections.course.documentation.includes(qualificationWorkflow.commit)) return null;
+    qualificationWorkflow = { ...qualificationWorkflow, sourceCommit: revisions.course };
+  } else {
+    assert.equal(qualificationWorkflow.sourceCommit, undefined);
+  }
   await verifyExactReleaseRun(api, qualificationWorkflow, "course", PRIVATE_QUALIFICATION_WORKFLOW, true);
   // Do not acquire packages or run workloads while a producer is pending. A
   // completed publisher delivers a separate hint, so the last one can converge.
@@ -204,7 +230,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
   }
   const [frontend, ...apis] = await Promise.all([resolveSignedFrontendCi(api, revisions.frontend),
     ...["course", "community"].map(service => resolvePrivatePublisher({ api, service, commit: revisions[service] }))]);
-  const selection = await selectFrontendProducer(api, revisions.frontend, frontend);
+  const selection = await selectFrontendProducer(api, projections.frontend, frontend);
   if (!selection) return null;
   const { workflow: frontendWorkflow, gatewayReused } = selection;
   const producers = { frontend: frontendWorkflow, course: apis[0].workflow, community: apis[1].workflow };
@@ -212,8 +238,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
   if (trigger.service !== "course") await verifyNotificationRun(api, trigger);
   const sources = { frontend };
   for (const [index, service] of ["course", "community"].entries()) {
-    const head = await readCanonicalMain(api, service);
-    assert.equal(head.commit.sha, revisions[service]);
+    const head = await requireCurrentDeployableRevision(api, service, revisions[service]);
     sources[service] = { repository: `https://github.com/${SOURCE_REPOSITORIES[service]}.git`,
       repositoryId: SOURCE_REPOSITORY_IDS[service], commit: revisions[service], branch: "main",
       branchProtected: head.protected, requiredChecks: "passed", sourceProtection: "signed-owner-merge-and-ci",
@@ -223,8 +248,12 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
     readWorkflowBytes(api, "frontend", PRIVATE_FRONTEND_WORKFLOW, revisions.frontend),
     readWorkflowBytes(api, "course", PRIVATE_QUALIFICATION_WORKFLOW, revisions.course),
   ]);
-  const current = await Promise.all(services.map(service => readCanonicalMain(api, service)));
-  if (current.some((head, index) => head.commit.sha !== revisions[services[index]])) return null;
+  const current = await Promise.all(services.map(async service => {
+    const head = await readCanonicalMain(api, service);
+    if (!head.protected || head.commit.sha === revisions[service]) return head.commit.sha;
+    return (await readDeployableMain(api, service)).revision;
+  }));
+  if (current.some((revision, index) => revision !== revisions[services[index]])) return null;
   return { revisions, sources, frontendWorkflow, qualificationWorkflow, producers, ...(gatewayReused ? { gatewayReused } : {}), tuple: privateSourceTuple(revisions),
     frontendWorkflowSha256: hash(frontendWorkflowBytes), qualificationWorkflowSha256: hash(qualificationWorkflowBytes) };
 }
@@ -237,8 +266,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (result) {
       assert.equal(result.revisions.frontend, env.FRONTEND_AT_CHECKOUT);
       appendFileSync(env.GITHUB_OUTPUT, [
-        "ready=true", `frontend_revision=${result.revisions.frontend}`, `community_revision=${result.revisions.community}`,
-        `frontend_run=${result.frontendWorkflow.runId}`, `frontend_event=${result.frontendWorkflow.event ?? ""}`,
+        "ready=true", `course_revision=${result.revisions.course}`, `frontend_revision=${result.revisions.frontend}`, `community_revision=${result.revisions.community}`,
+        `frontend_run=${result.frontendWorkflow.runId}`, `frontend_workflow_revision=${result.frontendWorkflow.commit}`, `frontend_event=${result.frontendWorkflow.event ?? ""}`,
         `tuple=${result.tuple}`, "",
       ].join("\n"));
     } else {

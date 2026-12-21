@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, REQUIRED_SOURCE_JOBS, SOURCE_CI_WORKFLOW,
   SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
-import { privateQualificationSourceApi, readCanonicalMain, readWorkflowBytes, requireReleaseOwner,
-  requireReleaseRepository, verifyReviewedMerge } from "./release-source-authority.mjs";
+import { privateQualificationSourceApi, readCanonicalMain, readDeployableMain, readWorkflowBytes, requireCurrentDeployableRevision,
+  requireReleaseOwner, requireReleaseRepository, verifyReviewedMerge } from "./release-source-authority.mjs";
 
 const repository = SOURCE_REPOSITORIES.frontend;
 const base = "/repos/" + repository;
@@ -19,7 +19,7 @@ async function readSignedFrontendCi(api, commit, historical) {
   assert.ok(isRevision(commit));
   const head = await readCanonicalMain(api, "frontend");
   if (historical) assert.equal(head.protected, true);
-  else assert.equal(head.commit.sha, commit);
+  else await requireCurrentDeployableRevision(api, "frontend", commit, head);
   const [workflow, history] = await Promise.all([
     api(base + "/actions/workflows/ci.yml"),
     api(base + `/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${commit}&per_page=2`),
@@ -46,7 +46,8 @@ async function readSignedFrontendCi(api, commit, historical) {
     job.status === "completed" && job.conclusion === "success"));
   await verifyReviewedMerge({ api, service: "frontend", commit, workflowId: String(workflow.id), run });
   const latest = await readCanonicalMain(api, "frontend");
-  assert.equal(latest.commit.sha, head.commit.sha);
+  if (historical) assert.equal(latest.commit.sha, head.commit.sha);
+  else await requireCurrentDeployableRevision(api, "frontend", commit, latest);
   assert.equal(latest.protected, head.protected);
   return { repository: `https://github.com/${repository}.git`, repositoryId: SOURCE_REPOSITORY_IDS.frontend,
     commit, branch: "main", branchProtected: head.protected, requiredChecks: "passed",
@@ -67,10 +68,17 @@ export async function verifyAutomaticFrontendPublisher({ api, environment, paylo
   const upstream = payload.workflow_run;
   assert.ok(payload.action === "completed" && upstream?.event === "push" && upstream.path === SOURCE_CI_WORKFLOW &&
     upstream.run_attempt === 1 && upstream.status === "completed" && upstream.conclusion === "success" &&
-    upstream.head_sha === env.GITHUB_SHA && upstream.head_branch === "main");
+    isRevision(upstream.head_sha) && upstream.head_branch === "main");
   for (const repo of [upstream.repository, upstream.head_repository]) requireReleaseRepository(repo, "frontend");
   requireReleaseOwner(upstream.actor);
-  const proof = await resolveSignedFrontendCi(api, env.GITHUB_SHA);
+  const selected = upstream.head_sha;
+  if (selected !== env.GITHUB_SHA || env.ALLOW_DOCUMENTATION_DEFERRAL === "true") {
+    const current = await readDeployableMain(api, "frontend");
+    if (env.ALLOW_DOCUMENTATION_DEFERRAL === "true" && current.documentation.includes(selected)) return null;
+    assert.equal(current.revision, selected);
+    assert.ok(env.GITHUB_SHA === selected || current.documentation.includes(env.GITHUB_SHA));
+  }
+  const proof = await resolveSignedFrontendCi(api, selected);
   assert.equal(String(upstream.id), proof.ciRunId);
   const [registered, active] = await Promise.all([
     api(base + "/actions/workflows/frontend-release-images.yml"),
@@ -83,14 +91,19 @@ export async function verifyAutomaticFrontendPublisher({ api, environment, paylo
     active.conclusion === null && active.run_attempt === 1);
   for (const actor of [active.actor, active.triggering_actor]) requireReleaseOwner(actor);
   for (const repo of [active.repository, active.head_repository]) requireReleaseRepository(repo, "frontend");
-  assert.equal((await readCanonicalMain(api, "frontend")).commit.sha, env.GITHUB_SHA);
+  await requireCurrentDeployableRevision(api, "frontend", selected);
   return proof;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    await verifyAutomaticFrontendPublisher({ api: privateQualificationSourceApi(process.env.GH_TOKEN),
+    const proof = await verifyAutomaticFrontendPublisher({ api: privateQualificationSourceApi(process.env.GH_TOKEN),
       environment: process.env, payload: JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) });
+    if (process.env.ALLOW_DOCUMENTATION_DEFERRAL === "true") {
+      if (proof) appendFileSync(process.env.GITHUB_OUTPUT, `revision=${proof.commit}\n`);
+      else console.log("Documentation-only source has no image publication.");
+    } else assert.ok(proof);
+
   } catch {
     process.stderr.write("Automatic frontend publication authority refused\n");
     process.exitCode = 1;

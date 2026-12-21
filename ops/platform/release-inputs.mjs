@@ -63,7 +63,7 @@ function qualifiedJobs(name, run, jobs) {
 
 // Exact revisions and current successful CI are required even when native
 // branch protections are unavailable. Record protection without requiring it.
-export async function inspectSourceRevisions({ branch, revisions, api, automatic = false, frontendOnly = false }) {
+export async function inspectSourceRevisions({ branch, revisions, api, automatic = false, frontendOnly = false, verifyCurrent }) {
   const repositories = frontendOnly ? [["frontend", SOURCE_REPOSITORIES.frontend]] : Object.entries(SOURCE_REPOSITORIES);
   if (branch !== "main" || !repositories.every(([name]) => isRevision(revisions?.[name]))) throw new Error("Exact source revisions required");
   const sources = {};
@@ -73,8 +73,16 @@ export async function inspectSourceRevisions({ branch, revisions, api, automatic
     if (metadata.full_name !== repository || String(metadata.id) !== SOURCE_REPOSITORY_IDS[name] || String(metadata.owner?.id) !== SOURCE_OPERATOR_ID ||
         metadata.private !== (name !== "frontend")) throw new Error("Pinned source repository identity required");
     const headPath = `/repos/${repository}/branches/${sourceBranch}`;
-    const head = await api(headPath);
-    if (head.name !== sourceBranch || head.commit?.sha !== sha || typeof head.protected !== "boolean") throw new Error(`${name} source head mismatch`);
+    const readCurrent = async () => {
+      const head = await api(headPath);
+      if (head.name !== sourceBranch || typeof head.protected !== "boolean") throw new Error(`${name} source head mismatch`);
+      if (head.commit?.sha !== sha) {
+        if (!verifyCurrent) throw new Error(`${name} source head mismatch`);
+        await verifyCurrent(api, name, sha, head);
+      }
+      return head;
+    };
+    const head = await readCurrent();
     const runs = await api(`/repos/${repository}/actions/workflows/ci.yml/runs?branch=${sourceBranch}&head_sha=${sha}&per_page=100`);
     if (!Array.isArray(runs.workflow_runs) || runs.total_count < 1 || runs.total_count > 100 || runs.total_count !== runs.workflow_runs.length) throw new Error(`${name} CI history incomplete`);
     const run = [...runs.workflow_runs].sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
@@ -90,8 +98,8 @@ export async function inspectSourceRevisions({ branch, revisions, api, automatic
     if (workflow.type !== "file" || workflow.encoding !== "base64" || !Number.isSafeInteger(workflow.size) || workflow.size < 1 || workflow.size > 262_144 || typeof workflow.content !== "string") throw new Error("Pinned CI workflow required");
     const encoded = workflow.content.replace(/\n/gu, ""), bytes = Buffer.from(encoded, "base64");
     if (bytes.length !== workflow.size || bytes.toString("base64") !== encoded) throw new Error("Pinned CI workflow required");
-    const finalHead = await api(headPath);
-    if (finalHead.commit?.sha !== sha || finalHead.protected !== head.protected) throw new Error(`${name} source moved during verification`);
+    const finalHead = await readCurrent();
+    if (finalHead.protected !== head.protected) throw new Error(`${name} source moved during verification`);
     sources[name] = { repository: `https://github.com/${repository}.git`, repositoryId: SOURCE_REPOSITORY_IDS[name], commit: sha,
       requiredChecks: "passed", branch: sourceBranch, branchProtected: head.protected,
       sourceProtection: head.protected ? "native-branch-protection" : automatic ? "trusted-main-and-ci" : "operator-dispatch-and-ci",

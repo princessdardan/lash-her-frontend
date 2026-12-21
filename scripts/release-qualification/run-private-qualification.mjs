@@ -104,7 +104,9 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
 
 function requireCachedImages({ config, evidence, frontend, env, qualificationWorkflow, sourceRoot, trust }) {
   const { authority, images: selected } = JSON.parse(readArtifactEvidence(fileFor(evidence, "verified-pulls.json")));
-  assert.deepEqual(authority.qualificationWorkflow, qualificationWorkflow);
+  const { sourceCommit, ...execution } = authority.qualificationWorkflow;
+  assert.deepEqual(execution, qualificationWorkflow);
+  assert.equal(sourceCommit ?? execution.commit, config.revisions.course);
   assert.deepEqual(authority.producers.frontend, config.frontendWorkflow);
   assert.deepEqual(Object.fromEntries(Object.entries(authority.sources).map(([service, source]) => [service, source.commit])), config.revisions);
   const { phase2ContractRevisions } = phase2ContractManifestBinding(frontend, { requireReleased: true });
@@ -120,11 +122,11 @@ function requireCachedImages({ config, evidence, frontend, env, qualificationWor
     assert.equal(image, `ghcr.io/princessdardan/${repository}@${digest}`);
     const verify = publicImage ? verifyFrontendImageIndexEvidence : verifyPrivateImageIndexEvidence;
     let workflow = authority.producers[source];
-    assert.equal(workflow.commit, config.revisions[source]);
+    assert.equal(workflow.sourceCommit ?? workflow.commit, config.revisions[source]);
     if (component.key === "gateway" && authority.gatewayReused) {
       const reuse = JSON.parse(readArtifactEvidence(fileFor(evidence, "gateway-reuse-origin.json")));
       assert.equal(reuse.digest, digest);
-      assert.deepEqual(reuse.binding, gatewayReuseBinding(frontend, workflow.commit, reuse.workflow));
+      assert.deepEqual(reuse.binding, gatewayReuseBinding(frontend, config.revisions.frontend, reuse.workflow));
       verifyGatewaySelectionAttestation({ current: workflow, origin: reuse.workflow, digest, binding: reuse.binding, trust,
         bundle: readArtifactEvidence(fileFor(evidence, "gateway-reuse-selection-bundle.json")) });
       workflow = reuse.workflow;
