@@ -97,6 +97,13 @@ IMAGE_BUILD_ONLY = frozenset({
 
 
 HISTORICAL_SOURCE_INVENTORY = 'ops/platform/profiles/frontend-historical-sources/'
+# Match the profiled packager in recreation_source.mjs.
+TEST_ONLY_FIXTURES = frozenset({
+    'ops/platform/frontend-rehearsal.fixture.mjs',
+    'ops/platform/p2-lifecycle-receiver-negatives.fixture.mjs',
+    'ops/platform/phase2-contract-bindings.fixture.mjs',
+    'ops/platform/release-inputs.fixture.mjs',
+})
 
 
 def tracked_source_fixture(source, destination, *, exclude=frozenset(), include_tests=True,
@@ -111,7 +118,7 @@ def tracked_source_fixture(source, destination, *, exclude=frozenset(), include_
         raise ValueError('OWNED_TRACKED_SOURCE_PROJECTION_REQUIRED')
     names=sorted(
         name for name in selected-exclude if name in REQUIRED or (
-            (include_tests or not name.endswith(('_test.py', '.test.mjs', '.test.ts', '.test.mts')))
+            (include_tests or (name not in TEST_ONLY_FIXTURES and not name.endswith(('_test.py', '.test.mjs'))))
             and (include_historical_inventories or not name.startswith(HISTORICAL_SOURCE_INVENTORY))
         )
     )
@@ -487,6 +494,24 @@ class ActualCertificationEntryTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):tracked_source_fixture(source,destination)
             self.assertEqual(list(destination.iterdir()),[])
             self.assertEqual(command.call_args.args[0],['git','-c','safe.directory='+str(source),'-C',str(source),'ls-files','-z','--','ops'])
+
+    def test_profiled_fixture_matches_javascript_packager_on_the_real_index(self):
+        source = Path(__file__).resolve().parents[3]
+        packager = subprocess.run(
+            ['node', '--input-type=module', '-e', '''
+                import {readProfiledCurrentOperatorSourceFiles} from './ops/platform/recreation_source.mjs';
+                const files = readProfiledCurrentOperatorSourceFiles(process.cwd());
+                process.stdout.write(JSON.stringify(Object.fromEntries(files.map(file => [file.path, file.sha256]))));
+            '''],
+            cwd=source, capture_output=True, check=True, timeout=30)
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            names = tracked_source_fixture(source, destination, include_tests=False)
+            actual = {name: hashlib.sha256((destination / name).read_bytes()).hexdigest() for name in names}
+        self.assertEqual(actual, json.loads(packager.stdout))
+        self.assertTrue(REQUIRED.issubset(actual))
+        self.assertIn('ops/platform/p2-identity-negative-probe.fixture.mjs', actual)
+        self.assertTrue(TEST_ONLY_FIXTURES.isdisjoint(actual))
 
 
 class ProfiledCertificationInputTests(unittest.TestCase):
