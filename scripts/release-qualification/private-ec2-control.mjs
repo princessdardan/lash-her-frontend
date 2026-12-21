@@ -19,6 +19,36 @@ const values = parameters => {
   return result;
 };
 
+// The IAM template pin alone would still allow overrides of fixed stack
+// parameters. Enforce those at CloudFormation evaluation, before resource writes.
+export function privateControlTemplate(settings) {
+  const fixed = { ...settings?.fixedControlParameters, FoundationBucket: settings?.bucket };
+  assert.deepEqual(Object.keys(fixed).sort(), ["CleanupPrincipal", "FoundationBucket", "HostAmi", "ProvisionPrincipal"]);
+  const keys = Object.keys(fixed).sort();
+  for (const key of keys) {
+    const pattern = key === "HostAmi" ? "ami-[a-f0-9]{17}" : template.Parameters[key].AllowedPattern;
+    assert.ok(typeof fixed[key] === "string" && new RegExp(`^(?:${pattern})$`, "u").test(fixed[key]));
+  }
+  assert.equal(template.Rules, undefined);
+  return { ...template, Rules: { PreserveControlParameters: { Assertions: keys.map(key => ({
+    Assert: { "Fn::Equals": [{ Ref: key }, fixed[key]] }, AssertDescription: `Keep the reviewed ${key} unchanged.`,
+  })) } } };
+}
+
+// The controller IAM policy authorizes exactly this versioned TemplateURL.
+// An in-process UsePreviousTemplate check cannot constrain an IAM caller.
+export function privateControlTemplatePin(settings) {
+  assert.match(settings?.bucket ?? "", /^lash-her-ephemeral-stage-[a-z0-9-]{6,34}$/u);
+  assert.equal(settings.region, "us-east-1");
+  const version = settings.controlTemplateVersion;
+  assert.match(version ?? "", /^[a-zA-Z0-9._+/=-]{1,1024}$/u);
+  assert.notEqual(version, "null");
+  const key = `control-templates/private-ec2-${templateHash(privateControlTemplate(settings))}.json`;
+  const url = new URL(`https://${settings.bucket}.s3.${settings.region}.amazonaws.com/${key}`);
+  url.searchParams.set("versionId", version);
+  return { key, version, url: url.href };
+}
+
 export function nextPrivateScope({ releaseId, qualification, now = Date.now() }) {
   assert.equal(qualification.attempt, "1");
   assert.equal(releaseId, `p1-${qualification.runId}-1`);
@@ -46,7 +76,7 @@ export async function inspectPrivateControl({ aws, settings, directory, now = ne
     { ...fixedControlParameters, FoundationBucket: bucket });
   assert.ok(Date.parse(prior.LaunchBy) < now.getTime());
   const { TemplateBody: body } = await aws("cloudformation","get-template",["--stack-name",id,"--template-stage","Original"]);
-  assert.equal(templateHash(typeof body === "string" ? JSON.parse(body) : body), templateHash(template));
+  assert.equal(templateHash(typeof body === "string" ? JSON.parse(body) : body), templateHash(privateControlTemplate(settings)));
   const schedule = await aws("events","describe-rule",["--name",rule]);
   assert.equal(schedule.Arn, `arn:aws:events:${region}:${account}:rule/${rule}`);
   assert.equal(schedule.State, "DISABLED");
@@ -55,7 +85,7 @@ export async function inspectPrivateControl({ aws, settings, directory, now = ne
   return { id, prior, retired };
 }
 
-export function planPrivateControlUpdate({ observed, scope, packet, now = Date.now() }) {
+export function planPrivateControlUpdate({ observed, scope, packet, settings, now = Date.now() }) {
   const { prior, id } = observed;
   assert.notEqual(prior.ReleaseId, scope.releaseId);
   assert.notEqual(prior.LaunchNonce, scope.launchNonce);
@@ -70,12 +100,12 @@ export function planPrivateControlUpdate({ observed, scope, packet, now = Date.n
   const Parameters = Object.entries(parameters).map(([ParameterKey,ParameterValue]) => ({ParameterKey,ParameterValue}));
   values(Parameters);
   return { StackName: id, ChangeSetName: "scope-" + scope.launchNonce, ChangeSetType: "UPDATE",
-    UsePreviousTemplate: true, Capabilities: ["CAPABILITY_NAMED_IAM"], Parameters };
+    TemplateURL: privateControlTemplatePin(settings).url, Capabilities: ["CAPABILITY_NAMED_IAM"], Parameters };
 }
 
 // Only approve the exact no-replacement delta for the existing control stack.
 // Reject partial/paginated plans, nested stacks and changes to persistent resources.
-export function checkPrivateControlUpdate({ request, changeSetId, response, templateBody, now = Date.now() }) {
+export function checkPrivateControlUpdate({ request, changeSetId, response, templateBody, settings, now = Date.now() }) {
   assert.equal(response.StackId, request.StackName);
   assert.equal(response.ChangeSetId, changeSetId);
   assert.ok(changeSetId.startsWith(request.StackName.split(":stack/")[0] + ":changeSet/" + request.ChangeSetName + "/"));
@@ -85,7 +115,7 @@ export function checkPrivateControlUpdate({ request, changeSetId, response, temp
   assert.ok(!response.NextToken && !response.IncludeNestedStacks && !response.ParentChangeSetId && !response.RootChangeSetId);
   assert.deepEqual(values(response.Parameters), values(request.Parameters));
   assert.ok(Date.parse(values(request.Parameters).LaunchBy) > now);
-  assert.equal(templateHash(typeof templateBody === "string" ? JSON.parse(templateBody) : templateBody), templateHash(template));
+  assert.equal(templateHash(typeof templateBody === "string" ? JSON.parse(templateBody) : templateBody), templateHash(privateControlTemplate(settings)));
   assert.deepEqual(response.Changes.map(c => c.ResourceChange.LogicalResourceId).sort(), [...mutable].sort());
   for (const { Type, ResourceChange: change } of response.Changes) {
     assert.equal(Type, "Resource");
@@ -101,6 +131,7 @@ export function checkPrivateControlUpdate({ request, changeSetId, response, temp
 // credentials for these operations. Only the pinned release can proceed.
 export async function bindPrivateControl({ aws, settings, directory, candidate, qualification, custody, candidateSha256, packet,
   fresh, controller, now = Date.now }) {
+  privateControlTemplatePin(settings);
   const inspect = () => inspectPrivateControl({ aws, settings, directory, now: new Date(now()) });
   const observed = await inspect();
   const scope = nextPrivateScope({ releaseId: candidate.releaseId, qualification, now: now() });
@@ -117,10 +148,10 @@ export async function bindPrivateControl({ aws, settings, directory, candidate, 
   assert.deepEqual(await controller.launchStore.read(intentKey), claim);
   const uploaded = await controller.storeExpiry(key, packet);
   assert.equal(uploaded.codeSha256, packet.codeSha256);
-  const request = planPrivateControlUpdate({ observed, scope, packet: uploaded, now: now() });
+  const request = planPrivateControlUpdate({ observed, scope, packet: uploaded, settings, now: now() });
   const changeSetId = await controller.prepare(structuredClone(request));
   const verify = async () => checkPrivateControlUpdate({
-    ...await controller.describe(changeSetId), request, changeSetId, now: now() });
+    ...await controller.describe(changeSetId), request, changeSetId, settings, now: now() });
   await verify();
   assert.deepEqual(await inspect(), observed);
   await fresh();

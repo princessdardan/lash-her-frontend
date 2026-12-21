@@ -75,8 +75,8 @@ export async function vercelReadOnly({ cli, directory, settings, deploymentHost,
     else if (["/v1/env", "/v4/aliases"].includes(url.pathname) && url.searchParams.get("projectId") === settings.vercelProjectId) {
       keys = ["projectId", "teamId"];
     } else if (url.pathname === "/v6/deployments" && url.searchParams.get("projectId") === settings.vercelProjectId &&
-      /^[a-f0-9]{32}$/u.test(launchNonce ?? "") && url.searchParams.get("meta-ephemeralLaunch") === launchNonce) {
-      keys = ["meta-ephemeralLaunch", "projectId", "teamId"];
+      /^[a-f0-9]{32}$/u.test(launchNonce ?? "") && url.searchParams.get("limit") === "100") {
+      keys = ["limit", "projectId", "teamId"];
     } else {
       const allowed = [];
       if (hostPattern.test(deploymentHost ?? "")) allowed.push("/v13/deployments/" + deploymentHost);
@@ -91,7 +91,10 @@ export async function vercelReadOnly({ cli, directory, settings, deploymentHost,
       const { stdout } = await execute(cli, ["api", url.pathname + url.search, "-X", "GET", "--scope", settings.vercelTeamSlug],
         { cwd: directory, timeout: 15_000, maxBuffer: 1_000_000, encoding: "utf8", env: cliEnvironment() });
       const data = JSON.parse(stdout);
-      if (url.pathname === "/v6/deployments") match = data.deployments?.length === 1 ? data.deployments[0] : undefined;
+      if (url.pathname === "/v6/deployments") {
+        const matches = data.deployments.filter(item => item.meta?.ephemeralLaunch === launchNonce);
+        match = matches.length === 1 ? matches[0] : undefined;
+      }
       return Response.json(data);
     } catch { throw new Error("Vercel operator inventory read failed"); }
   };

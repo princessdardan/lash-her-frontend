@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { awsClient, describeStack, verifyAwsAccount } from "../../ops/platform/ephemeral-staging/cloud.mjs";
+import { privateControlTemplatePin } from "./private-ec2-control.mjs";
 import { privateLaunchIntentStore } from "./private-staging-intent.mjs";
 
 const rule = "lash-her-ephemeral-private-expiry";
@@ -34,6 +35,7 @@ async function waitFor(read, state, pending, pause) {
 export async function privateEc2Provider({ settings, directory, releaseId, env = process.env,
   execute, pause = sleep }) {
   const credentials = session(env);
+  const { url: controlTemplateUrl } = privateControlTemplatePin(settings);
   const { account, region, bucket, controlStackArn: stack, fixedControlParameters: pins } = settings;
   assert.match(account, /^[0-9]{12}$/u);
   assert.equal(region, "us-east-1");
@@ -82,13 +84,14 @@ export async function privateEc2Provider({ settings, directory, releaseId, env =
     },
     async prepare(request) {
       assert.ok(uploaded && !changeId && request.StackName === stack && request.ChangeSetType === "UPDATE" &&
-        request.UsePreviousTemplate === true && request.ChangeSetName === "scope-" + uploaded.nonce);
+        request.TemplateURL === controlTemplateUrl && request.UsePreviousTemplate === undefined &&
+        request.TemplateBody === undefined && request.ChangeSetName === "scope-" + uploaded.nonce);
       const params = Object.fromEntries(request.Parameters.map(p => [p.ParameterKey, p.ParameterValue]));
       assert.equal(request.Parameters.length, 9);
       assert.deepEqual(params, { ...pins, FoundationBucket: bucket, ReleaseId: releaseId, LaunchNonce: uploaded.nonce,
         LaunchBy: params.LaunchBy, ExpiryCodeSha256: uploaded.codeSha256, ExpiryCodeVersion: uploaded.version });
       assert.ok(Date.parse(params.LaunchBy) > Date.now() && Date.parse(params.LaunchBy) <= Date.now() + 900_000);
-      const result = await cfn("create-change-set", ["--change-set-type","UPDATE","--use-previous-template",
+      const result = await cfn("create-change-set", ["--change-set-type","UPDATE","--template-url",controlTemplateUrl,
         "--capabilities","CAPABILITY_NAMED_IAM","--change-set-name",request.ChangeSetName,
         "--client-token",request.ChangeSetName,"--parameters",JSON.stringify(request.Parameters)]);
       assert.equal(result.StackId, stack);

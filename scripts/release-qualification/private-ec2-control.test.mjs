@@ -212,14 +212,13 @@ test("host proof rejects incomplete worker evidence and any reused container acr
 });
 
 test("fresh automatic control update retains every resource and rejects expired or ambiguous plans", async () => {
-  const { nextPrivateScope, planPrivateControlUpdate, checkPrivateControlUpdate } = await import("./private-ec2-control.mjs");
+  const { nextPrivateScope, planPrivateControlUpdate, checkPrivateControlUpdate, privateControlTemplate, privateControlTemplatePin } = await import("./private-ec2-control.mjs");
   const now = Date.parse("2026-12-20T10:00:00Z");
   const qualification = { attempt: "1", runId: "987", completedAt: new Date(now - 1000).toISOString() };
   const releaseId = "p1-987-1";
   const scope = nextPrivateScope({ releaseId, qualification, now });
   assert.throws(() => nextPrivateScope({ releaseId, qualification, now: now + 3600_000 }));
   assert.throws(() => nextPrivateScope({ releaseId: "p1-777-1", qualification, now }));
-  const templateBody = JSON.parse(read("../../infra/ephemeral-staging/private-ec2-activation.cfn.json"));
   const prior = { FoundationBucket: "lash-her-ephemeral-stage-abcdef", ReleaseId: "p1-900-1", LaunchNonce: "b".repeat(32),
     LaunchBy: "2026-12-20T07:00:00Z", HostAmi: "ami-0123456789abcdef0", ExpiryCodeSha256: "e".repeat(64),
     ExpiryCodeVersion: "version1", CleanupPrincipal: "arn:aws:iam::123456789012:role/cleanup",
@@ -228,18 +227,23 @@ test("fresh automatic control update retains every resource and rejects expired 
   const observed = { id: prefix + ":stack/lash-her-ephemeral-control/00000000-aaaa-bbbb-cccc-000000000000", prior };
   const packet = { version: "version2", codeSha256: "f".repeat(64),
     key: `bootstrap/${releaseId}/${scope.launchNonce}/expiry-${"f".repeat(64)}.zip` };
-  const request = planPrivateControlUpdate({ observed, scope, packet, now });
-  assert.equal(request.UsePreviousTemplate, true);
+  const { HostAmi, CleanupPrincipal, ProvisionPrincipal } = prior;
+  const settings = { region: "us-east-1", bucket: prior.FoundationBucket, controlTemplateVersion: "reviewed-version",
+    fixedControlParameters: { HostAmi, CleanupPrincipal, ProvisionPrincipal } };
+  const templateBody = privateControlTemplate(settings);
+  const request = planPrivateControlUpdate({ observed, scope, packet, settings, now });
+  assert.equal(request.TemplateURL, privateControlTemplatePin(settings).url);
+  assert.equal(request.UsePreviousTemplate, undefined);
   assert.equal(request.ChangeSetType, "UPDATE");
-  assert.throws(() => planPrivateControlUpdate({ observed, scope, packet: { ...packet, key: "other" }, now }));
-  assert.throws(() => planPrivateControlUpdate({ observed, scope: { ...scope, releaseId: prior.ReleaseId }, packet, now }));
+  assert.throws(() => planPrivateControlUpdate({ observed, scope, packet: { ...packet, key: "other" }, settings, now }));
+  assert.throws(() => planPrivateControlUpdate({ observed, scope: { ...scope, releaseId: prior.ReleaseId }, packet, settings, now }));
   const changeSetId = prefix + ":changeSet/" + request.ChangeSetName + "/00000000-aaaa-bbbb-cccc-000000000000";
   const changes = ["PrivateProvisionRole","PrivateCleanupRole","StackServiceRole","OwnedHostRole","ExpiryFunction"]
     .map(LogicalResourceId => ({ Type: "Resource", ResourceChange: { LogicalResourceId,
       ResourceType: templateBody.Resources[LogicalResourceId].Type, Action: "Modify", Replacement: "False", Scope: ["Properties"] } }));
   const response = { ChangeSetId: changeSetId, ChangeSetName: request.ChangeSetName, StackId: observed.id,
     Status: "CREATE_COMPLETE", ExecutionStatus: "AVAILABLE", Parameters: request.Parameters, Changes: changes };
-  const input = { request, response, changeSetId, now, templateBody };
+  const input = { request, response, changeSetId, now, templateBody, settings };
   assert.equal(checkPrivateControlUpdate(input), changeSetId);
   for (const mutation of [{ NextToken: "more" }, { StackId: "different" }, { Parameters: request.Parameters.slice(1) },
     { Changes: changes.slice(1) }, { Changes: [...changes, changes[0]] }, { IncludeNestedStacks: true },

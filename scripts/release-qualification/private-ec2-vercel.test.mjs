@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { buildPrivateVercel, publishPrivateVercel } from "./private-staging-vercel.mjs";
 import { exchangePrivateVercelToken, exchangeVercelToken } from "../../ops/platform/ephemeral-staging/vercel-oidc.mjs";
+import { runtimeNames, buildNames } from "../../ops/platform/ephemeral-staging/vercel-system-names.mjs";
 import { assertAnonymousDenied, deployStagedPrebuilt } from "../../ops/platform/ephemeral-staging/vercel.mjs";
 import { buildStagingFrontend, frontendProfile } from "../../ops/platform/ephemeral-staging/frontend-build.mjs";
 import { deployVerifiedEc2Prebuilt, materializePrivateEc2Build, prebuiltEc2Digest, stageIdentity } from "./private-ec2-vercel.mjs";
@@ -140,7 +141,12 @@ function provider({ identity }) {
   const deployment = { id: "dpl_123", url: "fixture.vercel.app", projectId: settings.vercelProjectId,
     ownerId: settings.vercelTeamId, name: settings.vercelProjectSlug, target: "production", readyState: "READY",
     readySubstate: "STAGED", source: "cli", public: false, regions: ["iad1"], alias: [], aliasAssigned: true,
-    env: ["EPHEMERAL_TLS_CLIENT_KEY", "EPHEMERAL_ACCEPTANCE_KEY", "EPHEMERAL_ACCEPTANCE_SIGNING", "VERCEL_ENV"] };
+    oidcTokenClaims: { owner_id: settings.vercelTeamId, owner: settings.vercelTeamSlug, project_id: settings.vercelProjectId,
+      project: settings.vercelProjectSlug, deployment_id: "dpl_123", environment: "production",
+      iss: "https://oidc.vercel.com/dardan-demiris-projects", aud: "https://vercel.com/dardan-demiris-projects",
+      sub: "owner:dardan-demiris-projects:project:lash-her-ephemeral-synthetic:environment:production" },
+    build: { env: [...buildNames].reverse() },
+    env: ["EPHEMERAL_TLS_CLIENT_KEY", "EPHEMERAL_ACCEPTANCE_KEY", "EPHEMERAL_ACCEPTANCE_SIGNING", ...runtimeNames] };
   const intentStore = {
     async read(key) {
       assert.equal(key, "vercel-intent/" + identity.releaseId + "/" + identity.launchNonce + ".json");
@@ -163,7 +169,8 @@ function provider({ identity }) {
       state.env = env;
       deployment.createdAt = Date.now();
       deployment.meta = Object.fromEntries(args.filter((_, i) => args[i - 1] === "--meta").map(s => s.split("=")));
-      state.matches = [{ uid: deployment.id, url: deployment.url }];
+      state.matches = [{ uid: deployment.id, url: deployment.url, createdAt: deployment.createdAt,
+        ownerId: deployment.ownerId, projectId: deployment.projectId, meta: deployment.meta }];
       if (state.interrupted) throw new Error("simulated interruption");
       return { stdout: state.reported ?? "https://" + deployment.url };
     },
@@ -179,12 +186,20 @@ function provider({ identity }) {
         if (path.startsWith("/v9/projects/")) return Response.json({ id: settings.vercelProjectId,
           name: settings.vercelProjectSlug, accountId: settings.vercelTeamId, autoAssignCustomDomains: false,
           autoExposeSystemEnvs: true, oidcTokenConfig: { enabled: true, issuerMode: "team" }, ssoProtection: { deploymentType: "all" },
-          targets: fault === "missing-target" ? {} : { production: { id: fault === "target" ? deployment.id : "dpl_prior" } } });
+          targets: fault === "missing-target" ? undefined : fault === "malformed-target" ? { production: null } :
+            fault === "target" ? { production: { id: deployment.id } } : fault === "other-target" ? { production: { id: "dpl_prior" } } : {} });
         if (path === "/v6/deployments") {
           assert.equal(url.searchParams.get("projectId"), settings.vercelProjectId);
-          assert.equal(url.searchParams.get("meta-ephemeralLaunch"), identity.launchNonce);
-          const deployments = fault === "duplicate" ? [...state.matches, ...state.matches] : state.matches ?? [];
-          return Response.json({ deployments, pagination: { ...empty, count: deployments.length, next: fault === "partial" ? 1 : null } });
+          assert.equal(url.searchParams.has("meta-ephemeralLaunch"), false);
+          assert.equal(url.searchParams.get("limit"), "100");
+          const prior = { uid: "dpl_old", url: "old.vercel.app", createdAt: 123, projectId: settings.vercelProjectId,
+            ownerId: settings.vercelTeamId, meta: { ephemeralLaunch: "b".repeat(32) } };
+          const deployments = [...state.matches ?? [], prior];
+          if (fault === "duplicate") prior.meta.ephemeralLaunch = identity.launchNonce;
+          if (fault === "missing-meta") delete prior.meta;
+          if (fault === "foreign") prior.projectId = "prj_other";
+          return Response.json({ deployments, pagination: { count: deployments.length,
+            prev: fault === "wrong-prev" ? 7 : deployments[0].createdAt, next: fault === "partial" ? 1 : null } });
         }
         if (path === "/v4/aliases") {
           assert.equal(url.searchParams.get("projectId"), settings.vercelProjectId);
@@ -199,6 +214,12 @@ function provider({ identity }) {
           ...(fault === "unknown" ? { env: [...deployment.env, "VERCEL_UNKNOWN"] } : {}),
           ...(fault === "duplicate-name" ? { env: [...deployment.env, "VERCEL_ENV"] } : {}),
           ...(fault === "build-env" ? { build: { env: ["DATABASE_URL"] } } : {}),
+          ...(fault === "missing-build" ? { build: {} } : {}),
+          ...(fault === "missing-runtime" ? { env: deployment.env.slice(0, -1) } : {}),
+          ...(fault === "scope-swap" ? { build: { env: ["EPHEMERAL_TLS_CLIENT_KEY", ...buildNames.slice(1)] } } : {}),
+          ...(fault === "unknown-build" ? { build: { env: ["VERCEL_EXTRA", ...buildNames.slice(1)] } } : {}),
+          ...(fault === "missing-claims" ? { oidcTokenClaims: undefined } : {}),
+          ...(fault === "wrong-claims" ? { oidcTokenClaims: { ...deployment.oidcTokenClaims, deployment_id: "dpl_old" } } : {}),
           ...(fault === "unprotected" ? { ssoProtection: null } : {}),
           ...(fault === "owner" ? { ownerId: "team_wrong" } : {}),
           ...(fault === "wrong-host" && path.endsWith(deployment.url) ? { id: "dpl_other" } : {}),
@@ -240,7 +261,12 @@ test("lost upload response recovers exactly once with a durable intent and indep
     assert.ok(!JSON.stringify([...state.records, state.args, input.buildReceipt.toString()]).includes(privateValue));
   }
   await assert.rejects(deployStagedPrebuilt({ ...input, acceptanceKey: "1".repeat(64) }), /intent/u);
-  for (state.fault of ["duplicate", "partial", "partial-alias", "target", "missing-target", "assigned", "project-alias",
+  assert.equal(runtimeNames.length, 34);
+  assert.equal(buildNames.length, 145);
+  state.fault = "other-target";
+  assert.deepEqual(await deployStagedPrebuilt(input), first);
+  for (state.fault of ["missing-meta", "foreign", "wrong-prev", "missing-build", "missing-runtime", "malformed-target",
+    "scope-swap", "unknown-build", "missing-claims", "wrong-claims", "duplicate", "partial", "partial-alias", "target", "missing-target", "assigned", "project-alias",
     "owner", "unknown", "build-env", "duplicate-name", "unprotected", "wrong-host", "wrong-trace", "changed-after-read"]) {
     state.finished = false;
     await assert.rejects(deployStagedPrebuilt(input), undefined, state.fault);
