@@ -34,6 +34,16 @@ const publisherOnlyPaths = new Set([
   "scripts/ci-image-inputs.test.mjs",
 ]);
 
+// The private EC2 release controls and their owned tests do not exercise
+// application routes, PostgreSQL schemas or the legacy platform fixtures.
+const privateStagingInfrastructurePaths = new Set([
+  "infra/ephemeral-staging/private-ec2-activation.cfn.json",
+  "infra/ephemeral-staging/private-ec2-bootstrap.ssm.json",
+  "infra/ephemeral-staging/private-ec2-toolchain.sh",
+  "ops/platform/ephemeral-expiry.test.mjs",
+  "ops/platform/ephemeral-staging.test.mjs",
+]);
+
 export function isApplicationIndependentPath(path) {
   return typeof path === "string" && (frontendNonInputs.has(path) ||
     /^(?:README|AGENTS|API-INTEGRATION-EXECUTION|docs\/.+)\.md$/u.test(path));
@@ -44,7 +54,8 @@ export function isApplicationTestIndependentPath(path) {
   // Application, schema and browser fixtures live outside this boundary.
   const qualificationModule = /^scripts\/release-qualification\/[a-z0-9_-]+(?:\.test)?\.(?:mjs|py|sh)$/u;
   return isApplicationIndependentPath(path) || publisherOnlyPaths.has(path) || qualificationOnlyPaths.has(path) ||
-    migrationVerifierDependencies.has(path) || platformDiagnosticTests.has(path) || qualificationModule.test(path);
+    migrationVerifierDependencies.has(path) || platformDiagnosticTests.has(path) ||
+    privateStagingInfrastructurePaths.has(path) || qualificationModule.test(path);
 }
 
 export function isSiteLayoutPath(path) {

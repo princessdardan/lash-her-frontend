@@ -608,7 +608,7 @@ jobs:
       - name: Verify release controls with synthetic inputs on pull requests
         if: ${{ github.event_name == 'pull_request' && needs.application-scope.outputs.broad_platform != 'false' }}
         run: |
-          node --test ops/platform/{artifact-candidate,platform,staging-acceptance,production-deployment,production-successor,compatibility-rehearsal,local-square-replay,ephemeral-staging,ephemeral-mtls}.test.mjs ops/gateway/oidc.test.mjs
+          node --test ops/platform/{artifact-candidate,platform,staging-acceptance,production-deployment,production-successor,compatibility-rehearsal,local-square-replay,ephemeral-mtls}.test.mjs ops/gateway/oidc.test.mjs
           npm ci --ignore-scripts --prefix ops/gateway
           node --test --test-name-pattern '^(actual failing original child reaches|generated C child diagnostic survives)' \
             ops/platform/{p2-known-ack-interrupted-restoration,prepare-p2-identity-probe-fixtures}.test.mjs
@@ -622,6 +622,9 @@ jobs:
       - run: npm run lint
         if: ${{ needs.application-scope.outputs.required != 'false' }}
       - run: node --test scripts/release-qualification/*.test.mjs
+      - name: Verify private staging and expiry controls
+        if: ${{ github.event_name == 'pull_request' || needs.application-scope.outputs.broad_platform == 'false' }}
+        run: node --test ops/platform/{ephemeral-expiry,ephemeral-staging}.test.mjs
       - name: Verify the changed rollback harness without provider access
         if: ${{ needs.application-scope.outputs.rollback_inputs == 'true' &&
           (github.event_name == 'pull_request' || needs.application-scope.outputs.broad_platform == 'false') }}
