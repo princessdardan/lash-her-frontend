@@ -17,13 +17,13 @@ function publisherSource(workflow) {
 // The selected source and producer stay distinct. This is a signed selection
 // subject for an existing index. It is not a build attestation.
 export function migrationImageSelectionBytes({ current, original, image, inputsSha256, schemaReceiptSha256,
-  currentFixtureInputsSha256, currentWriterSourceSha256 }) {
+  currentFixtureInputsSha256, originalFixtureInputsSha256 }) {
   const selected = publisherSource(current), origin = publisherSource(original);
   const name = artifactRepository(component) + "@";
   assert.ok(typeof image === "string" && image.startsWith(name) && isArtifactDigest(image.slice(name.length)));
-  assert.ok([inputsSha256, schemaReceiptSha256, currentFixtureInputsSha256, currentWriterSourceSha256].every(isArtifactDigest));
+  assert.ok([inputsSha256, schemaReceiptSha256, currentFixtureInputsSha256, originalFixtureInputsSha256].every(isArtifactDigest));
   assert.ok(selected !== origin && current.runId !== original.runId);
   return Buffer.from(JSON.stringify({version: 1, component: component.key, image, inputsSha256,
     selectedSourceCommit: selected, currentPublisher: current, originalSourceCommit: origin, originalPublisher: original,
-    schemaReceiptSha256, currentFixtureInputsSha256, currentWriterSourceSha256}) + "\n");
+    schemaReceiptSha256, currentFixtureInputsSha256, originalFixtureInputsSha256}) + "\n");
 }

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { artifactHash, artifactRepository, ARTIFACT_COMPONENTS, isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { assertOwnedIdentityReceipt } from "../../ops/platform/harness/owned-frontend-identity-receipt.mjs";
 import { frontendMigrationArtifact } from "../../ops/platform/frontend-migration.mjs";
@@ -7,10 +6,9 @@ import { bindFrontendSchemaEvidence } from "../../ops/platform/artifact-candidat
 import { isGithubId, isRevision, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_WORKFLOW,
   SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS } from "../../ops/platform/source-policy.mjs";
 import { assertOneSuccessfulStep } from "./automatic-private-release.mjs";
-import { migrationFixtureDependenciesSha256 } from "./migration-fixture-dependencies.mjs";
 import { currentWriterInventoryEvidence } from "./migration-fixture-record.mjs";
 import { checkedFixtureObservation } from "./migration-fixture-source.mjs";
-import { frontendMigrationFixtureTransition, migrationImageInputFingerprint } from "./migration-image-inputs.mjs";
+import { retainedFixtureTransition, migrationImageInputFingerprint } from "./migration-image-inputs.mjs";
 import { requireReleaseRepository } from "./release-source-authority.mjs";
 import { verifySealedCandidateSignature } from "./private-image-evidence.mjs";
 
@@ -86,7 +84,7 @@ export async function requireCompletedFixtureSource(api, origin, expectedHintBot
   }
 }
 
-export async function verifySealedMigrationFixtureReuse({ api, manifest, sourceRoot, revisions, migrationImageDigest, rehearsal, expectedHintBotId }) {
+function checkedFixtureReuse({ manifest, sourceRoot, revisions, migrationImageDigest, rehearsal, dependencyObservation, signedSelection }) {
   const origin = verifySealedCandidateSignature(manifest);
   const observed = checkedFixtureObservation(origin.frontendMigration.fixtureProof?.observed);
   assert.equal(observed.migrationImageDigest, migrationImageDigest);
@@ -94,17 +92,26 @@ export async function verifySealedMigrationFixtureReuse({ api, manifest, sourceR
   const imageInputs = migrationImageInputFingerprint(sourceRoot, "frontendMigration", original);
   assert.equal(migrationImageInputFingerprint(sourceRoot, "frontendMigration", revisions), imageInputs);
   const frontend = sourceDirectory(sourceRoot, "frontend");
-  assert.equal(migrationFixtureDependenciesSha256(join(frontend, "node_modules")), observed.installedDependenciesSha256,
-    "Mounted fixture dependencies differ from the recorded input");
-  const transition = await frontendMigrationFixtureTransition(sourceRoot, original, revisions, observed);
+  assert.equal(dependencyObservation, observed.installedDependenciesSha256, "Mounted fixture dependencies differ from the recorded input");
+  const transition = retainedFixtureTransition(sourceRoot, original, revisions, observed, signedSelection);
   const writerInventory = currentWriterInventoryEvidence(frontend, revisions.frontend);
   const binding = verifyMigrationFixtureBinding({ origin, artifact: frontendMigrationArtifact(frontend), rehearsal,
     sourceCommit: original.frontend, migrationImageDigest: observed.migrationImageDigest, inputsSha256: transition.originalInputsSha256 });
   const sameWriterSource = writerInventory.sourceManifestSha256 === origin.frontendMigration.fixtureProof.writerSourceSha256;
-  assert.equal(sameWriterSource, transition.layoutComments.length === 0,
-    "Fresh writer inventory must reflect the selected source");
-  await requireCompletedFixtureSource(api, origin, expectedHintBotId);
-  return { ...binding, fixtureProof: { version: 1, mode: "reused", imageInputsSha256: imageInputs, transition, writerInventory,
+  if (!signedSelection) assert.ok(sameWriterSource,"Fresh writer inventory must reflect the selected source");
+  return { origin, ...binding, fixtureProof: { version: 1, mode: "reused", imageInputsSha256: imageInputs, transition, writerInventory,
     rehearsalSha256: binding.candidateRehearsalSha256,
-    origin: { runId: origin.qualificationWorkflow.runId, candidateSha256: manifest.expectedHash, sourceCommit: original.frontend } } };
+    origin: { runId: origin.qualificationWorkflow.runId, candidateSha256: manifest.expectedHash, sourceCommit: original.frontend,
+      tuple:origin.sourceApproval.sourceTupleSha256 } } };
+}
+
+export function verifySealedMigrationFixtureOffline(inputs) {
+  const {origin,...result} = checkedFixtureReuse(inputs);
+  return result;
+}
+
+export async function verifySealedMigrationFixtureReuse({api,expectedHintBotId,...inputs}) {
+  const {origin,...result} = checkedFixtureReuse(inputs);
+  await requireCompletedFixtureSource(api,origin,expectedHintBotId);
+  return result;
 }

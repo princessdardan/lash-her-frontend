@@ -25,6 +25,7 @@ export function assertAutomaticCompletionBinding(candidate, current, operation) 
     [service, { ...proof, qualificationTargetProfile: profile }]));
   assert.deepEqual(candidate.sources, expected, "Signed source evidence differs from the current authority");
   assert.equal(candidate.artifacts?.gateway?.buildMode === "reused", current.gatewayReused === true);
+  assert.equal(candidate.artifacts?.frontendMigration?.buildMode === "reused", current.migrationReused === true);
   if (operation === "duplicate") {
     assert.notEqual(candidate.qualificationWorkflow.runId, current.qualificationWorkflow.runId);
   } else {
@@ -116,7 +117,7 @@ export function frontendProducerWorkflow(commit, runId, event, sourceCommit = co
     runId, attempt: "1", ...(event ? { event } : {}), ...(sourceCommit !== commit ? { sourceCommit } : {}) };
 }
 
-export async function verifyFrontendProducer(api, workflow, source, { historicalGateway = false } = {}) {
+export async function verifyFrontendProducer(api, workflow, source, { historicalGateway = false, details = false } = {}) {
   const auto = workflow.event === "workflow_run";
   assert.deepEqual(workflow, frontendProducerWorkflow(workflow.commit, workflow.runId, workflow.event, workflow.sourceCommit));
   const run = await verifyExactReleaseRun(api, workflow, "frontend", PRIVATE_FRONTEND_WORKFLOW, false, historicalGateway);
@@ -129,7 +130,7 @@ export async function verifyFrontendProducer(api, workflow, source, { historical
   const { jobs, total_count: count } = await api(`${base}/actions/runs/${workflow.runId}/attempts/1/jobs?per_page=10`);
   assert.ok(count === 2 && jobs.length === 2);
   assert.deepEqual(jobs.map(job => job.name).sort(), ["build (frontend-migration)", "build (gateway)"]);
-  let gatewayReused = false;
+  let gatewayReused = false, migrationReused = false;
   for (const job of jobs) {
     assert.ok(String(job.run_id) === workflow.runId && job.run_attempt === 1 && job.head_sha === workflow.commit &&
       job.status === "completed" && job.conclusion === "success");
@@ -150,13 +151,20 @@ export async function verifyFrontendProducer(api, workflow, source, { historical
       assert.equal(outcome("Build the public source without publishing"), "skipped");
       assert.equal(outcome("Restore the exact tested OCI archive"), "skipped");
       gatewayReused = true;
+    } else if (auto && job.name === "build (frontend-migration)" && attested === "skipped") {
+      assertOneSuccessfulStep(job, "Revalidate the signed migration origin and schema");
+      assertOneSuccessfulStep(job, "Load the verified historical migration index");
+      assertOneSuccessfulStep(job, "Attest the migration reuse selection");
+      assert.equal(outcome("Build the public source without publishing"), "skipped");
+      assert.equal(outcome("Restore the exact tested OCI archive"), "skipped");
+      migrationReused = true;
     } else {
       assert.equal(attested, "success");
       const historical = job.steps.filter(step => step.name === "Load the verified historical gateway index");
       assert.ok(historical.length <= 1 && historical.every(step => step.status === "completed" && step.conclusion === "skipped"));
     }
   }
-  return gatewayReused;
+  return details ? {gatewayReused,migrationReused} : gatewayReused;
 }
 
 export function assertOneSuccessfulStep(job, name) {
@@ -177,7 +185,7 @@ async function selectFrontendProducer(api, projection, source) {
     const [first] = passes;
     const workflow = frontendProducerWorkflow(first.commit, String(first.run.id), event === "workflow_run" ? event : undefined,
       projection.revision);
-    return { workflow, gatewayReused: await verifyFrontendProducer(api, workflow, source) };
+    return { workflow, ...await verifyFrontendProducer(api, workflow, source, {details:true}) };
   }
   return null;
 }
@@ -232,7 +240,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
     ...["course", "community"].map(service => resolvePrivatePublisher({ api, service, commit: revisions[service] }))]);
   const selection = await selectFrontendProducer(api, projections.frontend, frontend);
   if (!selection) return null;
-  const { workflow: frontendWorkflow, gatewayReused } = selection;
+  const { workflow: frontendWorkflow, gatewayReused, migrationReused } = selection;
   const producers = { frontend: frontendWorkflow, course: apis[0].workflow, community: apis[1].workflow };
   assert.equal(trigger.runId, producers[trigger.service].runId);
   if (trigger.service !== "course") await verifyNotificationRun(api, trigger);
@@ -255,7 +263,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
     return (await readDeployableMain(api, service)).revision;
   }));
   if (current.some((revision, index) => revision !== revisions[services[index]])) return null;
-  return { revisions, sources, frontendWorkflow, qualificationWorkflow, producers, ...(gatewayReused ? { gatewayReused } : {}), tuple: privateSourceTuple(revisions),
+  return { revisions, sources, frontendWorkflow, qualificationWorkflow, producers, ...(gatewayReused ? { gatewayReused } : {}), ...(migrationReused ? { migrationReused } : {}), tuple: privateSourceTuple(revisions),
     frontendWorkflowSha256: hash(frontendWorkflowBytes), qualificationWorkflowSha256: hash(qualificationWorkflowBytes) };
 }
 

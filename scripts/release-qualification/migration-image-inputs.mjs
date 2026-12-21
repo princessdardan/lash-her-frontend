@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { dirname } from "node:path";
 import { artifactHash, isArtifactDigest, migrationImageRecipe, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
@@ -145,7 +146,15 @@ async function fixtureTransition(sourceRoot, original, selected, observed) {
     assert.ok(layoutComments.length < 16 && current.mode === "100644" &&
       /^src\/app\/\(site\)\/(?:[^/]+\/)*(?:layout|page|loading|error|not-found)\.tsx$/u.test(current.file),
     "Relevant fixture input changed");
-    parser ??= (await import("typescript")).default;
+    if (!parser) {
+      try { parser = (await import("typescript")).default; }
+      catch (error) {
+        if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
+        const locked = createRequire(new URL("../../tools/api-contract-toolchain/package.json",import.meta.url));
+        parser = locked("typescript");
+      }
+      assert.equal(parser.version,"5.9.3","Exact reviewed presentation compiler required");
+    }
     assert.equal(omitStandaloneJsxComments(parser, current.file, read(prior.gitBlob)),
       omitStandaloneJsxComments(parser, current.file, read(current.gitBlob)), "Presentation change exceeded inert JSX comments");
     layoutComments.push(current.file);
@@ -161,4 +170,19 @@ export function frontendMigrationFixtureTransition(sourceRoot, original, selecte
 
 export function publicFrontendMigrationFixtureTransition(frontendSource, originalCommit, selectedCommit, observed) {
   return fixtureTransition(dirname(frontendSource), {frontend: originalCommit}, {frontend: selectedCommit}, observed);
+}
+
+export function retainedFixtureTransition(sourceRoot, original, selected, observed, signedSelection) {
+  const before = frontendFixtureInputs(sourceRoot,original,observed);
+  const after = frontendFixtureInputs(sourceRoot,selected,observed);
+  assert.deepEqual(before.course,after.course,"Fixture workflow changed");
+  if (signedSelection) {
+    assert.equal(observed.sourceProjection,fixtureSourceProjection,
+      "Private fixture must have exercised the same reviewed source projection");
+    assert.equal(signedSelection.original.commit,original.frontend);
+    assert.equal(signedSelection.current.sourceCommit??signedSelection.current.commit,selected.frontend);
+    assert.equal(signedSelection.image.split("@")[1],observed.migrationImageDigest);
+  } else assert.deepEqual(before,after,"Fixture changes require verified public migration selection");
+  return {version:1,proof:signedSelection?"signed-migration-selection":"identical-fixture-tree",
+    originalInputsSha256:artifactHash(JSON.stringify(before)),selectedInputsSha256:artifactHash(JSON.stringify(after))};
 }

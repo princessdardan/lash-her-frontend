@@ -11,6 +11,11 @@ import { verifyFrontendImageIndexEvidence } from "./private-image-evidence.mjs";
 import { SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
 
 import { frontendProducerWorkflow } from "./automatic-private-release.mjs";
+import { dirname } from "node:path";
+import { migrationImageSelectionBytes } from "./migration-image-selection.mjs";
+import { readPublicAttestationBundles } from "./public-attestation-bundle.mjs";
+import { verifyMigrationOrigin } from "./verify-migration-image-source.mjs";
+import { verifyFrontendMigrationSelectionAttestation } from "./private-image-evidence.mjs";
 
 const ociIndex = "application/vnd.oci.image.index.v1+json";
 const ociManifest = "application/vnd.oci.image.manifest.v1+json";
@@ -18,7 +23,7 @@ const sigstoreBundle = "application/vnd.dev.sigstore.bundle.v0.3+json";
 const indexLimit = 262_144;
 const bundleLimit = 131_072;
 
-function fetchPublicRegistry(type, reference, directory, maximum) {
+export function fetchPublicRegistry(type, reference, directory, maximum) {
   return execFileSync("oras", [type, "fetch", "--output", "-", reference], { cwd: directory, timeout: 60_000,
     maxBuffer: maximum, stdio: ["ignore", "pipe", "ignore"],
     env: { PATH: process.env.PATH, HOME: directory, DOCKER_CONFIG: directory } });
@@ -63,8 +68,8 @@ export function readPublicFrontendBundles({ component, index, fetch }) {
   });
 }
 
-export async function collectFrontendReleaseEvidence({ workflow, evidence, trust, gatewayReused = false, root, api }) {
-  if (gatewayReused) assert.equal(workflow.event, "workflow_run");
+export async function collectFrontendReleaseEvidence({ workflow, evidence, trust, gatewayReused = false, migrationReused = false, root, api }) {
+  if (gatewayReused || migrationReused) assert.equal(workflow.event, "workflow_run");
   const repository = SOURCE_REPOSITORIES.frontend;
   assert.deepEqual(workflow, frontendProducerWorkflow(workflow.commit, workflow.runId, workflow.event, workflow.sourceCommit));
   const directory = mkdtempSync(join(tmpdir(), "frontend-release-attestations-"));
@@ -78,29 +83,49 @@ export async function collectFrontendReleaseEvidence({ workflow, evidence, trust
       const digest = artifactHash(index), reference = `${image}@${digest}`;
       assert.deepEqual(fetch("manifest", reference), index);
       const signed = [];
-      const reused = component.key === "gateway" && gatewayReused;
+      const reusedGateway = component.key === "gateway" && gatewayReused;
+      const reusedMigration = component.key === "frontendMigration" && migrationReused;
       for (const bundle of readPublicFrontendBundles({ component, index, fetch })) {
         try {
-          const producer = reused ? gatewayBundleOrigin(bundle) : workflow;
-          const binding = reused ? gatewayReuseBinding(root, workflow.sourceCommit ?? workflow.commit, producer) : null;
+          const producer = reusedGateway || reusedMigration ? gatewayBundleOrigin(bundle) : workflow;
+          const binding = reusedGateway ? gatewayReuseBinding(root, workflow.sourceCommit ?? workflow.commit, producer) : null;
           const verification = verifyFrontendImageIndexEvidence({ component, workflow: producer, index, bundle, digest, trust });
           let selection;
-          if (reused) {
+          if (reusedGateway) {
             selection = await readSignedGatewaySelection({ current: workflow, origin: producer, binding, digest, trust });
             await verifyOriginalGatewayRun(api, producer);
           }
-          signed.push({ producer, binding, bundle, verification, selection });
+          let migration;
+          if (reusedMigration) {
+            let schema;
+            const input = await verifyMigrationOrigin({api,sourceRoot:dirname(root),revisions:{frontend:workflow.sourceCommit??workflow.commit},
+              original:producer,index,bundle,trust,retainSchema:bytes=>{schema=bytes;},
+              fetchManifest:key=>fetch("manifest", image+(isArtifactDigest(key)?"@":":")+key,indexLimit),
+              fetchBlob:key=>fetch("blob",image+"@"+key)});
+            const proof = {current:workflow,...input};
+            const alternatives = await readPublicAttestationBundles(artifactHash(migrationImageSelectionBytes(proof)));
+            const valid = alternatives.filter(candidate => {
+              try { verifyFrontendMigrationSelectionAttestation({...proof,bundle:candidate,trust}); return true; }
+              catch { return false; }
+            });
+            assert.equal(valid.length,1);
+            migration = {schema, selection:valid[0]};
+          }
+          signed.push({ producer, binding, bundle, verification, selection, migration });
         } catch { /* The registry subject may have unrelated historical attestations. */ }
       }
       assert.equal(signed.length, 1, "Exactly one verified frontend producer invocation required");
-      const [{ producer, binding, bundle, verification, selection }] = signed;
+      const [{ producer, binding, bundle, verification, selection, migration }] = signed;
       const buildkit = readPrivateBuildkitEvidence(index, { repository, kind: component.local, commit: producer.sourceCommit ?? producer.commit },
         digest => fetch("manifest", `${image}@${digest}`), digest => fetch("blob", `${image}@${digest}`));
       assert.deepEqual(fetch("manifest", tag), index);
       records.push({ component, reference, files: { index, "buildkit-manifest": buildkit.manifest,
         "buildkit-provenance": buildkit.provenance, sbom: buildkit.sbom, bundle, verification,
         ...(binding ? { "reuse-origin": Buffer.from(JSON.stringify({ workflow: producer, binding, digest })),
-          "reuse-selection-bundle": selection } : {}) } });
+          "reuse-selection-bundle": selection } : {}),
+        ...(migration ? { "migration-origin":Buffer.from(JSON.stringify(producer)),
+          "migration-schema-receipt":migration.schema.schemaReceipt, "migration-schema-bundle":migration.schema.schemaBundle,
+          "migration-selection-bundle":migration.selection } : {}) } });
     }
     for (const { component, files } of records) {
       for (const [kind, bytes] of Object.entries(files)) {

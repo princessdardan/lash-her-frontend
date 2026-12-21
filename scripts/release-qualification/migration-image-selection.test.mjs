@@ -10,7 +10,7 @@ test("migration-image selection binds current source, original producer and exac
   const current = {...original, commit: "2".repeat(40), sourceCommit: "3".repeat(40), runId: "232"};
   const proof = {current, original, image: "ghcr.io/princessdardan/lash-her-platform-frontend-migration@" + artifactHash("published image"),
     inputsSha256: artifactHash("reviewed input closure"), schemaReceiptSha256: artifactHash("signed schema proof"),
-    currentFixtureInputsSha256: artifactHash("current fixture inputs"), currentWriterSourceSha256: artifactHash("current writer source")};
+    currentFixtureInputsSha256: artifactHash("current fixture inputs"), originalFixtureInputsSha256: artifactHash("origin fixture inputs")};
   const selection = migrationImageSelectionBytes(proof);
   const decoded = JSON.parse(selection);
   assert.equal(decoded.selectedSourceCommit, current.sourceCommit);
@@ -18,7 +18,7 @@ test("migration-image selection binds current source, original producer and exac
   assert.equal(decoded.originalSourceCommit, original.commit);
   assert.deepEqual(decoded.originalPublisher, original);
   assert.notEqual(artifactHash(migrationImageSelectionBytes({...proof, inputsSha256: artifactHash("other inputs")})), artifactHash(selection));
-  for (const key of ["schemaReceiptSha256", "currentFixtureInputsSha256", "currentWriterSourceSha256"]) {
+  for (const key of ["schemaReceiptSha256", "currentFixtureInputsSha256", "originalFixtureInputsSha256"]) {
     assert.notEqual(artifactHash(migrationImageSelectionBytes({...proof, [key]: artifactHash("changed")})), artifactHash(selection));
     assert.throws(() => migrationImageSelectionBytes({...proof, [key]: undefined}));
   }

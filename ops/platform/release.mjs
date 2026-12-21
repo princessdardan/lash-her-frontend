@@ -131,11 +131,17 @@ function validatePlatformManifest(value, expectedQualificationTargetProfile, off
     require(digest(artifact?.sbomSha256) && digest(artifact?.provenanceSha256), `${name} SBOM and verified provenance required`);
     require(artifact?.scan === "passed", `${name} dependency/image scan must pass`);
     if (offlinePrivate) {
-      require([2, 3].includes(value.imageEvidenceVersion), "Private image evidence version required");
-      const gatewayReuse = value.imageEvidenceVersion === 3 && name === "gateway";
-      require(gatewayReuse ? artifact?.buildMode === "reused" && artifact.reusedGateway?.version === 1 &&
-        digest(artifact.reusedGateway.inputsSha256) && digest(artifact.reusedGateway.selectionBundleSha256) :
-        artifact?.buildMode === "built" && !Object.hasOwn(artifact, "reusedGateway"), "Private image evidence mode mismatches its version");
+      require([2, 3, 4].includes(value.imageEvidenceVersion), "Private image evidence version required");
+      const gatewayReuse = name === "gateway" && (value.imageEvidenceVersion === 3 ||
+        (value.imageEvidenceVersion === 4 && artifact?.reusedGateway !== undefined));
+      const migrationReuse = name === "frontendMigration" && value.imageEvidenceVersion === 4;
+      if (gatewayReuse || migrationReuse) {
+        const reuse = gatewayReuse ? artifact?.reusedGateway : artifact?.reusedMigration;
+        require(artifact?.buildMode === "reused" && reuse?.version === 1 &&
+          digest(reuse.inputsSha256) && digest(reuse.selectionBundleSha256), "Private image evidence mode mismatches its version");
+        require(!Object.hasOwn(artifact ?? {}, gatewayReuse ? "reusedMigration" : "reusedGateway"), "Unexpected image reuse record");
+      } else require(artifact?.buildMode === "built" && !Object.hasOwn(artifact, "reusedGateway") &&
+        !Object.hasOwn(artifact, "reusedMigration"), "Private image evidence mode mismatches its version");
     } else {
       // A private manifest stripped of its version/profile must still be
       // refused by every existing release and staging entry point.

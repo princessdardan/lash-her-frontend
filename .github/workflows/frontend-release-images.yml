@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: ${{ fromJSON(matrix.component == 'gateway' && '33' || '1') }}
+          fetch-depth: 33
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 24
@@ -82,7 +82,7 @@ jobs:
         with:
           ref: ${{ steps.authority.outputs.revision }}
           persist-credentials: false
-          fetch-depth: ${{ fromJSON(matrix.component == 'gateway' && '33' || '1') }}
+          fetch-depth: 33
       - name: Install the locked migration verifier dependencies
         if: steps.authority.outputs.revision != '' && github.event_name == 'workflow_run'
         run: |
@@ -102,6 +102,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-qualification/tested-frontend-image.mjs plan "$COMPONENT"
+      - name: Restore the migration selection from exact upstream CI
+        id: migration-selection
+        if: steps.authority.outputs.revision != '' && github.event_name == 'workflow_run' && matrix.component == 'frontend-migration'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-qualification/collect-tested-migration-schema.mjs --reuse
+      - name: Revalidate the signed migration origin and schema
+        id: migration-reuse
+        if: steps.authority.outputs.revision != '' && steps.migration-selection.outputs.present == 'true' && steps.source-image.outputs.id == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          npm ci --prefix tools/api-contract-toolchain --ignore-scripts --no-audit --no-fund
+          oras_path=$(bash scripts/release-qualification/install-public-proof-oras.sh)
+          PATH="$oras_path:$PATH" node scripts/release-qualification/select-migration-reuse.mjs publish "$RUNNER_TEMP"
+          grep -Eq '^digest=sha256:[a-f0-9]{64}$' "$GITHUB_OUTPUT"
+      - name: Require a unique tested migration path
+        if: steps.authority.outputs.revision != '' && steps.migration-selection.outputs.present == 'true'
+        env:
+          TESTED_ID: ${{ steps.source-image.outputs.id }}
+          REUSED_DIGEST: ${{ steps.migration-reuse.outputs.digest }}
+        run: |
+          test -z "$TESTED_ID"
+          [[ "$REUSED_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
       - name: Enable attested local image storage
         if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         uses: docker/setup-docker-action@7ec28a010822b4626af4874f9448a4b05ac6f3e5
@@ -134,8 +158,17 @@ jobs:
           docker pull "$IMAGE@$DIGEST"
           docker image tag "$IMAGE@$DIGEST" "$LOCAL_IMAGE"
           test "$(docker image inspect --format '{{.Descriptor.digest}}' "$LOCAL_IMAGE")" = "$DIGEST"
+      - name: Load the verified historical migration index
+        if: steps.authority.outputs.revision != '' && steps.migration-reuse.outputs.digest != ''
+        env:
+          DIGEST: ${{ steps.migration-reuse.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+          docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+          docker image tag "$IMAGE@$DIGEST" "$LOCAL_IMAGE"
+          test "$(docker image inspect --format '{{.Descriptor.digest}}' "$LOCAL_IMAGE")" = "$DIGEST"
       - name: Build the public source without publishing
-        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.source-image.outputs.id == '' && steps.reuse.outputs.digest == '')
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.source-image.outputs.id == '' && steps.reuse.outputs.digest == '' && steps.migration-reuse.outputs.digest == '')
         id: image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
@@ -194,11 +227,11 @@ jobs:
         if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         env:
           SOURCE_REVISION: ${{ steps.authority.outputs.revision || github.sha }}
-          EXISTING_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest }}
-          PRODUCER_REVISION: ${{ steps.reuse.outputs.source || steps.authority.outputs.revision || github.sha }}
+          EXISTING_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.migration-reuse.outputs.digest }}
+          PRODUCER_REVISION: ${{ steps.reuse.outputs.source || steps.migration-reuse.outputs.source || steps.authority.outputs.revision || github.sha }}
           NATIVE_KIND: ${{ matrix.native }}
           FRONTEND_RUNTIME_IMAGE: ${{ matrix.native }}
-          EXPECTED_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.image.outputs.digest }}
+          EXPECTED_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.migration-reuse.outputs.digest || steps.image.outputs.digest }}
           SHARED_NODE_CONTEXT: ${{ steps.shared-node.outputs.context }}
         run: |
           reference_cache="$RUNNER_TEMP/frontend-release-reference"
@@ -220,8 +253,8 @@ jobs:
         if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         env:
           GH_TOKEN: ${{ github.token }}
-          REUSED_DIGEST: ${{ steps.reuse.outputs.digest }}
-          EXPECTED_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.image.outputs.digest }}
+          REUSED_DIGEST: ${{ steps.reuse.outputs.digest || steps.migration-reuse.outputs.digest }}
+          EXPECTED_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.migration-reuse.outputs.digest || steps.image.outputs.digest }}
         run: |
           [[ "$EXPECTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           package="lash-her-platform-$COMPONENT"
@@ -271,12 +304,19 @@ jobs:
           subject-name: gateway-reuse-selection.json
           subject-digest: ${{ steps.reuse.outputs.selection_sha256 }}
       - name: Attest the exact frontend index
-        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.reuse.outputs.digest == '')
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.reuse.outputs.digest == '' && steps.migration-reuse.outputs.digest == '')
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.image.outputs.digest }}
+          subject-digest: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.migration-reuse.outputs.digest || steps.image.outputs.digest }}
           push-to-registry: true
+
+      - name: Attest the migration reuse selection
+        if: steps.authority.outputs.revision != '' && steps.migration-reuse.outputs.selection_sha256 != ''
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-name: frontend-migration-reuse-selection.json
+          subject-digest: ${{ steps.migration-reuse.outputs.selection_sha256 }}
 
       - name: Attest the exact tested migration schema proof
         id: migration-schema-attestation

@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
 import { artifactHash, artifactRepository, ARTIFACT_COMPONENTS, isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
-import { frontendWriterInventory } from "../../ops/platform/frontend-writer-inventory.mjs";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { assertSourceCheckout } from "../../ops/platform/source-checkout.mjs";
 import { PRIVATE_FRONTEND_WORKFLOW, SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
 import { readHistoricalSignedFrontendCi } from "./automatic-frontend-publisher.mjs";
 import { assertOneSuccessfulStep, verifyExactReleaseRun } from "./automatic-private-release.mjs";
-import { migrationImageInputFingerprint, publicFrontendMigrationFixtureTransition } from "./migration-image-inputs.mjs";
-import { migrationImageSelectionBytes } from "./migration-image-selection.mjs";
-import { verifyFrontendImageIndexEvidence, verifyPublicMigrationSchemaAttestation } from "./private-image-evidence.mjs";
+import { migrationImageInputFingerprint, publicFrontendMigrationFixtureInputs, publicFrontendMigrationFixtureTransition } from "./migration-image-inputs.mjs";
+import { verifyFrontendImageIndexEvidence, verifyFrontendMigrationSelectionAttestation, verifyPublicMigrationSchemaAttestation } from "./private-image-evidence.mjs";
 import { fixtureSourceProjection } from "./migration-fixture-source.mjs";
 import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 
 const component = ARTIFACT_COMPONENTS.find(item => item.key === "frontendMigration");
 const repository = SOURCE_REPOSITORIES.frontend;
+
+function requireRecentOrigin(frontend, selected, original) {
+  const commits = execFileSync("git",["--no-replace-objects","-C",frontend,"rev-list","--first-parent","--max-count=32",selected],
+    {encoding:"utf8",stdio:["ignore","pipe","ignore"],timeout:10_000,maxBuffer:4096});
+  assert.ok(original!==selected && commits.trim().split("\n").includes(original),"Migration origin must be a recent signed main ancestor");
+}
 
 export async function verifyOriginalMigrationPublisher(api, original) {
   assert.equal(original.sourceCommit, undefined, "Historical migration origin must bind its own signed source revision");
@@ -42,15 +49,16 @@ export async function verifyOriginalMigrationPublisher(api, original) {
 
 // The owning workflow must independently admit its current revision before
 // using this plan. The original image and its original provenance never change.
-export async function verifyMigrationImageReusePlan({ api, sourceRoot, revisions, current, original, index, bundle, trust, fetchManifest, fetchBlob }) {
+export async function verifyMigrationOrigin({ api, sourceRoot, revisions, original, index, bundle, trust, fetchManifest, fetchBlob, retainSchema }) {
   const digest = artifactHash(index);
   const source = original.sourceCommit ?? original.commit;
-  const selected = current.sourceCommit ?? current.commit;
-  assert.equal(revisions.frontend, selected);
+  const selected = revisions.frontend;
+  assert.notEqual(source, selected, "A reused image must keep its distinct original producer");
   const image = artifactRepository(component) + "@" + digest;
   const inputsSha256 = migrationImageInputFingerprint(sourceRoot, component.key, revisions);
   const frontend = sourceDirectory(sourceRoot, "frontend");
   assertSourceCheckout(frontend, selected);
+  requireRecentOrigin(frontend,selected,source);
   assert.equal(migrationImageInputFingerprint(sourceRoot, component.key, { ...revisions, frontend: source }), inputsSha256,
     "Reviewed migration build inputs changed");
   const ci = await verifyOriginalMigrationPublisher(api, original);
@@ -58,10 +66,10 @@ export async function verifyMigrationImageReusePlan({ api, sourceRoot, revisions
   readPrivateBuildkitEvidence(index, { repository, kind: component.local, commit: source }, fetchManifest, fetchBlob);
   const proof = await requireRetainedPublicMigrationSchema({ sourceRoot, revisions, original, image, imageInputsSha256: inputsSha256,
     index, fetchManifest, fetchBlob, trust, ci });
-  const { sourceManifestSha256 } = frontendWriterInventory(frontend);
-  const binding = { current, original, image, inputsSha256, schemaReceiptSha256: proof.digest,
-    currentFixtureInputsSha256: proof.transition.selectedInputsSha256, currentWriterSourceSha256: "sha256:" + sourceManifestSha256 };
-  return { ...binding, proof, selectionSha256: artifactHash(migrationImageSelectionBytes(binding)) };
+  if (retainSchema) retainSchema({ schemaReceipt: proof.body, schemaBundle: proof.bundle });
+  return { original, image, inputsSha256, schemaReceiptSha256: proof.digest,
+    currentFixtureInputsSha256: proof.transition.selectedInputsSha256,
+    originalFixtureInputsSha256: proof.transition.originalInputsSha256 };
 }
 
 async function requireRetainedPublicMigrationSchema({ sourceRoot, revisions, original, image, imageInputsSha256,
@@ -103,8 +111,38 @@ async function requireRetainedPublicMigrationSchema({ sourceRoot, revisions, ori
       sourceCommit: ci.commit, ciRunId: ci.ciRunId, image, imageInputsSha256,
       fixtureInputsSha256: transition.originalInputsSha256,
     } });
-    selected.push({ ...checked, transition, retainedDescriptor: descriptor.digest });
+    selected.push({ ...checked, body, bundle, transition, retainedDescriptor: descriptor.digest });
   }
   assert.equal(selected.length, 1, "Exactly one signed public fixture receipt must apply");
   return selected[0];
+}
+
+// Validate retained bytes again without registry lookups. Mutable publisher and
+// CI admission is checked separately during intake and before signing.
+export function verifyRetainedMigrationSelection({ sourceRoot, revision, current, original, image, schemaReceipt,
+  schemaBundle, selectionBundle, trust }) {
+  assert.equal(current.sourceCommit ?? current.commit, revision);
+  const frontend = sourceDirectory(sourceRoot,"frontend");
+  assertSourceCheckout(frontend,revision);
+  requireRecentOrigin(frontend,revision,original.commit);
+  const inputsSha256 = migrationImageInputFingerprint(sourceRoot,"frontendMigration",{frontend:revision});
+  assert.equal(migrationImageInputFingerprint(sourceRoot,"frontendMigration",{frontend:original.commit}),inputsSha256);
+  const { ciRunId, observed } = JSON.parse(schemaReceipt);
+  const originalFixtureInputsSha256 = publicFrontendMigrationFixtureInputs(frontend,original.commit,observed);
+  const currentFixtureInputsSha256 = publicFrontendMigrationFixtureInputs(frontend,revision,observed);
+  const checked = verifyPublicMigrationSchemaAttestation({body:schemaReceipt,bundle:schemaBundle,original,trust,expected:{
+    sourceCommit:original.commit, ciRunId, image, imageInputsSha256:inputsSha256, fixtureInputsSha256:originalFixtureInputsSha256,
+  }});
+  const binding = {current,original,image,inputsSha256,schemaReceiptSha256:checked.digest,
+    currentFixtureInputsSha256,originalFixtureInputsSha256};
+  verifyFrontendMigrationSelectionAttestation({...binding,bundle:selectionBundle,trust});
+  return {binding,schema:checked.receipt};
+}
+
+export function verifyMigrationSelectionFiles({ evidence, sourceRoot, revision, current, image, trust }) {
+  const read = suffix => readArtifactEvidence(join(evidence,`frontend-migration-${suffix}.json`));
+  const origin = JSON.parse(read("migration-origin"));
+  const selectionBundle = read("migration-selection-bundle");
+  return verifyRetainedMigrationSelection({sourceRoot,revision,current,original:origin,image,trust,selectionBundle,
+    schemaReceipt:read("migration-schema-receipt"),schemaBundle:read("migration-schema-bundle")});
 }

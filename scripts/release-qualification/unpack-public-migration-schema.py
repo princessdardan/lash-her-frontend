@@ -9,7 +9,9 @@ import sys
 import zipfile
 
 
-def extract(archive, expected_digest, output):
+def extract(archive, expected_digest, output, name="frontend-migration-public-schema.json"):
+    if name not in {"frontend-migration-public-schema.json", "frontend-migration-reuse.json"}:
+        raise ValueError("unreviewed archive subject")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", expected_digest):
         raise ValueError("invalid archive hash")
     with pathlib.Path(archive).open("rb") as handle:
@@ -22,7 +24,7 @@ def extract(archive, expected_digest, output):
             raise ValueError("exactly one receipt required")
         member = files[0]
         mode = stat.S_IFMT(member.external_attr >> 16)
-        if (member.filename != "frontend-migration-public-schema.json" or member.flag_bits & 1
+        if (member.filename != name or member.flag_bits & 1
                 or mode not in {0, stat.S_IFREG} or not 0 < member.file_size <= 16_384):
             raise ValueError("receipt entry refused")
         with zipped.open(member) as source:
@@ -35,7 +37,7 @@ def extract(archive, expected_digest, output):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 4:
+        if len(sys.argv) not in {4, 5}:
             raise ValueError("exact arguments required")
         extract(*sys.argv[1:])
     except Exception:

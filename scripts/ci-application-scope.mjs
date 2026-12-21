@@ -28,11 +28,6 @@ const publisherOnlyPaths = new Set([
   "ops/gateway/README.md",
   "scripts/ci-image-inputs.mjs",
   "scripts/ci-image-inputs.test.mjs",
-  "scripts/release-qualification/gateway-reuse-binding.mjs",
-  "scripts/release-qualification/gateway-reuse.test.mjs",
-  "scripts/release-qualification/private-candidate-qualification.test.mjs",
-  "scripts/release-qualification/tested-frontend-image.mjs",
-  "scripts/release-qualification/unpack-tested-frontend-image.py",
 ]);
 
 export function isApplicationIndependentPath(path) {
@@ -41,8 +36,11 @@ export function isApplicationIndependentPath(path) {
 }
 
 export function isApplicationTestIndependentPath(path) {
+  // This directory owns publisher, signing, custody and qualification tools.
+  // Application, schema and browser fixtures live outside this boundary.
+  const qualificationModule = /^scripts\/release-qualification\/[a-z0-9_-]+(?:\.test)?\.(?:mjs|py|sh)$/u;
   return isApplicationIndependentPath(path) || publisherOnlyPaths.has(path) || qualificationOnlyPaths.has(path) ||
-    migrationVerifierDependencies.has(path);
+    migrationVerifierDependencies.has(path) || qualificationModule.test(path);
 }
 
 export function isBroadPlatformIndependentPath(path) {

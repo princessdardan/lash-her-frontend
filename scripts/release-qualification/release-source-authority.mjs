@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { isApplicationIndependentPath } from "../ci-application-scope.mjs";
+import { isApplicationTestIndependentPath } from "../ci-application-scope.mjs";
 import { resolveSignedDeployableRevision } from "../deployable-revision.mjs";
 import { setTimeout as wait } from "node:timers/promises";
 import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
@@ -239,8 +239,8 @@ export async function verifyReviewedMerge({ api, service, commit, workflowId, ru
       "browser (firefox)", "browser (webkit)"].includes(job)) {
       const files = await api(`${repo}/pulls/${number}/files?per_page=100`);
       assert.ok(files.length > 0 && files.length < 100 && files.length === pull.changed_files);
-      assert.ok(files.every(file => isApplicationIndependentPath(file.filename) && (file.status === "renamed"
-        ? isApplicationIndependentPath(file.previous_filename) : ["added", "modified", "removed"].includes(file.status))));
+      assert.ok(files.every(file => isApplicationTestIndependentPath(file.filename) && (file.status === "renamed"
+        ? isApplicationTestIndependentPath(file.previous_filename) : ["added", "modified", "removed"].includes(file.status))));
     } else assert.equal(item.conclusion, "success");
   }
 }

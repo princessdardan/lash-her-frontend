@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { fixtureSourceProjection } from "./migration-fixture-source.mjs";
 import { migrationImageRecipe } from "../../ops/platform/artifact-build-inputs.mjs";
-import { frontendMigrationFixtureInputFingerprint, frontendMigrationFixtureTransition, migrationImageInputFingerprint } from "./migration-image-inputs.mjs";
+import { frontendMigrationFixtureInputFingerprint, frontendMigrationFixtureTransition, migrationImageInputFingerprint, retainedFixtureTransition } from "./migration-image-inputs.mjs";
 
 test("migration equivalence tracks exact image inputs, not an unrelated application revision", t => {
   const template = fileURLToPath(new URL("../../", import.meta.url));
@@ -125,6 +125,10 @@ test("fixture inputs preserve API-only reuse and bind the actual mounted fronten
   const projected = {...observed, sourceProjection: fixtureSourceProjection};
   const styleTransition = await frontendMigrationFixtureTransition(root, comments, styles, projected);
   assert.equal(styleTransition.originalInputsSha256, styleTransition.selectedInputsSha256);
+  const selection = { original:{commit:comments.frontend}, current:{commit:styles.frontend},
+    image:"example@"+observed.migrationImageDigest };
+  assert.throws(()=>retainedFixtureTransition(root,comments,styles,observed,selection),/reviewed source projection/u);
+  assert.equal(retainedFixtureTransition(root,comments,styles,projected,selection).proof,"signed-migration-selection");
 
   git(frontend, "checkout", "-q", "--detach", selected.frontend);
   write(frontend, layout, plain.replace("First", "Second"));

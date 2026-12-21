@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ARTIFACT_COMPONENTS, ARTIFACT_PLATFORM, artifactHash, isArtifactDigest, sourceDirectory } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
 import { recoveryHarnessFailureCheckpoint } from "../../ops/platform/phase2-harness-profile.mjs";
 import { fixtureSourceProjection, prepareMigrationFixtureSource } from "./migration-fixture-source.mjs";
+import { frontendWriterInventory } from "../../ops/platform/frontend-writer-inventory.mjs";
+import { verifyMigrationSelectionFiles } from "./verify-migration-image-source.mjs";
+import { restoreReusablePrivateFixture, retainedFixtureDir, verifyRetainedPrivateFixture } from "./retained-migration-fixture.mjs";
 import { migrationFixtureDependenciesSha256 } from "./migration-fixture-dependencies.mjs";
 import { gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
 import { collectFrontendReleaseEvidence } from "./collect-frontend-release-evidence.mjs";
@@ -75,7 +78,7 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
   mkdirSync(evidence, { mode: 0o700 });
   enter("frontend publish evidence");
   const published = await collectFrontendReleaseEvidence({ workflow: config.frontendWorkflow, evidence, trust,
-    gatewayReused: authority.gatewayReused, root: frontend, api });
+    gatewayReused: authority.gatewayReused, migrationReused: authority.migrationReused, root: frontend, api });
   enter("private API publish evidence");
   const registry = privateRegistryReader(realpathSync(dockerConfig));
   for (const service of ["course", "community"]) {
@@ -93,6 +96,21 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
       }
     }
   }
+  if (authority.qualificationWorkflow.event) {
+    enter("retained frontend migration fixture");
+    try {
+      const revision = config.revisions.frontend;
+      const signedSelection = authority.migrationReused ? (await verifyMigrationSelectionFiles({evidence,sourceRoot,revision,
+        current:config.frontendWorkflow,image:published.frontendMigration,trust})).binding : undefined;
+      const dependencyObservation = migrationFixtureDependenciesSha256(join(frontend,"node_modules"));
+      const verified = await restoreReusablePrivateFixture({ api,registryRead:registry,evidence,frontend,
+        currentRunId:qualificationWorkflow.runId,trust,sourceRoot,revisions:config.revisions,signedSelection,
+        migrationImageDigest:published.frontendMigration.split("@")[1],dependencyObservation,
+        expectedHintBotId:process.env.PRIVATE_QUALIFICATION_HINT_BOT_ID });
+      if (verified) writeFileSync(fileFor(evidence,"frontend-migration-retained-dependencies.json"),
+        JSON.stringify({dependencyObservation})+"\n",{mode:0o600,flag:"wx"});
+    } catch { /* An unavailable or invalid private origin requires a fresh owned fixture. */ }
+  }
   enter("pinned image intake");
   assert.deepEqual(await verifyPrivateQualificationInputs(inputs), authority);
   // Authenticate only the bounded index pulls. The raw Docker credential is
@@ -104,7 +122,7 @@ async function prepare({ config, sourceRoot, evidence, dockerConfig, qualificati
   writeFileSync(fileFor(evidence, "verified-pulls.json"), JSON.stringify({ authority, images: published }) + "\n", { flag: "wx", mode: 0o600 });
 }
 
-function requireCachedImages({ config, evidence, frontend, env, qualificationWorkflow, sourceRoot, trust }) {
+async function requireCachedImages({ config, evidence, frontend, env, qualificationWorkflow, sourceRoot, trust }) {
   const { authority, images: selected } = JSON.parse(readArtifactEvidence(fileFor(evidence, "verified-pulls.json")));
   const { sourceCommit, ...execution } = authority.qualificationWorkflow;
   assert.deepEqual(execution, qualificationWorkflow);
@@ -132,6 +150,10 @@ function requireCachedImages({ config, evidence, frontend, env, qualificationWor
       verifyGatewaySelectionAttestation({ current: workflow, origin: reuse.workflow, digest, binding: reuse.binding, trust,
         bundle: readArtifactEvidence(fileFor(evidence, "gateway-reuse-selection-bundle.json")) });
       workflow = reuse.workflow;
+    } else if (component.key === "frontendMigration" && authority.migrationReused) {
+      const selected = await verifyMigrationSelectionFiles({evidence,sourceRoot,revision:config.revisions.frontend,
+        current:workflow,image,trust});
+      workflow = selected.binding.original;
     }
     verify({ component, workflow, index, digest, trust, bundle: readArtifactEvidence(fileFor(evidence, `${local}-bundle.json`)) });
     const [observed] = JSON.parse(run("docker", ["image", "inspect", image], frontend, env));
@@ -154,12 +176,12 @@ export function privateScanNodeContext({ sourceRoot, component, env, execute = r
   return selected.context;
 }
 
-function privateScans({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
+async function privateScans({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
   enter("isolated Docker daemon for scans");
   const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
   requireContainerd(frontend, env);
   enter("cached image evidence for scans");
-  const images = requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
+  const images = await requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
   // Resolve every checked-out recipe before scanning. The source-specific
   // verifier then independently checks this context and the installed binary.
   const contexts = ARTIFACT_COMPONENTS.map(component => {
@@ -218,12 +240,12 @@ export function runOwnedFrontendMigrationCommand(program, args, cwd, env, enter)
   }
 }
 
-function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
+async function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }) {
   enter("isolated Docker daemon for rehearsal");
   const frontend = sourceDirectory(sourceRoot, "frontend"), env = cleanEnvironment(emptyConfig);
   requireContainerd(frontend, env);
   enter("cached image evidence for rehearsal");
-  const images = requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
+  const images = await requireCachedImages({ ...binding, sourceRoot, evidence, frontend, env });
   for (const { key, local } of ARTIFACT_COMPONENTS) {
     run("docker", ["image", "tag", images[key], `lash-her-${local}:p1-local`], frontend, env);
   }
@@ -231,41 +253,58 @@ function privateHarness({ sourceRoot, evidence, emptyConfig, enter, ...binding }
   const report = run(process.execPath, [join(frontend, "ops/platform/local-harness.mjs"), "--phase", "p2", "--docker-host", env.DOCKER_HOST], frontend, env);
   writeFileSync(fileFor(evidence, "container-harness.json"), report, { mode: 0o600, flag: "wx" });
 
-  enter("frontend PostgreSQL fixture build");
-  const testImage = `lash-her-frontend-migration:private-postgres18-${process.env.GITHUB_RUN_ID}`;
-  run("docker", ["build", "--builder", "default", "-f", "ops/platform/Dockerfile.frontend-migration-test",
-    "--build-arg", "MIGRATION_IMAGE=lash-her-frontend-migration:p1-local", "-t", testImage, "ops/platform"], frontend, env);
-  const fixtureImageDigest = () => run("docker", ["image", "inspect", "--format", "{{.Descriptor.digest}}", testImage],
-    frontend, env).toString("utf8").trim();
-  let observed;
-  let fixtureSource = join(frontend, "src");
-  try {
-    fixtureSource = prepareMigrationFixtureSource(frontend, binding.config.revisions.frontend, env.RUNNER_TEMP);
-    const fixtureDigest = fixtureImageDigest();
-    assert.ok(isArtifactDigest(fixtureDigest));
-    observed = { migrationImageDigest: images.frontendMigration.split("@")[1], fixtureImageDigest: fixtureDigest,
-      installedDependenciesSha256: migrationFixtureDependenciesSha256(join(frontend, "node_modules")), sourceProjection: fixtureSourceProjection };
-  } catch {
-    enter("reusable frontend fixture input evidence unavailable");
-  }
-  const paths = ["ops/platform", "ops/staging/first-release.json", "drizzle", "node_modules", "src", "scripts", "tsconfig.json",
-    "package.json", "contracts/api-integration/v1", "contracts/api-integration/p2-candidate", "contracts/api-integration/course-dispute-resolution.json",
-    ...["routes.json", "assessment-attempt.mjs", "lesson-resume-position.mjs", "staging-owner-authoring.mjs",
-      "staging-owner-authoring-fixture.json", "staging-review-community.mjs", "staging-review-notifications.mjs"].map(file => `ops/gateway/${file}`)];
-  enter("frontend PostgreSQL migration fixture");
-  const migration = runOwnedFrontendMigrationCommand("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
-    "--security-opt", "no-new-privileges", "--memory", "1g", "--pids-limit", "256", "--shm-size", "256m",
-    "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
-    "--env", `FRONTEND_MIGRATION_IMAGE_DIGEST=${images.frontendMigration.split("@")[1]}`,
-    ...paths.flatMap(path => ["--mount", `type=bind,src=${path === "src" ? fixtureSource : join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env, enter);
-  enter("frontend PostgreSQL migration fixture receipt");
-  const result = JSON.parse(migration);
-  assert.equal(result.status, "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS");
-  assert.equal(result.providerTouched, false);
-  writeFileSync(fileFor(evidence, "frontend-migration-rehearsal.json"), migration, { mode: 0o600, flag: "wx" });
-  if (observed) {
-    assert.equal(fixtureImageDigest(), observed.fixtureImageDigest, "Fixture image changed during exercise");
-    writeFileSync(fileFor(evidence, "frontend-migration-fixture-inputs.json"), JSON.stringify(observed) + "\n", { mode: 0o600, flag: "wx" });
+  const origin = fileFor(evidence,retainedFixtureDir);
+  const currentWriter = frontendWriterInventory(frontend);
+  if (existsSync(origin)) {
+    enter("retained PostgreSQL migration fixture");
+    const dependencies = JSON.parse(readArtifactEvidence(fileFor(evidence,"frontend-migration-retained-dependencies.json")));
+    const dependencyObservation = migrationFixtureDependenciesSha256(join(frontend,"node_modules"));
+    assert.equal(dependencyObservation,dependencies.dependencyObservation);
+    const artifactOrigin = fileFor(evidence,"frontend-migration-migration-origin.json");
+    const signedSelection = existsSync(artifactOrigin) ? (await verifyMigrationSelectionFiles({evidence,sourceRoot,
+      revision:binding.config.revisions.frontend,current:binding.config.frontendWorkflow,image:images.frontendMigration,trust:binding.trust})).binding : undefined;
+    const verified = await verifyRetainedPrivateFixture({directory:origin,trust:binding.trust,sourceRoot,
+      revisions:binding.config.revisions,signedSelection,migrationImageDigest:images.frontendMigration.split("@")[1],dependencyObservation});
+    assert.equal(verified.fixtureProof.writerInventory.sourceManifestSha256,currentWriter.sourceManifestSha256);
+    writeFileSync(fileFor(evidence,"frontend-migration-rehearsal.json"),JSON.stringify(verified.rehearsal)+"\n",{mode:0o600,flag:"wx"});
+    process.stdout.write("Reused the signed isolated frontend migration rehearsal.\n");
+  } else {
+    enter("frontend PostgreSQL fixture build");
+    const testImage = `lash-her-frontend-migration:private-postgres18-${process.env.GITHUB_RUN_ID}`;
+    run("docker", ["build", "--builder", "default", "-f", "ops/platform/Dockerfile.frontend-migration-test",
+      "--build-arg", "MIGRATION_IMAGE=lash-her-frontend-migration:p1-local", "-t", testImage, "ops/platform"], frontend, env);
+    const fixtureImageDigest = () => run("docker", ["image", "inspect", "--format", "{{.Descriptor.digest}}", testImage],
+      frontend, env).toString("utf8").trim();
+    let observed;
+    let fixtureSource = join(frontend, "src");
+    try {
+      fixtureSource = prepareMigrationFixtureSource(frontend, binding.config.revisions.frontend, env.RUNNER_TEMP);
+      const fixtureDigest = fixtureImageDigest();
+      assert.ok(isArtifactDigest(fixtureDigest));
+      observed = { migrationImageDigest: images.frontendMigration.split("@")[1], fixtureImageDigest: fixtureDigest,
+        installedDependenciesSha256: migrationFixtureDependenciesSha256(join(frontend, "node_modules")), sourceProjection: fixtureSourceProjection };
+    } catch {
+      enter("reusable frontend fixture input evidence unavailable");
+    }
+    const paths = ["ops/platform", "ops/staging/first-release.json", "drizzle", "node_modules", "src", "scripts", "tsconfig.json",
+      "package.json", "contracts/api-integration/v1", "contracts/api-integration/p2-candidate", "contracts/api-integration/course-dispute-resolution.json",
+      ...["routes.json", "assessment-attempt.mjs", "lesson-resume-position.mjs", "staging-owner-authoring.mjs",
+        "staging-owner-authoring-fixture.json", "staging-review-community.mjs", "staging-review-notifications.mjs"].map(file => `ops/gateway/${file}`)];
+    enter("frontend PostgreSQL migration fixture");
+    const migration = runOwnedFrontendMigrationCommand("docker", ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+      "--security-opt", "no-new-privileges", "--memory", "1g", "--pids-limit", "256", "--shm-size", "256m",
+      "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m,mode=1777",
+      "--env", `FRONTEND_MIGRATION_IMAGE_DIGEST=${images.frontendMigration.split("@")[1]}`,
+      ...paths.flatMap(path => ["--mount", `type=bind,src=${path === "src" ? fixtureSource : join(frontend, path)},dst=/source/${path},readonly`]), testImage], frontend, env, enter);
+    enter("frontend PostgreSQL migration fixture receipt");
+    const result = JSON.parse(migration);
+    assert.equal(result.status, "FRONTEND_MIGRATION_OWNED_POSTGRES_PASS");
+    assert.equal(result.providerTouched, false);
+    writeFileSync(fileFor(evidence, "frontend-migration-rehearsal.json"), migration, { mode: 0o600, flag: "wx" });
+    if (observed) {
+      assert.equal(fixtureImageDigest(), observed.fixtureImageDigest, "Fixture image changed during exercise");
+      writeFileSync(fileFor(evidence, "frontend-migration-fixture-inputs.json"), JSON.stringify(observed) + "\n", { mode: 0o600, flag: "wx" });
+    }
   }
   enter("mixed namespace rollback harness");
   const previous = verifyOfflineHistoricalManifest({ ...binding.config.predecessor, trust: binding.trust });
@@ -305,8 +344,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else {
       assert.equal(readdirSync(dockerConfig).length, 0, "An empty Docker configuration is required for qualification execution");
       const args = { sourceRoot, evidence, emptyConfig: dockerConfig, config, qualificationWorkflow, trust, enter };
-      if (phase === "scan") privateScans(args);
-      else if (phase === "exercise") privateHarness(args);
+      if (phase === "scan") await privateScans(args);
+      else if (phase === "exercise") await privateHarness(args);
       else throw new Error("Unknown qualification step");
     }
     process.stdout.write(`Private qualification step passed (${phase})\n`);
