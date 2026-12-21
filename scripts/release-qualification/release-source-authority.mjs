@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isApplicationIndependentPath } from "../ci-application-scope.mjs";
 import { resolveSignedDeployableRevision } from "../deployable-revision.mjs";
-import { githubSourceApi } from "../../ops/platform/release-inputs.mjs";
+import { setTimeout as wait } from "node:timers/promises";
+import { readBoundedJson } from "../../ops/platform/release-inputs.mjs";
 import { REQUIRED_SOURCE_JOBS, SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
   SOURCE_REPOSITORY_IDS, isGithubId, isRevision } from "../../ops/platform/source-policy.mjs";
 
@@ -15,12 +16,103 @@ export function privateQualificationApiVersion(path) {
   return exactPullRequest.test(path) ? "2022-11-28" : "2026-03-10";
 }
 
-export function privateQualificationSourceApi(token, request = globalThis.fetch) {
-  return githubSourceApi(token, (input, options) => {
-    const { pathname, search } = new URL(input);
-    return request(input, { ...options,
-      headers: { ...options.headers, "x-github-api-version": privateQualificationApiVersion(pathname + search) } });
-  });
+const allowedRepositories = Object.values(SOURCE_REPOSITORIES).map(repository => "/repos/" + repository);
+const transientStatuses = new Set([500, 502, 503, 504]);
+const transientCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET"]);
+const maxRetryDelayMs = 5_000;
+const attempts = 3;
+
+class PrivateSourceReadError extends Error {
+  constructor(category) {
+    super("Private GitHub source read refused");
+    this.category = category;
+  }
+}
+
+export function privateSourceFailureCategory(error) {
+  return error instanceof PrivateSourceReadError ? error.category : "validation";
+}
+
+function responseRetry(response, attempt, now) {
+  const { status, headers } = response;
+  const retryAfter = headers.get("retry-after");
+  const reset = headers.get("x-ratelimit-reset");
+  const exhausted = headers.get("x-ratelimit-remaining") === "0";
+  const limited = status === 429 || (status === 403 && (exhausted || retryAfter !== null));
+  if (!limited && !transientStatuses.has(status)) return { category: "http-status" };
+  const category = limited ? "rate-limit" : "service-unavailable";
+  let delay = 500 * 2 ** attempt;
+  if (retryAfter !== null) {
+    if (/^\d{1,10}$/u.test(retryAfter)) delay = Number(retryAfter) * 1_000;
+    else if (/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/u.test(retryAfter)) delay = Date.parse(retryAfter) - now;
+    else return { category };
+  } else if (limited && !exhausted) {
+    // Without provider timing, defer to a new delivery rather than retrying
+    // earlier than GitHub recommends for secondary limits.
+    return { category };
+  }
+  if (limited && exhausted) {
+    if (!/^\d{1,12}$/u.test(reset ?? "")) return { category };
+    delay = Math.max(delay, Number(reset) * 1_000 - now);
+  }
+  delay = Math.max(delay, 500);
+  return { category, ...(Number.isFinite(delay) && delay <= maxRetryDelayMs ? { delay } : {}) };
+}
+
+function isTransientRead(error, signal) {
+  return signal.aborted || transientCodes.has(error?.code) || transientCodes.has(error?.cause?.code);
+}
+
+export function privateQualificationSourceApi(token, request = globalThis.fetch, { pause = wait, now = Date.now } = {}) {
+  const objects = new Map();
+  async function read(path) {
+    const headers = { authorization: `Bearer ${token}`, accept: "application/vnd.github+json",
+      "x-github-api-version": privateQualificationApiVersion(path) };
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const signal = AbortSignal.timeout(10_000);
+      let category = "transport", delay;
+      let response;
+      try {
+        response = await request("https://api.github.com" + path, { method: "GET", headers, signal, redirect: "error" });
+      } catch (error) {
+        if (!isTransientRead(error, signal)) throw new PrivateSourceReadError(category);
+        delay = 500 * 2 ** attempt;
+      }
+      if (response?.ok) {
+        try { return await readBoundedJson(response); }
+        catch (error) {
+          if (!isTransientRead(error, signal)) throw new PrivateSourceReadError("invalid-response");
+          delay = 500 * 2 ** attempt;
+        }
+      } else if (response) {
+        ({category, delay} = responseRetry(response, attempt, now()));
+        await response.body?.cancel().catch(() => {});
+      }
+      if (delay === undefined || attempt === attempts - 1) throw new PrivateSourceReadError(category);
+      await pause(delay);
+    }
+    throw new PrivateSourceReadError("transport");
+  }
+  return async path => {
+    if (!token || typeof path !== "string" || !allowedRepositories.some(repo => path === repo || path.startsWith(repo + "/"))) {
+      throw new PrivateSourceReadError("request-scope");
+    }
+    const url = new URL("https://api.github.com" + path);
+    if (url.pathname + url.search !== path) throw new PrivateSourceReadError("request-scope");
+    // Only immutable commit-addressed trees and workflow file bytes qualify.
+    // Branches, repository metadata, signatures, PRs, CI and workflow state
+    // always go back to GitHub, including the independent final check.
+    const immutable = /(?:\/git\/trees\/[a-f0-9]{40}|\/contents\/\.github\/workflows\/[a-z-]+\.yml\?ref=[a-f0-9]{40})$/u.test(path);
+    if (!immutable) return read(path);
+    if (!objects.has(path) && objects.size < 32) {
+      objects.set(path, read(path).catch(error => {
+        objects.delete(path);
+        throw error;
+      }));
+    }
+    return objects.has(path) ? structuredClone(await objects.get(path)) : read(path);
+  };
 }
 
 export function requireReleaseRepository(repo, service) {

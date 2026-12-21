@@ -251,6 +251,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
   const current = await Promise.all(services.map(async service => {
     const head = await readCanonicalMain(api, service);
     if (!head.protected || head.commit.sha === revisions[service]) return head.commit.sha;
+    if (head.commit.sha === projections[service].head) return projections[service].revision;
     return (await readDeployableMain(api, service)).revision;
   }));
   if (current.some((revision, index) => revision !== revisions[services[index]])) return null;
