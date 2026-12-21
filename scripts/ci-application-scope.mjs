@@ -47,12 +47,16 @@ export function isApplicationTestIndependentPath(path) {
     migrationVerifierDependencies.has(path) || platformDiagnosticTests.has(path) || qualificationModule.test(path);
 }
 
+export function isSiteLayoutPath(path) {
+  return /^src\/app\/\(site\)\/(?:[^/]+\/)*layout\.tsx$/u.test(path);
+}
+
 export function isBroadPlatformIndependentPath(path) {
   // Presentational route layouts and styles still run application CI. The
   // isolated platform programs and container contexts do not consume them.
   return (isApplicationTestIndependentPath(path) && !platformDiagnosticTests.has(path) &&
     !["ops/platform/host/frontend_transfer.py", "ops/platform/host/frontend_transfer_test.py"].includes(path)) ||
-    /^src\/app\/\(site\)\/(?:[^/]+\/)*(?:layout\.tsx|[^/]+\.module\.css)$/u.test(path);
+    isSiteLayoutPath(path) || /^src\/app\/\(site\)\/(?:[^/]+\/)*[^/]+\.module\.css$/u.test(path);
 }
 
 export function isRollbackHarnessPath(path) {

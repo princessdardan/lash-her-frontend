@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -81,6 +82,10 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
     assert.equal(step.if, "${{ " + guard + " }}", step.name ?? step.uses ?? step.run);
   }
   const gate = ci.jobs.browser.steps.find(step => step.name === "Require expected CI dependency results");
+  const scope = ci.jobs["application-scope"].steps.find(step => step.id === "scope");
+  assert.match(scope.run, /application --presentation-preflight/u);
+  assert.match(scope.run, /npm ci --ignore-scripts --prefix tools\/api-contract-toolchain/u);
+  assert.equal(scope.if, "steps.documentation-scope.outputs.documentation_only != 'true'");
   assert.equal(ci.jobs["application-scope"].outputs.required,
     "${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.changed }}");
   assert.equal(ci.jobs["application-scope"].outputs.build_required,
@@ -357,4 +362,81 @@ test("image qualification follows the changed inputs and full release dispatch",
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test("only compiler-proven standalone JSX comments suppress application workloads", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "ci-presentation-scope-"));
+  const location = "src/app/(site)/layout.tsx";
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const put = (file, bytes) => {
+    mkdirSync(dirname(join(cwd,file)), {recursive:true});
+    writeFileSync(join(cwd,file),bytes);
+  };
+  const commit = (file, bytes) => {
+    put(file,bytes);
+    git("add", "--", file);
+    git("-c","user.name=CI Test","-c","user.email=ci@example.invalid","-c","commit.gpgsign=false",
+      "-c","core.hooksPath=/dev/null","commit","-qm","Test exact presentation source");
+    return git("rev-parse","HEAD");
+  };
+  const layout = comment => [
+    "export default function Layout() { return (<>",
+    "  {/* " + comment + " */}",
+    "  <a href='#main-content'>Skip to main content</a>",
+    "</>); }\n",
+  ].join("\n");
+  const local = join(cwd,"scripts/ci-image-inputs.mjs");
+  const eventPath=join(cwd,"event.json"), output=join(cwd,"output");
+  const scope = (type,event,{compiler=true,preflight=false}={}) => {
+    writeFileSync(eventPath,JSON.stringify(event));
+    writeFileSync(output,"");
+    const result=execFileSync(process.execPath,[local,"application",...(preflight?["--presentation-preflight"]:[])],{
+      cwd,encoding:"utf8",env:{...process.env,GITHUB_EVENT_NAME:type,GITHUB_EVENT_PATH:eventPath,GITHUB_OUTPUT:output,
+        CI_PRESENTATION_COMPILER_READY:String(compiler)},
+    });
+    return preflight ? result.trim() : Object.fromEntries(readFileSync(output,"utf8").trim().split("\n").map(row=>row.split("=")));
+  };
+  const pr=(base,head)=>({pull_request:{base:{sha:base},head:{sha:head}}});
+  try {
+    git("init","-q");
+    for(const name of ["ci-image-inputs.mjs","ci-application-scope.mjs","release-qualification/presentation-comments.mjs"]){
+      put("scripts/"+name,readFileSync(new URL("./"+name,import.meta.url)));
+    }
+    const modules=join(cwd,"tools/api-contract-toolchain/node_modules");
+    const require=createRequire(import.meta.url);
+    mkdirSync(modules,{recursive:true});
+    symlinkSync(dirname(require.resolve("typescript/package.json")),join(modules,"typescript"),"dir");
+    const base=commit(location,layout("Original clarification."));
+    const inert=commit(location,layout("Revised clarification."));
+    const eligible=pr(base,inert);
+    const lightweight={changed:"false",build_changed:"false",broad_platform:"false",owned_migration:"false",rollback_inputs:"false"};
+    assert.equal(scope("pull_request",eligible,{preflight:true}),"true");
+    assert.deepEqual(scope("pull_request",eligible),lightweight);
+    assert.deepEqual(scope("push",{before:base,after:inert,ref:"refs/heads/main"}),lightweight);
+    assert.equal(scope("pull_request",eligible,{compiler:false}).changed,"true");
+    assert.equal(scope("workflow_dispatch",{}).changed,"true");
+    for (const directive of ["@ts-expect-error", "@ts-ignore", "@jsxImportSource test", "eslint-disable", "eslint-enable",
+      "global demo", "prettier-ignore", "istanbul ignore next", "#__PURE__"]) {
+      git("checkout", "--detach", inert);
+      const withDirective = commit(location, layout(directive));
+      assert.equal(scope("pull_request",pr(inert,withDirective)).changed,"true",directive);
+      const removed = commit(location, layout("Ordinary explanatory comment."));
+      assert.equal(scope("pull_request",pr(withDirective,removed)).changed,"true",directive);
+    }
+    git("checkout", "--detach", inert);
+    const rendered=commit(location,layout("Another clarification.").replace("#main-content","#different"));
+    assert.equal(scope("pull_request",pr(inert,rendered)).changed,"true");
+    assert.equal(scope("pull_request",eligible).changed,"true");
+    git("checkout","--detach",inert);
+    const mixed=commit("src/lib/private-db/schema.ts","// Database change\n");
+    assert.equal(scope("pull_request",pr(base,mixed),{preflight:true}),"false");
+    assert.equal(scope("pull_request",pr(base,mixed)).owned_migration,"true");
+    git("checkout","--detach",base);
+    const mode=commit(location,layout("Alternate clarification."));
+    git("update-index","--chmod=+x",location);
+    git("-c","user.name=CI Test","-c","user.email=ci@example.invalid","-c","commit.gpgsign=false","commit","-qm","Change mode");
+    const executable=git("rev-parse","HEAD");
+    assert.equal(scope("pull_request",pr(mode,executable),{preflight:true}),"false");
+    assert.equal(scope("pull_request",pr(base,executable)).changed,"true");
+  } finally {rmSync(cwd,{recursive:true,force:true});}
 });

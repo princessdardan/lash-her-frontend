@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
-import { frontendNonInputs, isApplicationTestIndependentPath, isBroadPlatformIndependentPath, isMigrationVerifierDependency, isRollbackHarnessPath } from "./ci-application-scope.mjs";
+import { frontendNonInputs, isApplicationTestIndependentPath, isBroadPlatformIndependentPath, isMigrationVerifierDependency, isRollbackHarnessPath, isSiteLayoutPath } from "./ci-application-scope.mjs";
 
 const workflowPath = ".github/workflows/ci.yml";
 const jobNames = { frontend: "frontend-operator-migrations", gateway: "gateway-and-platform", application: "application checks" };
@@ -85,15 +85,45 @@ function imageConfiguration(target, revision) {
   }) };
 }
 
-function applicationScope(eventName, event) {
+function presentationCandidate(eventName, event, diff) {
+  if (!diff?.paths.length || diff.paths.length > 16 || !diff.paths.every(isSiteLayoutPath)) return false;
+  try {
+    const parent = eventName === "pull_request" ? event.pull_request.base.sha : git("rev-parse", diff.head + "^").trim();
+    return parent === diff.start && git("rev-parse", "HEAD").trim() === diff.head &&
+      diff.paths.every(path => [diff.start, diff.head].every(revision =>
+        git("--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", revision, "--", path).startsWith("100644 blob ")));
+  } catch {
+    return false;
+  }
+}
+
+async function verifiedPresentationComments(diff) {
+  try {
+    const compiler = createRequire(new URL("../tools/api-contract-toolchain/package.json", import.meta.url))("./node_modules/typescript");
+    if (compiler.version !== "5.9.3") return false;
+    const { omitStandaloneJsxComments } = await import("./release-qualification/presentation-comments.mjs");
+    const normalized = (revision, path) => omitStandaloneJsxComments(compiler, path,
+      execFileSync("git", ["--no-replace-objects", "show", revision + ":" + path], {
+        encoding: "utf8", timeout: 10_000, maxBuffer: 262_144, stdio: ["ignore", "pipe", "pipe"],
+      }), { ordinaryOnly: true });
+    return diff.paths.every(path => normalized(diff.start, path) === normalized(diff.head, path));
+  } catch {
+    return false;
+  }
+}
+
+async function applicationScope(eventName, event, preflight) {
   const full = reason => ({ reason, build: true, platform: true, ownedMigration: true, rollback: true });
-  if (eventName === "workflow_dispatch") return full("Explicit release qualification");
+  if (eventName === "workflow_dispatch") return preflight ? false : full("Explicit release qualification");
   if (eventName !== "pull_request" &&
       !(eventName === "push" && ["refs/heads/main", "refs/heads/staging"].includes(event?.ref) &&
-        event.forced !== true && event.deleted !== true)) return full("Application scope unavailable");
+        event.forced !== true && event.deleted !== true)) return preflight ? false : full("Application scope unavailable");
   const diff = changedPaths(eventName, event);
+  const candidate = presentationCandidate(eventName, event, diff);
+  if (preflight) return candidate;
   if (!diff?.paths.length) return full("Change range unavailable");
-  const application = !diff.paths.every(isApplicationTestIndependentPath);
+  const verifiedComments = candidate && process.env.CI_PRESENTATION_COMPILER_READY === "true" && await verifiedPresentationComments(diff);
+  const application = !verifiedComments && !diff.paths.every(isApplicationTestIndependentPath);
   const platform = !diff.paths.every(isBroadPlatformIndependentPath);
   return {
     reason: application ? "Application inputs cannot be excluded" : null,
@@ -101,6 +131,7 @@ function applicationScope(eventName, event) {
     platform,
     ownedMigration: platform || diff.paths.some(isMigrationVerifierDependency),
     rollback: diff.paths.some(isRollbackHarnessPath),
+    verifiedComments,
   };
 }
 
@@ -129,11 +160,17 @@ const target = process.argv[2];
 if (!Object.hasOwn(jobNames, target)) throw new Error("Expected frontend, gateway or application target");
 const eventName = process.env.GITHUB_EVENT_NAME;
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-const scope = target === "application" ? applicationScope(eventName, event) : undefined;
-const reason = scope ? scope.reason : qualificationReason(target, eventName, event, process.argv[3] === "--preflight");
-const build = scope ? `build_changed=${scope.build}\nbroad_platform=${scope.platform}\nowned_migration=${scope.ownedMigration}\nrollback_inputs=${scope.rollback}\n` : "";
-appendFileSync(process.env.GITHUB_OUTPUT, `changed=${Boolean(reason)}\n${build}`);
-console.log(reason ? `${jobNames[target]}: ${reason}.` : `${jobNames[target]}: skipped because its inputs did not change.`);
-if (scope) console.log(scope.platform
-  ? "Platform fixtures: their inputs cannot be excluded."
-  : "Platform fixtures: skipped because their inputs did not change.");
+if (target === "application" && process.argv[3] === "--presentation-preflight") {
+  console.log(await applicationScope(eventName, event, true));
+} else {
+  const scope = target === "application" ? await applicationScope(eventName, event, false) : undefined;
+  const reason = scope ? scope.reason : qualificationReason(target, eventName, event, process.argv[3] === "--preflight");
+  const build = scope ? `build_changed=${scope.build}\nbroad_platform=${scope.platform}\nowned_migration=${scope.ownedMigration}\nrollback_inputs=${scope.rollback}\n` : "";
+  appendFileSync(process.env.GITHUB_OUTPUT, `changed=${Boolean(reason)}\n${build}`);
+  console.log(scope?.verifiedComments
+    ? "Application checks: the reviewed compiler verified standalone JSX comments only."
+    : reason ? `${jobNames[target]}: ${reason}.` : `${jobNames[target]}: skipped because its inputs did not change.`);
+  if (scope) console.log(scope.platform
+    ? "Platform fixtures: their inputs cannot be excluded."
+    : "Platform fixtures: skipped because their inputs did not change.");
+}
