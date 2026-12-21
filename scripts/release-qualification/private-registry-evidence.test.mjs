@@ -4,8 +4,10 @@ import { ARTIFACT_COMPONENTS, artifactHash } from "../../ops/platform/artifact-b
 import { privateBundleLayer, privateQualificationSourceApi, readPublishedPrivateComponent, resolvePrivatePublisher } from "./private-registry-evidence.mjs";
 import { REQUIRED_SOURCE_JOBS, SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, privateSourceTuple } from "../../ops/platform/source-policy.mjs";
 
+import { selectNotificationSource } from "../deployable-revision.mjs";
 import { verifyAutomaticFrontendPublisher } from "./automatic-frontend-publisher.mjs";
 import { automaticQualificationContext, resolveAutomaticRelease } from "./automatic-private-release.mjs";
+import { verifyCompletedPrivateQualification } from "./private-candidate-qualification.mjs";
 
 const commit = "a".repeat(40), runId = "123", owner = { login: "princessdardan", id: 8996309 };
 const bytes = value => Buffer.from(JSON.stringify(value));
@@ -411,6 +413,21 @@ test("the public automatic publisher checks the first successful upstream CI and
   f.mainRun.conclusion = "success";
   f.producer.run_attempt = 2;
   await assert.rejects(run());
+  const docs = "9".repeat(40);
+  const projection = addDocumentationHead(f, "frontend", docs);
+  f.producer.run_attempt = 1;
+  f.producer.head_sha = docs;
+  environment.GITHUB_SHA = environment.GITHUB_WORKFLOW_SHA = docs;
+  environment.ALLOW_DOCUMENTATION_DEFERRAL = "true";
+  assert.equal((await run()).commit, f.rev.frontend);
+  payload.workflow_run.head_sha = docs;
+  assert.equal(await run(), null);
+  delete environment.ALLOW_DOCUMENTATION_DEFERRAL;
+  await assert.rejects(run());
+  payload.workflow_run.head_sha = f.rev.frontend;
+  projection.merge.commit.verification.verified = false;
+  await assert.rejects(run());
+
 });
 
 
@@ -457,4 +474,124 @@ test("automatic resolver only accepts a fully verified reuse path for the gatewa
   const partial = automaticFixture();
   adopt(partial).find(step => step.name === "Attest the gateway reuse selection").conclusion = "skipped";
   await assert.rejects(resolveReuse(partial));
+});
+
+function addDocumentationHead(f, service, revision) {
+  const selected = f.rev[service], root = "/repos/" + SOURCE_REPOSITORIES[service];
+  const repo = f.routes[root];
+  const object = f.routes[root + "/commits/" + selected];
+  const [parent] = object.parents;
+  const docsParent = service === "course" ? "e".repeat(40) : "f".repeat(40);
+  const names = { older: "1".repeat(40), runtime: "2".repeat(40), docs: "3".repeat(40) };
+  const originalParents = structuredClone(object.parents);
+  object.commit.tree = { sha: names.runtime };
+  const merge = { ...structuredClone(object), sha: revision, parents: [{ sha: selected }, { sha: docsParent }] };
+  merge.commit.tree = { sha: names.docs };
+  const pr = { number: 55, merge_commit_sha: revision, state: "closed", merged: true, draft: false,
+    merged_by: owner, base: { ref: "main", sha: selected, repo }, head: { ref: "codex/docs", sha: docsParent, repo },
+    merged_at: "2026-12-18T10:20:00Z", closed_at: "2026-12-18T10:20:00Z" };
+  const tree = (sha, readme, runtime) => ({ sha, truncated: false, tree: [
+    { path: "README.md", type: "blob", mode: "100644", sha: readme },
+    { path: "runtime.mjs", type: "blob", mode: "100644", sha: runtime },
+  ] });
+  Object.assign(f.routes, {
+    [root + "/branches/main"]: { name: "main", protected: true, commit: { sha: revision } },
+    [root + "/commits/" + revision]: merge,
+    [root + "/commits/" + parent.sha]: { ...parent, commit: { tree: { sha: names.older } }, parents: [] },
+    [root + "/commits/" + revision + "/pulls?per_page=100"]: [pr],
+    [root + "/pulls/55"]: pr,
+    [root + "/git/trees/" + names.older]: tree(names.older, "5".repeat(40), "6".repeat(40)),
+    [root + "/git/trees/" + names.runtime]: tree(names.runtime, "5".repeat(40), "7".repeat(40)),
+    [root + "/git/trees/" + names.docs]: tree(names.docs, "8".repeat(40), "7".repeat(40)),
+  });
+  assert.deepEqual(object.parents, originalParents);
+  return { root, merge, pr, tree: f.routes[root + "/git/trees/" + names.docs] };
+}
+
+test("all three notifications preserve exact source and signer bindings across a signed documentation overlap", async () => {
+  const f = automaticFixture();
+  const frontDocs = "9".repeat(40), courseDocs = "8".repeat(40), communityDocs = "7".repeat(40);
+  const frontend = addDocumentationHead(f, "frontend", frontDocs);
+  const course = addDocumentationHead(f, "course", courseDocs);
+  const community = addDocumentationHead(f, "community", communityDocs);
+  const route = (rev) => frontend.root + `/actions/workflows/frontend-release-images.yml/runs?event=workflow_run&branch=main&head_sha=${rev}&per_page=100`;
+  f.routes[route(f.rev.frontend)] = {total_count: 0, workflow_runs: []};
+  f.routes[route(frontDocs)] = {total_count: 1, workflow_runs: [f.producer]};
+  f.producer.head_sha = frontDocs;
+  for (const job of f.producerJobs) job.head_sha = frontDocs;
+  const results = [];
+  for (const [index, service] of ["frontend", "course", "community", "frontend"].entries()) {
+    const id = String(990 + index);
+    const { env, payload } = f.hint(service, id, index === 3 ? "owner-redelivery" : "automatic");
+    env.GITHUB_SHA = env.GITHUB_WORKFLOW_SHA = courseDocs;
+    f.routes[course.root + "/actions/runs/" + id].head_sha = courseDocs;
+    if (service !== "course") {
+      const notificationRoot = service === "frontend" ? frontend.root : community.root;
+      f.routes[notificationRoot + "/actions/runs/" + payload.inputs.hint_notification_run].head_sha =
+        service === "frontend" ? frontDocs : communityDocs;
+    }
+    const context = automaticQualificationContext(env, payload);
+    const result = await resolveAutomaticRelease(f.api, context);
+    assert.deepEqual(result.revisions, f.rev);
+    assert.equal(result.qualificationWorkflow.commit, courseDocs);
+    assert.equal(result.qualificationWorkflow.sourceCommit, f.rev.course);
+    assert.equal(result.frontendWorkflow.commit, frontDocs);
+    assert.equal(result.frontendWorkflow.sourceCommit, f.rev.frontend);
+    assert.equal(result.frontendWorkflow.runId, "352");
+    results.push(result.tuple);
+    if (service === "course") {
+      assert.equal(result.qualificationWorkflow.trigger.commit, f.rev.course);
+      const complete = f.routes[course.root + "/actions/runs/" + id];
+      Object.assign(complete, {status: "completed", conclusion: "success", updated_at: "2026-12-18T10:25:00Z"});
+      const rows = [
+        ["resolve-automatic-tuple", []],
+        ["qualify-private-release", ["Revalidate the six native runtime scans", "Run the isolated application and migration checks"]],
+        ["sign-private-release", ["Sign and verify the private six-image candidate", "Seal the private staging delivery",
+          "Record automatic candidate completion"]],
+      ];
+      const jobs = rows.map(([name, names]) => ({name, run_id: Number(id), run_attempt: 1, head_sha: courseDocs,
+        status: "completed", conclusion: "success", steps: names.map(name => ({name, status: "completed", conclusion: "success"}))}));
+      f.routes[course.root + "/actions/runs/" + id + "/attempts/1/jobs?per_page=20"] = {total_count: jobs.length, jobs};
+      const at = Date.parse("2026-12-18T10:30:00Z");
+      const verified = await verifyCompletedPrivateQualification(f.api, result.qualificationWorkflow, at, {allowAutomatic: true});
+      assert.equal(verified.runId, id);
+      await assert.rejects(verifyCompletedPrivateQualification(f.api,
+        {...result.qualificationWorkflow, commit: "4".repeat(40)}, at, {allowAutomatic: true}));
+      Object.assign(complete, {status: "in_progress", conclusion: null});
+      const pending = f.routes[course.root + `/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=${f.rev.course}&per_page=2`].workflow_runs[0];
+      pending.status = "in_progress";
+      assert.equal(await resolveAutomaticRelease(f.api, context), null);
+      pending.status = "completed";
+      pending.conclusion = "failure";
+      await assert.rejects(resolveAutomaticRelease(f.api, context));
+      pending.conclusion = "success";
+    }
+  }
+  assert.deepEqual([...new Set(results)], [privateSourceTuple(f.rev)]);
+  const { env, payload } = f.hint("course", "999");
+  env.GITHUB_SHA = env.GITHUB_WORKFLOW_SHA = courseDocs;
+  f.routes[course.root + "/actions/runs/999"].head_sha = courseDocs;
+  community.tree.tree.find(entry => entry.path === "runtime.mjs").sha = "9".repeat(40);
+  await assert.rejects(resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload)),
+    /workflows\/ci\.yml\/runs\?event=push/u);
+});
+
+test("notifiers keep their existing read scope and defer stale or inert upstreams", async () => {
+  const f = automaticFixture();
+  const docs = "9".repeat(40);
+  for (const service of ["frontend", "community"]) {
+    const fixture = addDocumentationHead(f, service, docs);
+    const hintApi = path => {
+      assert.doesNotMatch(path, /\/pulls(?:\?|\/)/u);
+      return f.api(path);
+    };
+    const env = {GITHUB_SHA: docs, GITHUB_REPOSITORY: SOURCE_REPOSITORIES[service], GITHUB_EVENT_NAME: "workflow_run"};
+    const accepted = await selectNotificationSource(hintApi, {...env, UPSTREAM_REVISION: f.rev[service]});
+    assert.equal(accepted.revision, f.rev[service]);
+    assert.equal(accepted.carriers.includes(docs), service === "frontend");
+    assert.equal(await selectNotificationSource(hintApi, {...env, UPSTREAM_REVISION: base}), null);
+    assert.equal(await selectNotificationSource(hintApi, {...env, GITHUB_EVENT_NAME: "workflow_dispatch", REQUESTED_REVISION: base}), null);
+    fixture.merge.commit.verification.verified = false;
+    await assert.rejects(selectNotificationSource(hintApi, {...env, UPSTREAM_REVISION: f.rev[service]}));
+  }
 });

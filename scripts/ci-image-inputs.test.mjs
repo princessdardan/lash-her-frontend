@@ -15,11 +15,19 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   const ci = parse(workflow);
   assert.deepEqual(ci.on.push.branches, ["main", "staging"]);
   assert(Object.hasOwn(ci.on, "workflow_dispatch"));
+  const notDocs = "needs.application-scope.outputs.documentation_only != 'true'";
+  assert.equal(ci.concurrency.group, "ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}");
+  assert.equal(ci.concurrency["cancel-in-progress"], true);
+  assert.equal(ci.jobs["application-scope"].outputs.documentation_only,
+    "${{ steps.documentation-scope.outputs.documentation_only }}");
+  for (const job of ["quality-and-unit", "database", "audit", "build", "browser-tests"]) {
+    assert.equal(ci.jobs[job].if, "${{ " + notDocs + " }}");
+  }
   for (const name of ["frontend-operator-migrations", "gateway-and-platform"]) {
-    assert.equal(ci.jobs[name].if, "${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}");
+    assert.equal(ci.jobs[name].if, "${{ " + notDocs + " && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}");
     assert(ci.jobs.browser.needs.includes(name));
   }
-  assert.equal(ci.jobs.browser.if, "${{ !cancelled() }}");
+  assert.equal(ci.jobs.browser.if, "${{ !cancelled() && " + notDocs + " }}");
   const steps = ci.jobs["frontend-operator-migrations"].steps;
   const preflight = steps.findIndex(step => step.id === "image-preflight");
   const install = steps.findIndex(step => step.run === "npm ci");
@@ -37,7 +45,7 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   const image = "steps.image-inputs.outputs.changed == 'true'";
   const rehearsal = ci.jobs["quality-and-unit"].steps.find(step => step.run === "python3 ops/platform/host/frontend_transfer_test.py --pull");
   assert.equal(rehearsal.if, "${{ " + broad + " }}");
-  assert.equal(ci.jobs["quality-and-unit"].if, undefined);
+  assert.equal(ci.jobs["quality-and-unit"].if, "${{ " + notDocs + " }}");
   for (const name of ["Qualify Phase 2 roles, release failure and certification scopes on owned PostgreSQL 18",
     "Prepare the reviewed P2 source for owned HTTP fixtures",
     "Exercise exact identity, recovery, lifecycle and interrupted-restoration fixtures on owned PostgreSQL 18",
@@ -67,7 +75,7 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
     "${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.broad_platform }}");
   assert.equal(gate.env.EXPECTED_PLATFORM_RESULT, "${{ github.event_name == 'pull_request' && 'skipped' || 'success' }}");
   assert.equal(ci.jobs.build.needs, "application-scope");
-  assert.equal(ci.jobs.build.if, undefined);
+  assert.equal(ci.jobs.build.if, "${{ " + notDocs + " }}");
   const [buildDecision, ...buildSteps] = ci.jobs.build.steps;
   assert.equal(buildDecision.if, "${{ env.APPLICATION_BUILD_REQUIRED == 'false' }}");
   assert.match(buildDecision.run, /was skipped.*GITHUB_STEP_SUMMARY/u);
@@ -78,7 +86,7 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   for (const name of ["database", "browser-tests"]) {
     const job = ci.jobs[name];
     assert.equal(job.needs, "application-scope");
-    assert.equal(job.if, undefined);
+    assert.equal(job.if, "${{ " + notDocs + " }}");
     const browserScope = "needs.application-scope.outputs.required != 'false'";
     const databaseScope = "(github.event_name == 'push' && github.ref == 'refs/heads/staging') || " + browserScope;
     const scope = name === "database" ? databaseScope : browserScope;

@@ -8,7 +8,9 @@ import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { gatewayBundleOrigin, gatewayReuseBinding } from "./gateway-reuse-binding.mjs";
 import { readSignedGatewaySelection, verifyOriginalGatewayRun } from "./select-gateway-reuse.mjs";
 import { verifyFrontendImageIndexEvidence } from "./private-image-evidence.mjs";
-import { isGithubId, isRevision, PRIVATE_FRONTEND_WORKFLOW, SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
+import { SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
+
+import { frontendProducerWorkflow } from "./automatic-private-release.mjs";
 
 const ociIndex = "application/vnd.oci.image.index.v1+json";
 const ociManifest = "application/vnd.oci.image.manifest.v1+json";
@@ -64,10 +66,7 @@ export function readPublicFrontendBundles({ component, index, fetch }) {
 export async function collectFrontendReleaseEvidence({ workflow, evidence, trust, gatewayReused = false, root, api }) {
   if (gatewayReused) assert.equal(workflow.event, "workflow_run");
   const repository = SOURCE_REPOSITORIES.frontend;
-  assert.deepEqual(workflow, { repository, path: PRIVATE_FRONTEND_WORKFLOW, ref: "refs/heads/main",
-    commit: workflow.commit, runId: workflow.runId, attempt: "1",
-    ...(workflow.event === "workflow_run" ? { event: "workflow_run" } : {}) });
-  assert.ok(isRevision(workflow.commit) && isGithubId(workflow.runId));
+  assert.deepEqual(workflow, frontendProducerWorkflow(workflow.commit, workflow.runId, workflow.event, workflow.sourceCommit));
   const directory = mkdtempSync(join(tmpdir(), "frontend-release-attestations-"));
   try {
     const records = [];
@@ -83,7 +82,7 @@ export async function collectFrontendReleaseEvidence({ workflow, evidence, trust
       for (const bundle of readPublicFrontendBundles({ component, index, fetch })) {
         try {
           const producer = reused ? gatewayBundleOrigin(bundle) : workflow;
-          const binding = reused ? gatewayReuseBinding(root, workflow.commit, producer) : null;
+          const binding = reused ? gatewayReuseBinding(root, workflow.sourceCommit ?? workflow.commit, producer) : null;
           const verification = verifyFrontendImageIndexEvidence({ component, workflow: producer, index, bundle, digest, trust });
           let selection;
           if (reused) {
@@ -95,7 +94,7 @@ export async function collectFrontendReleaseEvidence({ workflow, evidence, trust
       }
       assert.equal(signed.length, 1, "Exactly one verified frontend producer invocation required");
       const [{ producer, binding, bundle, verification, selection }] = signed;
-      const buildkit = readPrivateBuildkitEvidence(index, { repository, kind: component.local, commit: producer.commit },
+      const buildkit = readPrivateBuildkitEvidence(index, { repository, kind: component.local, commit: producer.sourceCommit ?? producer.commit },
         digest => fetch("manifest", `${image}@${digest}`), digest => fetch("blob", `${image}@${digest}`));
       assert.deepEqual(fetch("manifest", tag), index);
       records.push({ component, reference, files: { index, "buildkit-manifest": buildkit.manifest,

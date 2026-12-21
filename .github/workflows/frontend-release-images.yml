@@ -31,7 +31,7 @@ jobs:
        (vars.FRONTEND_RELEASE_AUTO_ENABLED == 'true' && github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.path == '.github/workflows/ci.yml' &&
-        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.repository.id == 1114139712 &&
         github.event.workflow_run.head_repository.id == 1114139712))
     strategy:
@@ -70,12 +70,21 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Verify signed frontend main and exact successful CI
+        id: authority
         if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
+          ALLOW_DOCUMENTATION_DEFERRAL: 'true'
         run: node scripts/release-qualification/automatic-frontend-publisher.mjs
+      - name: Check out the verified deployable source
+        if: steps.authority.outputs.revision != '' && steps.authority.outputs.revision != github.sha
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ steps.authority.outputs.revision }}
+          persist-credentials: false
+          fetch-depth: ${{ fromJSON(matrix.component == 'gateway' && '33' || '1') }}
       - name: Install the locked migration verifier dependencies
-        if: github.event_name == 'workflow_run'
+        if: steps.authority.outputs.revision != '' && github.event_name == 'workflow_run'
         run: |
           test ! -e node_modules && test ! -L node_modules
           verifier=$(mktemp -d "$RUNNER_TEMP/frontend-release-verifier.XXXXXXXX")
@@ -85,18 +94,21 @@ jobs:
           node --input-type=module -e 'await import("./scripts/release-qualification/tested-frontend-image.mjs"); await import("./scripts/release-qualification/select-gateway-reuse.mjs");'
       - name: Select the exact upstream tested OCI archive
         id: source-image
-        if: github.event_name == 'workflow_run'
+        if: steps.authority.outputs.revision != '' && github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-qualification/tested-frontend-image.mjs plan "$COMPONENT"
       - name: Enable attested local image storage
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         uses: docker/setup-docker-action@7ec28a010822b4626af4874f9448a4b05ac6f3e5
         with:
           version: v29.4.0
           daemon-config: |
             {"features":{"containerd-snapshotter":true}}
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
       - name: Select the reviewed shared Node runtime
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         id: shared-node
         env:
           RECIPE: ${{ matrix.recipe }}
@@ -104,13 +116,13 @@ jobs:
       - name: Select a previously signed gateway with unchanged inputs
         id: reuse
         if: >-
-          github.event_name == 'workflow_run' && matrix.component == 'gateway' &&
+          steps.authority.outputs.revision != '' && github.event_name == 'workflow_run' && matrix.component == 'gateway' &&
           env.FRONTEND_GATEWAY_REUSE_ENABLED == 'true' && steps.source-image.outputs.id == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-qualification/select-gateway-reuse.mjs
       - name: Load the verified historical gateway index
-        if: steps.reuse.outputs.digest != ''
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.reuse.outputs.digest != '')
         env:
           DIGEST: ${{ steps.reuse.outputs.digest }}
         run: |
@@ -119,15 +131,15 @@ jobs:
           docker image tag "$IMAGE@$DIGEST" "$LOCAL_IMAGE"
           test "$(docker image inspect --format '{{.Descriptor.digest}}' "$LOCAL_IMAGE")" = "$DIGEST"
       - name: Build the public source without publishing
-        if: steps.source-image.outputs.id == '' && steps.reuse.outputs.digest == ''
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.source-image.outputs.id == '' && steps.reuse.outputs.digest == '')
         id: image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
-          context: https://github.com/princessdardan/lash-her-frontend.git#${{ github.sha }}${{ matrix.component == 'gateway' && ':ops/gateway' || '' }}
+          context: https://github.com/princessdardan/lash-her-frontend.git#${{ steps.authority.outputs.revision || github.sha }}${{ matrix.component == 'gateway' && ':ops/gateway' || '' }}
           file: ${{ matrix.component == 'gateway' && 'Dockerfile' || matrix.recipe }}
           platforms: linux/amd64
           build-contexts: ${{ steps.shared-node.outputs.context }}
-          build-args: ${{ matrix.component == 'frontend-migration' && format('FRONTEND_SOURCE_COMMIT={0}', github.sha) || '' }}
+          build-args: ${{ matrix.component == 'frontend-migration' && format('FRONTEND_SOURCE_COMMIT={0}', steps.authority.outputs.revision || github.sha) || '' }}
           load: true
           push: false
           sbom: true
@@ -136,14 +148,15 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/princessdardan/lash-her-frontend
             com.lashher.source.repository=https://github.com/princessdardan/lash-her-frontend.git
-            com.lashher.source.revision=${{ github.sha }}
+            com.lashher.source.revision=${{ steps.authority.outputs.revision || github.sha }}
           cache-from: type=gha,scope=frontend-release-${{ matrix.component }}
           cache-to: type=local,dest=${{ runner.temp }}/frontend-release-reference,mode=max
       - name: Restore the exact tested OCI archive
         id: tested
-        if: steps.source-image.outputs.id != ''
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.source-image.outputs.id != '')
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_REVISION: ${{ steps.authority.outputs.revision }}
           ARCHIVE_ID: ${{ steps.source-image.outputs.id }}
           ARCHIVE_SHA256: ${{ steps.source-image.outputs.checksum }}
           ARCHIVE_BYTES: ${{ steps.source-image.outputs.bytes }}
@@ -163,6 +176,7 @@ jobs:
           test "$(docker image inspect --format '{{.Descriptor.digest}}' "$LOCAL_IMAGE")" = "$digest"
           echo "digest=$digest" >>"$GITHUB_OUTPUT"
       - name: Retain the unfiltered runtime scan locally
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           version: v0.76.1
@@ -173,9 +187,11 @@ jobs:
         env:
           TRIVY_LIST_ALL_PKGS: 'true'
       - name: Verify the native runtime and enforce HIGH/CRITICAL scan
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         env:
+          SOURCE_REVISION: ${{ steps.authority.outputs.revision || github.sha }}
           EXISTING_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest }}
-          PRODUCER_REVISION: ${{ steps.reuse.outputs.source || github.sha }}
+          PRODUCER_REVISION: ${{ steps.reuse.outputs.source || steps.authority.outputs.revision || github.sha }}
           NATIVE_KIND: ${{ matrix.native }}
           FRONTEND_RUNTIME_IMAGE: ${{ matrix.native }}
           EXPECTED_DIGEST: ${{ steps.tested.outputs.digest || steps.reuse.outputs.digest || steps.image.outputs.digest }}
@@ -183,19 +199,21 @@ jobs:
         run: |
           reference_cache="$RUNNER_TEMP/frontend-release-reference"
           if [[ -n "$EXISTING_DIGEST" ]]; then reference_cache=--no-reference-cache; fi
-          bash ops/platform/qualify-isolated-runtime.sh "$NATIVE_KIND" "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$reference_cache" \
+          bash ops/platform/qualify-isolated-runtime.sh "$NATIVE_KIND" "$GITHUB_WORKSPACE" "$SOURCE_REVISION" "$reference_cache" \
             node ops/gateway/runtime/verify.mjs "$LOCAL_IMAGE" "$RUNNER_TEMP/frontend-release-raw.json" "$RUNNER_TEMP/frontend-release-runtime"
           docker image inspect "$LOCAL_IMAGE" | jq -e --arg digest "$EXPECTED_DIGEST" --arg sha "$PRODUCER_REVISION" '
             length == 1 and .[0].Descriptor.digest == $digest and .[0].Os == "linux" and .[0].Architecture == "amd64" and
             .[0].Config.Labels["com.lashher.source.repository"] == "https://github.com/princessdardan/lash-her-frontend.git" and
             .[0].Config.Labels["com.lashher.source.revision"] == $sha' >/dev/null
       - name: Sign in to the two existing frontend packages
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Publish and verify the exact frontend index
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '')
         env:
           GH_TOKEN: ${{ github.token }}
           REUSED_DIGEST: ${{ steps.reuse.outputs.digest }}
@@ -213,9 +231,10 @@ jobs:
           prefix="ERROR: $tag: "
           [[ "$diagnostic" != *$'\n'* && "$diagnostic" == "$prefix"* ]] || exit 1
           printf '%s\n' "${diagnostic#"$prefix"}" | grep -Eiq '^(manifest unknown(: manifest unknown)?|not found)$'
-          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             node scripts/release-qualification/automatic-frontend-publisher.mjs
+          else
+            test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
           fi
           if [[ -n "$REUSED_DIGEST" ]]; then
             test "$REUSED_DIGEST" = "$EXPECTED_DIGEST"
@@ -229,18 +248,18 @@ jobs:
             test "sha256:$(sha256sum "$RUNNER_TEMP/frontend-readback.json" | cut -d' ' -f1)" = "$EXPECTED_DIGEST"
           done
       - name: Recheck automatic authority before signing
-        if: github.event_name == 'workflow_run'
+        if: steps.authority.outputs.revision != '' && github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-qualification/automatic-frontend-publisher.mjs
       - name: Attest the gateway reuse selection
-        if: steps.reuse.outputs.selection_sha256 != ''
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.reuse.outputs.selection_sha256 != '')
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
           subject-name: gateway-reuse-selection.json
           subject-digest: ${{ steps.reuse.outputs.selection_sha256 }}
       - name: Attest the exact frontend index
-        if: steps.reuse.outputs.digest == ''
+        if: (github.event_name == 'workflow_dispatch' || steps.authority.outputs.revision != '') && (steps.reuse.outputs.digest == '')
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
           subject-name: ${{ env.IMAGE }}

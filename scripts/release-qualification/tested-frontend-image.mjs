@@ -96,7 +96,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       assert.equal(mode, "archive");
       const stat = lstatSync(archive);
       assert.ok(stat.isFile() && stat.size > 0 && stat.size <= maxArchive);
-      const digest = verifyTestedFrontendArchive({ component, commit: env.GITHUB_SHA,
+      const digest = verifyTestedFrontendArchive({ component, commit: env.SOURCE_REVISION ?? env.GITHUB_SHA,
         read: (name, maximum) => execFileSync("tar", ["-xOf", archive, name],
           { maxBuffer: maximum, timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] }) });
       process.stdout.write(digest + "\n");

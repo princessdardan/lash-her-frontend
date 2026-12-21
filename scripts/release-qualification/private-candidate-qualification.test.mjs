@@ -87,7 +87,11 @@ test("the frontend publisher is disabled by default and builds only the two publ
   }
   assert.match(job.steps.find(step => step.id === "image").if, /source-image\.outputs\.id == ''/u);
   const verifier = job.steps.find(step => step.name === "Install the locked migration verifier dependencies");
-  assert.equal(verifier.if, "github.event_name == 'workflow_run'");
+  assert.equal(verifier.if, "steps.authority.outputs.revision != '' && github.event_name == 'workflow_run'");
+  assert.equal(job.steps.find(step => step.id === "authority").env.ALLOW_DOCUMENTATION_DEFERRAL, "true");
+  for (const step of job.steps.slice(names.indexOf("Verify signed frontend main and exact successful CI") + 1)) {
+    assert.match(step.if, /steps\.authority\.outputs\.revision != ''/u);
+  }
   assert.ok(verifier.run.includes('cp ops/platform/frontend-migration-deps/package{,-lock}.json'));
   assert.ok(verifier.run.includes('npm ci --prefix "$verifier" --ignore-scripts'));
   assert.ok(verifier.run.includes('import("./scripts/release-qualification/tested-frontend-image.mjs")'));

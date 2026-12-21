@@ -56,7 +56,10 @@ function profiledCandidateCarriers(value) {
 function hasPrivateCandidateAuthority(value) {
   const workflow = value.qualificationWorkflow, approval = value.sourceApproval;
   if (!(workflow?.repository === SOURCE_REPOSITORIES.course && workflow.path === PRIVATE_QUALIFICATION_WORKFLOW &&
-    workflow.ref === "refs/heads/main" && isRevision(workflow.commit) && workflow.commit === value.sources?.course?.commit &&
+    workflow.ref === "refs/heads/main" && isRevision(workflow.commit) &&
+    (workflow.sourceCommit ?? workflow.commit) === value.sources?.course?.commit &&
+    (workflow.sourceCommit === undefined || (workflow.event && isRevision(workflow.sourceCommit) &&
+      workflow.sourceCommit !== workflow.commit)) &&
     isGithubId(workflow.runId) && workflow.attempt === "1" && approval?.runId === workflow.runId && approval.runAttempt === 1 &&
     value.buildWorkflow?.path === PRIVATE_FRONTEND_WORKFLOW)) return false;
   if (approval.mode === PRIVATE_QUALIFICATION_APPROVAL) {
@@ -192,7 +195,10 @@ function validateQualifiedStagingCandidate(value, expectedProfile, offlinePrivat
   if (failures.length) return failures;
   const { buildWorkflow, sourceApproval, integration, approval, migrations, recovery, scheduler, staging } = value;
   if (value.environment !== "staging" || value.contractPhase !== "p2" || buildWorkflow?.repository !== "princessdardan/lash-her-frontend" ||
-      buildWorkflow?.ref !== "refs/heads/main" || buildWorkflow.commit !== value.sources.frontend.commit ||
+      buildWorkflow?.ref !== "refs/heads/main" || !isRevision(buildWorkflow.commit) ||
+      (buildWorkflow.sourceCommit ?? buildWorkflow.commit) !== value.sources.frontend.commit ||
+      (buildWorkflow.sourceCommit !== undefined && (!(offlinePrivate && value.qualificationWorkflow?.event &&
+        buildWorkflow.event === "workflow_run") || buildWorkflow.sourceCommit === buildWorkflow.commit)) ||
       (!(offlinePrivate && Object.hasOwn(value, "qualificationWorkflow")) &&
         (buildWorkflow.runId !== sourceApproval.runId || buildWorkflow.attempt !== String(sourceApproval.runAttempt))) ||
       integration?.state !== "passed" || !digest(integration.reportSha256) || !digest(integration.frontendMigrationRehearsalSha256)) {

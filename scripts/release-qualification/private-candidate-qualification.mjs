@@ -11,6 +11,7 @@ import { readPrivateBuildkitEvidence } from "./private-buildkit-evidence.mjs";
 import { validateOfflineTrustRoots, validatePrivateImageManifest, verifyFrontendImageIndexEvidence,
   verifyGatewaySelectionAttestation, verifyPrivateImageIndexEvidence } from "./private-image-evidence.mjs";
 import { resolvePrivatePublisher } from "./private-registry-evidence.mjs";
+import { requireCurrentDeployableRevision } from "./release-source-authority.mjs";
 import { inspectSourceRevisions } from "../../ops/platform/release-inputs.mjs";
 import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
 import { isRevision, PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL, PRIVATE_QUALIFICATION_APPROVAL,
@@ -55,8 +56,8 @@ export async function verifyCompletedPrivateQualification(api, workflow, now = D
 export async function verifyPrivateQualificationInputs({ api, revisions, frontendWorkflow, qualificationWorkflow, pending = true }) {
   assert.deepEqual(Object.keys(revisions).sort(), Object.keys(SOURCE_REPOSITORIES).sort());
   assert.ok(Object.values(revisions).every(isRevision));
-  assert.equal(frontendWorkflow?.commit, revisions.frontend);
-  assert.equal(qualificationWorkflow?.commit, revisions.course);
+  assert.equal(frontendWorkflow?.sourceCommit ?? frontendWorkflow?.commit, revisions.frontend);
+  if (!qualificationWorkflow.event) assert.equal(qualificationWorkflow.commit, revisions.course);
   if (qualificationWorkflow.event) {
     assert.equal(pending, true);
     const result = await resolveAutomaticRelease(api, qualificationWorkflow);
@@ -65,16 +66,15 @@ export async function verifyPrivateQualificationInputs({ api, revisions, fronten
     assert.deepEqual(result.frontendWorkflow, frontendWorkflow);
     return result;
   }
-  const frontendSources = await inspectSourceRevisions({ branch: "main", revisions, api, frontendOnly: true, automatic: true });
+  const frontendSources = await inspectSourceRevisions({ branch: "main", revisions, api, frontendOnly: true, automatic: true,
+    verifyCurrent: requireCurrentDeployableRevision });
   assert.ok(!frontendWorkflow.event);
   await Promise.all([verifyFrontendProducer(api, frontendWorkflow),
     verifyExactReleaseRun(api, qualificationWorkflow, "course", PRIVATE_QUALIFICATION_WORKFLOW, pending)]);
   const entries = await Promise.all(["course", "community"].map(async service => {
     const commit = revisions[service];
     const authority = await resolvePrivatePublisher({ service, commit, api });
-    const branch = await api(`/repos/${SOURCE_REPOSITORIES[service]}/branches/main`);
-    assert.equal(branch.name, "main");
-    assert.equal(branch.commit?.sha, commit);
+    const branch = await requireCurrentDeployableRevision(api, service, commit);
     assert.equal(typeof branch.protected, "boolean");
     const source = { repository: `https://github.com/${SOURCE_REPOSITORIES[service]}.git`, repositoryId: SOURCE_REPOSITORY_IDS[service],
       commit, branch: "main", branchProtected: branch.protected, requiredChecks: "passed", sourceProtection: "signed-owner-merge-and-ci",
@@ -84,9 +84,7 @@ export async function verifyPrivateQualificationInputs({ api, revisions, fronten
   const apis = Object.fromEntries(entries);
   const sources = { ...frontendSources, course: apis.course.source, community: apis.community.source };
   await Promise.all(Object.entries(sources).map(async ([service, source]) => {
-    const branch = await api(`/repos/${SOURCE_REPOSITORIES[service]}/branches/main`);
-    assert.equal(branch.name, "main");
-    assert.equal(branch.commit?.sha, source.commit);
+    await requireCurrentDeployableRevision(api, service, source.commit);
   }));
   return { sources, frontendWorkflow, qualificationWorkflow,
     producers: { frontend: frontendWorkflow, course: apis.course.workflow, community: apis.community.workflow } };
@@ -102,7 +100,7 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
   const contract = verifySourceCheckouts(sourceRoot, authority.sources, { requirePhase2: true, reviewedRevisions: phase2ContractRevisions });
   const template = JSON.parse(readFileSync(join(root, "ops/platform/release.candidate.json")));
   const releaseId = `p1-${qualificationWorkflow.runId}-1`;
-  const candidate = { ...template, releaseId, sources: authority.sources, buildWorkflow: frontendWorkflow, qualificationWorkflow,
+  const candidate = { ...template, releaseId, sources: authority.sources, buildWorkflow: frontendWorkflow, qualificationWorkflow: authority.qualificationWorkflow,
     contractPhase: "p2", phase2ContractRevisions, phase2ContractManifestSha256: contract.phase2ContractManifestSha256,
     contractManifestSha256: artifactHash(readFileSync(join(root, "contracts/api-integration/v1/manifest.json"))),
     sourceApproval: { ...(qualificationWorkflow.event ? { mode: PRIVATE_AUTOMATIC_QUALIFICATION_APPROVAL,
@@ -128,7 +126,7 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     if (key === "gateway" && authority.gatewayReused) {
       const reuse = JSON.parse(read(component, "reuse-origin"));
       assert.equal(reuse.digest, digest);
-      const binding = gatewayReuseBinding(root, workflow.commit, reuse.workflow);
+      const binding = gatewayReuseBinding(root, candidate.sources.frontend.commit, reuse.workflow);
       assert.deepEqual(reuse.binding, binding);
       const selectionBundle = read(component, "reuse-selection-bundle");
       verifyGatewaySelectionAttestation({ current: workflow, origin: reuse.workflow, digest, binding, trust, bundle: selectionBundle });
@@ -142,7 +140,7 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     const verification = verify({ component, workflow, index, bundle, digest, trust });
     const raw = read(component, "buildkit-manifest");
     const blobs = new Map([[artifactHash(provenance), provenance], [artifactHash(sbom), sbom]]);
-    readPrivateBuildkitEvidence(index, { repository: workflow.repository, commit: workflow.commit,
+    readPrivateBuildkitEvidence(index, { repository: workflow.repository, commit: workflow.sourceCommit ?? workflow.commit,
       kind: service === "frontend" ? local : component.sourceBound ? "migration" : "runtime" }, () => raw, expected => blobs.get(expected));
     // The same independently verified file will be retained with the signed manifest.
     assert.deepEqual(JSON.parse(read(component, "verification")), JSON.parse(verification));
@@ -152,7 +150,7 @@ export async function assemblePrivateQualification({ api, revisions, frontendWor
     assert.ok(runtimeImage.RepoDigests?.includes(image) && isArtifactDigest(runtimeImage.Id));
     candidate.artifacts[key] = { image, scan: "passed", platform: ARTIFACT_PLATFORM, buildMode: reusedGateway ? "reused" : "built",
       ...(reusedGateway ? { reusedGateway } : {}),
-      localImageId: runtimeImage.Id, selectedSourceCommit: candidate.sources[service].commit, producer: { sourceCommit: workflow.commit, workflow },
+      localImageId: runtimeImage.Id, selectedSourceCommit: candidate.sources[service].commit, producer: { sourceCommit: workflow.sourceCommit ?? workflow.commit, workflow },
       sbomSha256: artifactHash(sbom), provenanceSha256: artifactHash(bundle), builderProvenanceSha256: artifactHash(provenance),
       buildInputsSha256: inputHashes[key], verificationSha256: artifactHash(read(component, "verification")),
       runtimeVerificationSha256: artifactHash(runtime) };

@@ -81,7 +81,8 @@ test("an ordinary frontend change preserves gateway inputs, while CI, contracts,
   const selected = git("rev-parse", "HEAD");
   assert.match(gatewayReuseBinding(root, selected, original).inputsSha256, /^sha256:[a-f0-9]{64}$/u);
   assert.throws(() => gatewayReuseBinding(root, selected, originalGatewayWorkflow(selected, "223")));
-  for (const path of [...files, "ops/gateway/routes.json", "ops/gateway/Dockerfile"]) {
+  for (const path of [...files, "scripts/ci-documentation-scope.mjs", "scripts/deployable-revision.mjs",
+    "scripts/frontend-producer-discovery.mjs", "ops/gateway/routes.json", "ops/gateway/Dockerfile"]) {
     write(path, "changed\n");
     assert.throws(() => gatewayReuseBinding(root, selected, original));
     git("add", ".");

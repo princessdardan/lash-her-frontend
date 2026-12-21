@@ -58,9 +58,10 @@ export function validatePrivateImageManifest(candidate) {
   exactRoles(candidate.artifacts);
   const qualification = candidate.qualificationWorkflow;
   assert.deepEqual(candidate.buildWorkflow, { repository: SOURCE_REPOSITORIES.frontend, path: qualification ? PRIVATE_FRONTEND_WORKFLOW : SOURCE_WORKFLOW,
-    ref: githubMain, commit: candidate.sources.frontend.commit, runId: qualification ? candidate.buildWorkflow.runId : candidate.sourceApproval.runId,
+    ref: githubMain, commit: candidate.buildWorkflow.sourceCommit ? candidate.buildWorkflow.commit : candidate.sources.frontend.commit, runId: qualification ? candidate.buildWorkflow.runId : candidate.sourceApproval.runId,
     attempt: qualification ? "1" : String(candidate.sourceApproval.runAttempt),
-    ...(qualification?.event && candidate.buildWorkflow.event === "workflow_run" ? { event: "workflow_run" } : {}) });
+    ...(qualification?.event && candidate.buildWorkflow.event === "workflow_run" ? { event: "workflow_run",
+      ...(candidate.buildWorkflow.sourceCommit === undefined ? {} : { sourceCommit: candidate.sources.frontend.commit }) } : {}) });
   assert.ok(isGithubId(candidate.buildWorkflow.runId) && isGithubId(candidate.buildWorkflow.attempt));
   const release = qualification ?? candidate.buildWorkflow;
   assert.equal(candidate.releaseId, `p1-${release.runId}-${release.attempt}`);

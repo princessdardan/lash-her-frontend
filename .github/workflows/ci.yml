@@ -9,13 +9,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   frontend-operator-migrations:
     needs: application-scope
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.application-scope.outputs.documentation_only != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     env:
@@ -292,7 +292,7 @@ jobs:
           compression-level: 0
   gateway-and-platform:
     needs: application-scope
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.application-scope.outputs.documentation_only != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     env:
@@ -485,6 +485,7 @@ jobs:
   application-scope:
     runs-on: ubuntu-latest
     outputs:
+      documentation_only: ${{ steps.documentation-scope.outputs.documentation_only }}
       required: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.changed }}
       build_required: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.build_changed }}
       broad_platform: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.scope.outputs.broad_platform }}
@@ -496,10 +497,27 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '2' }}
           persist-credentials: false
+      - name: Classify the verified documentation change
+        id: documentation-scope
+        env:
+          DOCUMENTATION_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          directory=$(mktemp -d "$RUNNER_TEMP/ci-documentation-scope.XXXXXXXX")
+          scope="$directory/check.mjs"
+          trap 'rm -f -- "$scope"; rmdir -- "$directory"' EXIT
+          if [[ "$DOCUMENTATION_BASE" =~ ^[a-f0-9]{40}$ ]] &&
+             git --no-replace-objects show "$DOCUMENTATION_BASE:scripts/ci-documentation-scope.mjs" >"$scope" 2>/dev/null; then
+            node "$scope"
+          else
+            printf 'documentation_only=false\n' >> "$GITHUB_OUTPUT"
+            echo "No trusted base scope classifier. Ordinary CI checks apply." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - id: scope
+        if: steps.documentation-scope.outputs.documentation_only != 'true'
         run: node scripts/ci-image-inputs.mjs application
   quality-and-unit:
     needs: application-scope
+    if: ${{ needs.application-scope.outputs.documentation_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -524,7 +542,7 @@ jobs:
           '
       - run: npm run test:staging-release
         if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
-      - run: node --test scripts/ci-image-inputs.test.mjs
+      - run: node --test scripts/ci-image-inputs.test.mjs scripts/ci-documentation-scope.test.mjs
       - name: Verify release controls with synthetic inputs on pull requests
         if: ${{ github.event_name == 'pull_request' && needs.application-scope.outputs.broad_platform != 'false' }}
         run: |
@@ -553,6 +571,7 @@ jobs:
   # even when the database workload is outside the change.
   database:
     needs: application-scope
+    if: ${{ needs.application-scope.outputs.documentation_only != 'true' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -1132,6 +1151,8 @@ jobs:
           '
           node scripts/verify-critical-source-coverage.mjs
   audit:
+    needs: application-scope
+    if: ${{ needs.application-scope.outputs.documentation_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -1147,6 +1168,7 @@ jobs:
       - run: npm run audit:ci
   build:
     needs: application-scope
+    if: ${{ needs.application-scope.outputs.documentation_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       APPLICATION_BUILD_REQUIRED: ${{ needs.application-scope.outputs.build_required != 'false' }}
@@ -1178,6 +1200,7 @@ jobs:
           NEXT_PUBLIC_SANITY_API_VERSION: 2026-03-24
   browser-tests:
     needs: application-scope
+    if: ${{ needs.application-scope.outputs.documentation_only != 'true' }}
     name: browser (${{ matrix.browser }})
     # The locked Playwright 1.59.1 distribution has no Ubuntu 26.04 browsers.
     runs-on: ubuntu-24.04
@@ -1300,7 +1323,7 @@ jobs:
         build,
         browser-tests,
       ]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.application-scope.outputs.documentation_only != 'true' }}
     env:
       BROWSER_TESTS_REQUIRED: ${{ needs.application-scope.outputs.required != 'false' }}
       EXPECTED_BUILD_RESULT: success
