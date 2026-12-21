@@ -55,6 +55,10 @@ test("pull requests skip platform jobs and release CI requires them to pass", ()
   const image = "steps.image-inputs.outputs.changed == 'true'";
   const rehearsal = ci.jobs["quality-and-unit"].steps.find(step => step.run === "python3 ops/platform/host/frontend_transfer_test.py --pull");
   assert.equal(rehearsal.if, "${{ " + broad + " }}");
+  const pullRequestControls = ci.jobs["quality-and-unit"].steps.find(step => step.name === "Verify release controls with synthetic inputs on pull requests");
+  assert.equal(pullRequestControls.if, "${{ github.event_name == 'pull_request' && " + broad + " }}");
+  assert.match(pullRequestControls.run, /npm ci --ignore-scripts --prefix ops\/gateway\nnode --test --test-name-pattern/u);
+  assert.match(pullRequestControls.run, /node --test --test-name-pattern '\^\(actual failing original child reaches\|generated C child diagnostic survives\)'[^\n]*\n\s*ops\/platform\/\{p2-known-ack-interrupted-restoration,prepare-p2-identity-probe-fixtures\}\.test\.mjs/u);
   assert.equal(ci.jobs["quality-and-unit"].if, "${{ " + notDocs + " }}");
   for (const name of ["Qualify Phase 2 roles, release failure and certification scopes on owned PostgreSQL 18",
     "Prepare the reviewed P2 source for owned HTTP fixtures",
@@ -262,6 +266,14 @@ test("image qualification follows the changed inputs and full release dispatch",
     check("pull_request", { pull_request: { base: { sha: style }, head: { sha: authorityFix } } }, [false, false], false, false);
     const uncertain = commit("scripts/release-qualification/unreviewed/config.json", "{}\n");
     check("pull_request", { pull_request: { base: { sha: style }, head: { sha: uncertain } } }, [false, false], false, true, true);
+    git("checkout", "--detach", style);
+    let diagnosticTests = style;
+    for (const path of ["ops/platform/p2-known-ack-interrupted-restoration.test.mjs",
+      "ops/platform/prepare-p2-identity-probe-fixtures.test.mjs"]) {
+      diagnosticTests = commit(path, "// Owned platform diagnostic test only\n");
+    }
+    check("pull_request", { pull_request: { base: { sha: style }, head: { sha: diagnosticTests } } }, [true, false], true, false, true);
+    check("push", { before: style, after: diagnosticTests, ref: "refs/heads/main" }, [true, false], true, false, true);
     git("checkout", "--detach", publisherFix);
     const alteredScope = commit("scripts/ci-application-scope.mjs", "// Scope policy change\n");
     check("push", { before: style, after: alteredScope, ref: "refs/heads/main" }, [true, true]);

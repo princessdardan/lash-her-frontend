@@ -381,11 +381,21 @@ test('actual failing original child reaches outer private capture through fixed 
  const root=fileURLToPath(new URL('../../',import.meta.url)),entry=join(root,'docs/api-integration/baselines/2026-11-06-p2-known-ack-interrupted-restoration/run-owned.mjs');
  const context=ownedDiagnosticContext(root),source=ownedDiagnosticSource(context),canary='CHILD_PRIVATE_MESSAGE_PAYLOAD_CANARY';
  const childProgram=`let phase='c-original-api-current',observed,cEngineDiagnostic=null;const error=Object.assign(new Error(${JSON.stringify(canary)}),{code:'ERR_MODULE_NOT_FOUND',url:${JSON.stringify(pathToFileURL(join(root,'src/lib/private-db/client.ts')).href)}});Promise.reject(error)${source.harnessCatch}`;
- const inner=spawnSync(process.execPath,['--input-type=module','-e',childProgram],{encoding:'utf8',env:{PATH:process.env.PATH}});
+ const inner=spawnSync(process.execPath,['--input-type=module','-'],{input:childProgram,encoding:'utf8',env:{PATH:process.env.PATH}});
+ assert.ifError(inner.error);
  assert.equal(inner.status,1);assert.equal(inner.stdout,'');assert.equal(inner.stderr.includes(canary),false);
  const original=JSON.parse(inner.stderr);assert.equal(original.diagnostic.error.code,'ERR_MODULE_NOT_FOUND');assert.equal(original.diagnostic.error.module,'src/lib/private-db/client.ts');
  const parentProgram=`import {readFileSync} from 'node:fs';const item=JSON.parse(readFileSync(0,'utf8'));${source.parentForward}process.exitCode=1;`;
- const parent=spawnSync(process.execPath,['--input-type=module','-e',parentProgram],{input:inner.stderr,encoding:'utf8',env:{PATH:process.env.PATH}});
+ const parentDirectory=mkdtempSync(join(tmpdir(),'p2-diagnostic-forward-'));
+ let parent;
+ try {
+  const parentFile=join(parentDirectory,'forward.mjs');
+  writeFileSync(parentFile,parentProgram,{mode:0o600,flag:'wx'});
+  parent=spawnSync(process.execPath,[parentFile],{input:inner.stderr,encoding:'utf8',env:{PATH:process.env.PATH}});
+ } finally {
+  rmSync(parentDirectory,{recursive:true,force:true});
+ }
+ assert.ifError(parent.error);
  assert.equal(parent.status,1);assert.equal(parent.stdout,'');assert.deepEqual(JSON.parse(parent.stderr),original.diagnostic);assert.equal(parent.stderr.includes(canary),false);
  // Execute the actual fixture entry's source-generation/failure/cleanup path.
  // Only the PostgreSQL outer launch is substituted by the real failed child

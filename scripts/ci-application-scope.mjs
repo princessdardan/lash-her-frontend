@@ -12,6 +12,10 @@ const rollbackHarnessPaths = new Set([
   "ops/platform/phase2-harness-profile.mjs",
   "ops/platform/published-recovery-harness.mjs",
 ]);
+const platformDiagnosticTests = new Set([
+  "ops/platform/p2-known-ack-interrupted-restoration.test.mjs",
+  "ops/platform/prepare-p2-identity-probe-fixtures.test.mjs",
+]);
 const qualificationOnlyPaths = new Set([
   ...rollbackHarnessPaths,
   "scripts/release-qualification/run-private-qualification.mjs",
@@ -40,13 +44,13 @@ export function isApplicationTestIndependentPath(path) {
   // Application, schema and browser fixtures live outside this boundary.
   const qualificationModule = /^scripts\/release-qualification\/[a-z0-9_-]+(?:\.test)?\.(?:mjs|py|sh)$/u;
   return isApplicationIndependentPath(path) || publisherOnlyPaths.has(path) || qualificationOnlyPaths.has(path) ||
-    migrationVerifierDependencies.has(path) || qualificationModule.test(path);
+    migrationVerifierDependencies.has(path) || platformDiagnosticTests.has(path) || qualificationModule.test(path);
 }
 
 export function isBroadPlatformIndependentPath(path) {
   // Presentational route layouts and styles still run application CI. The
   // isolated platform programs and container contexts do not consume them.
-  return (isApplicationTestIndependentPath(path) &&
+  return (isApplicationTestIndependentPath(path) && !platformDiagnosticTests.has(path) &&
     !["ops/platform/host/frontend_transfer.py", "ops/platform/host/frontend_transfer_test.py"].includes(path)) ||
     /^src\/app\/\(site\)\/(?:[^/]+\/)*(?:layout\.tsx|[^/]+\.module\.css)$/u.test(path);
 }

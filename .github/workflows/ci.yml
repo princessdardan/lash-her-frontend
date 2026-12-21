@@ -604,6 +604,9 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && needs.application-scope.outputs.broad_platform != 'false' }}
         run: |
           node --test ops/platform/{artifact-candidate,platform,staging-acceptance,production-deployment,production-successor,compatibility-rehearsal,local-square-replay,ephemeral-staging,ephemeral-mtls}.test.mjs ops/gateway/oidc.test.mjs
+          npm ci --ignore-scripts --prefix ops/gateway
+          node --test --test-name-pattern '^(actual failing original child reaches|generated C child diagnostic survives)' \
+            ops/platform/{p2-known-ack-interrupted-restoration,prepare-p2-identity-probe-fixtures}.test.mjs
           python3 -m unittest discover -s ops/platform/host -p 'successor_*test.py'
       - name: Rehearse single-writer transfer on isolated PostgreSQL 18
         if: ${{ needs.application-scope.outputs.broad_platform != 'false' }}
