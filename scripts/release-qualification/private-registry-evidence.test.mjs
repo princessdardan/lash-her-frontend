@@ -568,6 +568,7 @@ test("all three notifications preserve exact source and signer bindings across a
       const at = Date.parse("2026-12-18T10:30:00Z");
       const verified = await verifyCompletedPrivateQualification(f.api, result.qualificationWorkflow, at, {allowAutomatic: true});
       assert.equal(verified.runId, id);
+      assert.deepEqual(await resolveAutomaticRelease(f.api, context, {pending: false}), result);
       await assert.rejects(verifyCompletedPrivateQualification(f.api,
         {...result.qualificationWorkflow, commit: "4".repeat(40)}, at, {allowAutomatic: true}));
       Object.assign(complete, {status: "in_progress", conclusion: null});
@@ -587,6 +588,34 @@ test("all three notifications preserve exact source and signer bindings across a
   community.tree.tree.find(entry => entry.path === "runtime.mjs").sha = "9".repeat(40);
   await assert.rejects(resolveAutomaticRelease(f.api, automaticQualificationContext(env, payload)),
     /workflows\/ci\.yml\/runs\?event=push/u);
+});
+
+test("completed staging intake resolves all automatic sources but refuses pending or unproven notification", async () => {
+  for (const service of ["course", "frontend", "community"]) {
+    const f = automaticFixture();
+    const { env, payload } = f.hint(service);
+    const workflow = automaticQualificationContext(env, payload);
+    const first = await resolveAutomaticRelease(f.api, workflow);
+    const completed = () => resolveAutomaticRelease(f.api, workflow, {pending: false});
+    await assert.rejects(completed());
+    const qualificationRun = `/repos/${SOURCE_REPOSITORIES.course}/actions/runs/${workflow.runId}`;
+    Object.assign(f.routes[qualificationRun], {status: "completed", conclusion: "success"});
+    if (service === "course") {
+      assert.deepEqual(await completed(), first);
+    } else {
+      const notification = `/repos/${SOURCE_REPOSITORIES[service]}/actions/runs/${workflow.trigger.notificationRunId}`;
+      await assert.rejects(completed());
+      Object.assign(f.routes[notification], {status: "completed", conclusion: "success"});
+      const steps = ["Verify the current exact producer before minting a dispatch token", "Deliver the immutable producer hint"]
+        .map(name => ({name, status: "completed", conclusion: "success"}));
+      const job = {run_id: Number(workflow.trigger.notificationRunId), run_attempt: 1, head_sha: f.rev[service],
+        status: "completed", conclusion: "success", steps};
+      f.routes[notification + "/attempts/1/jobs?per_page=20"] = {total_count: 1, jobs: [job]};
+      assert.deepEqual(await completed(), first);
+      steps[1].conclusion = "skipped";
+      await assert.rejects(completed());
+    }
+  }
 });
 
 test("the final authority read reuses verified docs only while the raw protected head is unchanged", async () => {

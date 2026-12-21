@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { artifactHash } from "../../ops/platform/artifact-build-inputs.mjs";
-import { verifyPrivateOciLayout } from "./private-staging-delivery.mjs";
+import { sealedStagingLayer } from "./private-staging-intake.mjs";
+import { privateCustodyRepository, verifyPrivateOciLayout, verifyRegisteredStagingCompletion } from "./private-staging-delivery.mjs";
 
 const media = "application/vnd.oci.image";
 const index = `${media}.index.v1+json`, manifest = `${media}.manifest.v1+json`;
@@ -53,5 +54,79 @@ test("rejects tampered, substituted, extra and missing content before any host a
   ]) {
     const f = fixture(t, change);
     assert.throws(() => verifyPrivateOciLayout(f.root, f.digest));
+  }
+});
+
+const hash = (digit, length) => digit.repeat(length);
+const sealedDigest = "sha256:" + hash("a", 64);
+const tuple = "sha256:" + hash("b", 64);
+const runCommit = hash("c", 40);
+
+function registeredFixture(version, service) {
+  const native = service === "course";
+  const workflow = { runId: "501", attempt: "1", commit: runCommit,
+    event: native ? "workflow_run" : "workflow_dispatch", actorGithubUserId: native ? "8996309" : "902",
+    trigger: { service, ...(!native && { delivery: "automatic" }) } };
+  const tags = [];
+  const automatic = { ...workflow, botId: "902", sealedDigest, resolveTag: async reference => {
+    tags.push(reference);
+    return sealedDigest;
+  } };
+  const candidate = { version: 4, imageEvidenceVersion: version, qualificationWorkflow: workflow,
+    sourceApproval: { sourceTupleSha256: tuple } };
+  return { candidate, automatic, tags };
+}
+
+test("versions 2, 3 and 4 accept only the matching completed run and tuple custody", async () => {
+  for (const version of [2, 3, 4]) {
+    for (const service of ["course", "frontend", "community"]) {
+      const { candidate, automatic, tags } = registeredFixture(version, service);
+      assert.deepEqual(await verifyRegisteredStagingCompletion(candidate, automatic), { sealedDigest, tuple });
+      assert.deepEqual(tags, [
+        `${privateCustodyRepository}:qualification-sealed-501-1-${runCommit}`,
+        `${privateCustodyRepository}:qualification-auto-${tuple.slice(7)}`,
+      ]);
+    }
+  }
+});
+
+test("rejects another signer invocation, redelivery, unbound version, bot or either mutable tag", async () => {
+  for (const mutate of [
+    ({ candidate }) => { candidate.qualificationWorkflow.attempt = "2"; },
+    ({ candidate }) => { candidate.qualificationWorkflow.trigger.delivery = "owner-redelivery"; },
+    ({ candidate }) => { candidate.qualificationWorkflow.event = undefined; },
+    ({ candidate }) => { candidate.sourceApproval.sourceTupleSha256 = "latest"; },
+    ({ candidate }) => { candidate.imageEvidenceVersion = 5; },
+    ({ automatic }) => { automatic.botId = "903"; },
+    ({ automatic }) => { automatic.commit = hash("d", 40); },
+    ({ automatic }) => { automatic.runId = "502"; },
+    ({ automatic }) => { automatic.resolveTag = async tag => tag.includes("sealed-") ? sealedDigest : undefined; },
+    ({ automatic }) => { automatic.resolveTag = async tag => tag.includes("sealed-") ? tuple : sealedDigest; },
+  ]) {
+    const input = registeredFixture(4, "frontend");
+    mutate(input);
+    await assert.rejects(verifyRegisteredStagingCompletion(input.candidate, input.automatic));
+  }
+});
+
+test("reads only an exact immutable OCI custody layer before archive extraction", () => {
+  const valid = { schemaVersion: 2, mediaType: manifest, artifactType: "application/vnd.lashher.private-qualification.v1",
+    layers: [{ mediaType: "application/gzip", digest: sealedDigest, size: 100,
+      annotations: { "org.opencontainers.image.title": "evidence.tar.gz" } }] };
+  const encode = value => Buffer.from(JSON.stringify(value));
+  const bytes = encode(valid);
+  assert.deepEqual(sealedStagingLayer(bytes, artifactHash(bytes)), valid.layers[0]);
+  assert.throws(() => sealedStagingLayer(bytes, sealedDigest));
+  for (const mutate of [
+    value => { value.layers[0].urls = ["https://example.invalid"]; },
+    value => { value.layers[0].size = 1_000_000_000; },
+    value => { value.layers[0].mediaType = "application/zip"; },
+    value => { value.layers.push(value.layers[0]); },
+    value => { value.subject = {}; },
+  ]) {
+    const fake = structuredClone(valid);
+    mutate(fake);
+    const body = encode(fake);
+    assert.throws(() => sealedStagingLayer(body, artifactHash(body)));
   }
 });

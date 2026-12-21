@@ -1,8 +1,14 @@
 # Ephemeral staging for qualified releases
 
-The Phase 3 workflows ship disabled. This setup requires a separate activation decision after review and a hosted rehearsal with dedicated synthetic resources. The existing Lightsail staging host, its data and domains, and the existing production approval path continue to use the current checkpoint. The instruction in `AGENTS.md` to use the existing host governs current staging and the historical P4/P5/P6 qualification workflows. This page defines an opt-in synthetic lane with its own infrastructure, credentials and evidence.
+New staging and synthetic release qualification use temporary EC2. Preserve the existing Lightsail host, services, data and domains until retirement is separately authorized. Keep the existing production approval path in force. The automatic staging workflows remain disabled until the private release handoff and owned expiry path pass a hosted rehearsal. The first private-v4 rehearsal uses the [private release handoff](private-release-qualification.md#temporary-ec2-handoff).
 
-## What runs
+## Automatic path under review
+
+Use the [private Course workflow and provider handoff](private-release-qualification.md#automatic-staging-under-review) for automatic staging. The workflow and its two activation variables must remain off until the protected environment, permissions and independent expiry path have been reviewed. A draft check never authorizes provider access.
+
+## Earlier frontend coordinator
+
+The following description and activation instructions apply to the older frontend workflow only. Keep it disabled during the private workflow rollout.
 
 Following a successful `Platform artifact candidate` workflow on main, the frontend coordinator independently verifies the canonical GitHub repository, run, attempt, current heads and successful CI identities in all three repositories. Trusted automatic runs and Dardan's exact manual fallback are eligible. It looks up the exact candidate artifact from that attempt. Successful deduplication runs that omitted the candidate end before provider credentials are issued. The coordinator verifies the manifest against the canonical GitHub-hosted signer and certificate plus predicate run invocation. It requires the original signed pending candidate, the qualified six-image evidence, the exact Compose source digest and the signed source tuple. Rechecks before creation, before the Vercel deployment and before writing the receipt catch new merges or CI attempts. The result binds to the candidate hash and release ID.
 

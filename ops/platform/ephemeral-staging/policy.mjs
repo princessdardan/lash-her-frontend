@@ -107,12 +107,16 @@ export function creationPlan(workflow, candidateSha256, templateSha256, now = ne
     expiresAt: new Date(now.getTime() + RELEASE_LIFETIME).toISOString() };
 }
 
-export function assertOwnedStack(stack, settings, plan, now = new Date()) {
+export function assertOwnedStack(stack, settings, plan, now = new Date(), { completedPrivateArn } = {}) {
+  // CloudFormation may omit this field after deletion. Only a persisted,
+  // independently bound terminal ARN can use the historical representation.
+  const omittedAfterDelete = typeof completedPrivateArn === "string" && stack?.StackId === completedPrivateArn &&
+    stack.StackStatus === "DELETE_COMPLETE" && !Object.hasOwn(stack, "EnableTerminationProtection");
   const expected = stackTags(plan), name = stackName(plan.releaseId, plan.launchNonce);
   demand(isDigest(plan.candidateSha256) && isDigest(plan.templateSha256) && /^[0-9a-f]{32}$/u.test(plan.launchNonce ?? "") &&
     new RegExp(`^arn:aws:cloudformation:${settings.region}:${settings.account}:stack/${name}/[a-f0-9-]{36}$`, "u").test(stack?.StackId ?? "") &&
     stack.StackName === name && stack.RoleARN === `arn:aws:iam::${settings.account}:role/lash-her-ephemeral-stack` &&
-    stack.EnableTerminationProtection === false && Array.isArray(stack.Tags) && stack.Tags.length === Object.keys(expected).length &&
+    (stack.EnableTerminationProtection === false || omittedAfterDelete) && Array.isArray(stack.Tags) && stack.Tags.length === Object.keys(expected).length &&
     Object.entries(expected).every(([Key, Value]) => stack.Tags.filter(tag => tag.Key === Key && tag.Value === Value).length === 1),
   "Exact ephemeral stack ownership required");
   const created = Date.parse(stack.CreationTime), expires = Date.parse(plan.expiresAt);
@@ -122,9 +126,9 @@ export function assertOwnedStack(stack, settings, plan, now = new Date()) {
   return stack.StackId;
 }
 
-export function assertOwnedResources(resources) {
-  demand(Array.isArray(resources) && resources.length > 0 && resources.length <= Object.keys(resourceTypes).length &&
+export function assertOwnedResources(resources, expected = resourceTypes) {
+  demand(Array.isArray(resources) && resources.length > 0 && resources.length <= Object.keys(expected).length &&
     new Set(resources.map(resource => resource.LogicalResourceId)).size === resources.length &&
-    resources.every(resource => Object.hasOwn(resourceTypes, resource.LogicalResourceId) &&
-      resourceTypes[resource.LogicalResourceId] === resource.ResourceType), "Ephemeral stack resource inventory refused");
+    resources.every(resource => Object.hasOwn(expected, resource.LogicalResourceId) &&
+      expected[resource.LogicalResourceId] === resource.ResourceType), "Ephemeral stack resource inventory refused");
 }

@@ -3,6 +3,11 @@ import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { ARTIFACT_COMPONENTS, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
+import { isGithubId, isRevision, SOURCE_OPERATOR_ID } from "../../ops/platform/source-policy.mjs";
+import { assertAutomaticCompletionBinding } from "./automatic-private-release.mjs";
+import { requireCurrentDeployableRevision } from "./release-source-authority.mjs";
+import { verifyOriginalGatewayRun } from "./select-gateway-reuse.mjs";
+import { verifyOriginalMigrationPublisher } from "./verify-migration-image-source.mjs";
 import { verifyOfflinePrivateManifest } from "./private-image-evidence.mjs";
 import { verifyCompletedPrivateQualification, verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
 
@@ -117,23 +122,82 @@ function verifyLayouts(candidate, layouts) {
     verifyPrivateOciLayout(join(layouts, local), candidate.artifacts[key].image.split("@")[1])]));
 }
 
-export async function verifyCurrentPrivateStagingDelivery({ manifest, layouts, api }) {
+export const privateCustodyRepository = "ghcr.io/princessdardan/lash-her-private-course-migration";
+
+export function sealedQualificationTag(runId, commit) {
+  assert.ok(isGithubId(runId) && isRevision(commit));
+  return `${privateCustodyRepository}:qualification-sealed-${runId}-1-${commit}`;
+}
+
+export async function verifyRegisteredStagingCompletion(candidate, automatic) {
+  assert.ok(candidate.version === 4 && [2, 3, 4].includes(candidate.imageEvidenceVersion));
+  const { qualificationWorkflow: workflow } = candidate;
+  const { runId, commit, event, actorGithubUserId, botId, sealedDigest, resolveTag } = automatic;
+  assert.ok(isArtifactDigest(sealedDigest) && typeof resolveTag === "function");
+  assert.equal(workflow.runId, runId);
+  assert.equal(workflow.commit, commit);
+  assert.equal(workflow.attempt, "1");
+  assert.equal(workflow.event, event);
+  assert.equal(workflow.actorGithubUserId, actorGithubUserId);
+  if (workflow.event === "workflow_run") {
+    assert.equal(workflow.trigger.service, "course");
+    assert.equal(workflow.actorGithubUserId, SOURCE_OPERATOR_ID);
+  } else {
+    assert.equal(workflow.event, "workflow_dispatch");
+    assert.ok(isGithubId(botId) && botId !== SOURCE_OPERATOR_ID);
+    assert.equal(workflow.actorGithubUserId, botId);
+    assert.ok(["frontend", "community"].includes(workflow.trigger.service));
+    assert.equal(workflow.trigger.delivery, "automatic", "Owner redelivery does not admit staging");
+  }
+  const tuple = candidate.sourceApproval.sourceTupleSha256;
+  assert.ok(isArtifactDigest(tuple));
+  const registered = await Promise.all([
+    resolveTag(sealedQualificationTag(runId, commit)),
+    resolveTag(`${privateCustodyRepository}:qualification-auto-${tuple.slice(7)}`),
+  ]);
+  assert.deepEqual(registered, [sealedDigest, sealedDigest], "Exact run and tuple custody required");
+  return { sealedDigest, tuple };
+}
+
+export async function verifyCurrentPrivateStagingDelivery({ manifest, layouts, api, automatic, now = Date.now }) {
   const checked = verifyOfflinePrivateManifest(manifest);
   const candidate = checked.candidate;
-  assert.ok(candidate.qualificationWorkflow && !candidate.qualificationWorkflow.event,
-    "Owner-dispatched private qualification signer required for staging delivery");
-  const revisions = Object.fromEntries(Object.entries(candidate.sources).map(([name, item]) => [name, item.commit]));
   const { qualificationWorkflow, buildWorkflow: frontendWorkflow } = candidate;
+  assert.ok(qualificationWorkflow && Boolean(qualificationWorkflow.event) === Boolean(automatic),
+    "Staging invocation must match the signed qualification mode");
+  const revisions = Object.fromEntries(Object.entries(candidate.sources).map(([name, item]) => [name, item.commit]));
   const inputs = { api, revisions, frontendWorkflow, qualificationWorkflow, pending: false };
-  const start = await verifyCompletedPrivateQualification(api, qualificationWorkflow);
+  const completed = () => verifyCompletedPrivateQualification(api, qualificationWorkflow, now(),
+    { allowAutomatic: Boolean(automatic) });
+  const registered = () => automatic ? verifyRegisteredStagingCompletion(candidate, automatic) : undefined;
+  const [qualification, custody] = await Promise.all([completed(), registered()]);
   const authority = await verifyPrivateQualificationInputs(inputs);
-  for (const [name, current] of Object.entries(authority.sources)) {
-    for (const field of ["repositoryId", "commit", "ciRunId", "ciAttempt", "ciEvent", "ciWorkflowSha256"]) {
-      assert.equal(current[field], candidate.sources[name][field], "Signed staging source is no longer current");
+  assert.ok(Object.values(authority.sources).every(source => source.branchProtected === true), "Protected source required for staging");
+  if (automatic) {
+    assertAutomaticCompletionBinding(candidate, authority, "recheck");
+    assert.equal(candidate.sourceApproval.frontendWorkflowSha256, authority.frontendWorkflowSha256);
+    assert.equal(candidate.sourceApproval.qualificationWorkflowSha256, authority.qualificationWorkflowSha256);
+    await Promise.all([
+      authority.gatewayReused && verifyOriginalGatewayRun(api, candidate.artifacts.gateway.producer.workflow),
+      authority.migrationReused && verifyOriginalMigrationPublisher(api, candidate.artifacts.frontendMigration.producer.workflow),
+    ]);
+  } else {
+    for (const [name, current] of Object.entries(authority.sources)) {
+      for (const field of ["repositoryId", "commit", "ciRunId", "ciAttempt", "ciEvent", "ciWorkflowSha256"]) {
+        assert.equal(current[field], candidate.sources[name][field], "Signed staging source is no longer current");
+      }
     }
   }
   const images = verifyLayouts(candidate, layouts);
-  assert.deepEqual(await verifyPrivateQualificationInputs(inputs), authority, "Source moved during delivery verification");
-  assert.deepEqual(await verifyCompletedPrivateQualification(api, qualificationWorkflow), start);
-  return { state: "current-private-staging-delivery-verified", liveAuthorized: false, candidateSha256: checked.candidateSha256, images };
+  const [finalAuthority, finalQualification, finalCustody] = await Promise.all([
+    verifyPrivateQualificationInputs(inputs), completed(), registered(),
+  ]);
+  assert.deepEqual(finalAuthority, authority, "Source moved during delivery verification");
+  assert.deepEqual(finalQualification, qualification);
+  assert.deepEqual(finalCustody, custody);
+  const heads = await Promise.all(Object.entries(revisions).map(([service, revision]) =>
+    requireCurrentDeployableRevision(api, service, revision)));
+  assert.ok(heads.every(head => head.protected === true), "Staging source lost protection");
+  return { state: "current-private-staging-delivery-verified", liveAuthorized: false,
+    candidateSha256: checked.candidateSha256, images, qualification, ...(custody && { custody }) };
 }

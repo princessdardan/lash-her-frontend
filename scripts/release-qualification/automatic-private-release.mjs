@@ -190,7 +190,7 @@ async function selectFrontendProducer(api, projection, source) {
   return null;
 }
 
-async function verifyNotificationRun(api, trigger) {
+async function verifyNotificationRun(api, trigger, pending) {
   const repository = SOURCE_REPOSITORIES[trigger.service];
   const base = "/repos/" + repository;
   const path = ".github/workflows/notify-private-release.yml";
@@ -201,9 +201,18 @@ async function verifyNotificationRun(api, trigger) {
     String(run.id) === trigger.notificationRunId && run.workflow_id === registered.id && run.path === path &&
     isRevision(run.head_sha) && run.head_branch === "main" && run.run_attempt === 1 &&
     run.event === (trigger.delivery === "automatic" ? "workflow_run" : "workflow_dispatch") &&
-    ((run.status === "in_progress" && run.conclusion === null) || (run.status === "completed" && run.conclusion === "success")));
+    ((pending && run.status === "in_progress" && run.conclusion === null) || (run.status === "completed" && run.conclusion === "success")));
   for (const actor of [run.actor, run.triggering_actor]) requireReleaseOwner(actor);
   for (const repo of [run.repository, run.head_repository]) requireReleaseRepository(repo, trigger.service);
+  if (!pending) {
+    const listing = await api(base + `/actions/runs/${trigger.notificationRunId}/attempts/1/jobs?per_page=20`);
+    assert.ok(Array.isArray(listing.jobs) && listing.total_count === 1 && listing.jobs.length === 1);
+    const [job] = listing.jobs;
+    assert.ok(String(job.run_id) === trigger.notificationRunId && job.run_attempt === 1 &&
+      job.head_sha === run.head_sha && job.status === "completed" && job.conclusion === "success");
+    assertOneSuccessfulStep(job, "Verify the current exact producer before minting a dispatch token");
+    assertOneSuccessfulStep(job, "Deliver the immutable producer hint");
+  }
   if (run.head_sha !== trigger.commit) {
     const current = await readDeployableMain(api, trigger.service);
     assert.equal(current.revision, trigger.commit);
@@ -211,7 +220,7 @@ async function verifyNotificationRun(api, trigger) {
   }
 }
 
-export async function resolveAutomaticRelease(api, qualificationWorkflow) {
+export async function resolveAutomaticRelease(api, qualificationWorkflow, { pending = true } = {}) {
   const projections = Object.fromEntries(await Promise.all(services.map(async service =>
     [service, await readDeployableMain(api, service)])));
   const revisions = Object.fromEntries(services.map(service => [service, projections[service].revision]));
@@ -224,7 +233,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
   } else {
     assert.equal(qualificationWorkflow.sourceCommit, undefined);
   }
-  await verifyExactReleaseRun(api, qualificationWorkflow, "course", PRIVATE_QUALIFICATION_WORKFLOW, true);
+  await verifyExactReleaseRun(api, qualificationWorkflow, "course", PRIVATE_QUALIFICATION_WORKFLOW, pending);
   // Do not acquire packages or run workloads while a producer is pending. A
   // completed publisher delivers a separate hint, so the last one can converge.
   for (const service of services) {
@@ -243,7 +252,7 @@ export async function resolveAutomaticRelease(api, qualificationWorkflow) {
   const { workflow: frontendWorkflow, gatewayReused, migrationReused } = selection;
   const producers = { frontend: frontendWorkflow, course: apis[0].workflow, community: apis[1].workflow };
   assert.equal(trigger.runId, producers[trigger.service].runId);
-  if (trigger.service !== "course") await verifyNotificationRun(api, trigger);
+  if (trigger.service !== "course") await verifyNotificationRun(api, trigger, pending);
   const sources = { frontend };
   for (const [index, service] of ["course", "community"].entries()) {
     const head = await requireCurrentDeployableRevision(api, service, revisions[service]);

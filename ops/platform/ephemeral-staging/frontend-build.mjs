@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { promisify } from "node:util";
+import { tmpdir } from "node:os";
+import { execFile, execFileSync } from "node:child_process";
+import { closeSync, mkdirSync, mkdtempSync, rmSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { EXISTING_HOST_SYNTHETIC_PROJECT, validateEphemeralFrontend } from "../../../src/lib/env/ephemeral-frontend.mjs";
 import { isRevision } from "../source-policy.mjs";
 
-export function writeFrontendProfile(directory, identity, settings) {
+export function frontendProfile(identity, settings) {
   if ((identity.existingHost !== undefined && identity.existingHost !== true) ||
     ((settings.existingHostGatewayIp !== undefined) !== (identity.existingHost === true)) ||
     (identity.existingHost === true && (identity.gatewayIp !== settings.existingHostGatewayIp ||
@@ -18,6 +20,11 @@ export function writeFrontendProfile(directory, identity, settings) {
     teamId: settings.vercelTeamId, projectId: settings.vercelProjectId,
     ...(identity.acceptance === true ? { acceptance: { courseId: identity.acceptanceFixture.courseId,
       userId: identity.acceptanceFixture.userId } } : {}) });
+  return profile;
+}
+
+export function writeFrontendProfile(directory, identity, settings) {
+  const profile = frontendProfile(identity, settings);
   const write = (file, data) => writeFileSync(join(directory, file), JSON.stringify(data) + "\n", { mode: 0o600 });
   write("src/lib/env/ephemeral-frontend.json", profile);
   writeFileSync(join(directory, "src/proxy.ts"), readFileSync(join(directory, "ops/platform/ephemeral-staging/next-proxy.ts")));
@@ -52,4 +59,37 @@ export function assertNextBuild(directory) {
     !Object.keys(app).some(path => path.endsWith("/api/internal/ephemeral-staging/route")) ||
     !Object.keys(app).some(path => path.endsWith("/api/internal/ephemeral-staging/probe/route")) ||
     (output.crons?.length ?? 0) !== 0) throw new Error("Expected the Next.js application and its read checks in the build");
+}
+
+export const stagingTools = Object.freeze({ node: "24.18.0", vercel: "66.2.0" });
+
+// Build and upload run in separate jobs. Never inherit a developer's Vercel
+// login, CI credentials or npm config from either job's environment.
+export async function withStagingCli({ directory, cli, settings, execute = promisify(execFile) }, run) {
+  if (!isAbsolute(cli) || !isAbsolute(directory)) throw new Error("Absolute staging CLI and directory required");
+  const home = mkdtempSync(join(tmpdir(), "staging-cli-"));
+  const env = { PATH: dirname(process.execPath) + ":/usr/bin:/bin", HOME: home, CI: "true",
+    __VERCEL_NATIVE_DOWNLOAD: "0", VERCEL_TELEMETRY_DISABLED: "1",
+    VERCEL_ORG_ID: settings.vercelTeamId, VERCEL_PROJECT_ID: settings.vercelProjectId };
+  const options = { cwd: directory, timeout: 5000, encoding: "utf8", maxBuffer: 1024, env };
+  try {
+    const node = await execute("node", ["--version"], options);
+    if (node.stdout.trim() !== "v" + stagingTools.node) throw new Error("Reviewed staging Node version required");
+    const version = await execute(cli, ["--version"], options);
+    if (version.stdout.trim() !== stagingTools.vercel) throw new Error("Reviewed protected deployment CLI version required");
+    return await run((args, overrides) => execute(cli, args, { ...options, ...overrides, env: { ...env, ...overrides.env } }));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+export async function buildStagingFrontend(options) {
+  const { directory } = options;
+  await withStagingCli(options, async execute => {
+    try {
+      await execute(["build", "--prod"], { timeout: 1_200_000, maxBuffer: 4_000_000 });
+    } catch { throw new Error("Synthetic Next.js build failed"); }
+    assertNextBuild(directory);
+    writeFileSync(join(directory, ".vercel/staging-tools.json"), JSON.stringify(stagingTools), { flag: "wx", mode: 0o600 });
+  });
 }
