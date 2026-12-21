@@ -13,7 +13,7 @@ from unittest.mock import patch
 import migrate
 import p2_identity_probe_scope as current
 import p2_identity_negative_probe as probe
-from p2_certification_parent_test import legacy_source_fixture
+from p2_certification_parent_test import legacy_source_fixture, tracked_source_fixture
 
 
 class CurrentIdentityProbeScopeTests(unittest.TestCase):
@@ -390,7 +390,8 @@ class ReplacementIdentityProvenanceTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         fixture.bundle.chmod(0o700)
-        source = Path(probe.__file__).resolve().parents[3]
+        source = fixture.root / "operator-source"
+        tracked_source_fixture(Path(probe.__file__).resolve().parents[3], source, include_tests=False)
         expected = current._replacement_profile()
         evidence = {"originalReleaseReceipt": (fixture.write_directory / TERMINAL).read_bytes(),
                     "frontendDeploymentRecord": fixture.provider_raw[2]}
