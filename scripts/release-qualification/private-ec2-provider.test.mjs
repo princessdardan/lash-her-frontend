@@ -13,6 +13,8 @@ const prefix = `arn:aws:cloudformation:${region}:${account}`;
 const arn = prefix + ":stack/lash-her-ephemeral-control/00000000-aaaa-bbbb-cccc-000000000000";
 const id = prefix + ":changeSet/scope-" + nonce + "/00000000-aaaa-bbbb-cccc-000000000000";
 const rule = "lash-her-ephemeral-private-expiry";
+const mutable = ["PrivateProvisionRole", "PrivateCleanupRole", "OwnedHostRole", "StackServiceRole", "ExpiryFunction"];
+const physical = Object.fromEntries(mutable.map(name => [name, `physical-${name}`]));
 const ami = "ami-0123456789abcdef0";
 const pins = {HostAmi:ami, ProvisionPrincipal:`arn:aws:iam::${account}:role/controller`, CleanupPrincipal:`arn:aws:iam::${account}:role/cleanup`};
 const settings = {account,region,ami,bucket:"lash-her-ephemeral-stage-fixture",controlStackArn:arn,
@@ -28,7 +30,8 @@ function fixture(t) {
   const codeSha256 = createHash("sha256").update(body).digest("hex");
   const packet = {packet:file,size:body.length,codeSha256};
   const key = `bootstrap/${releaseId}/${nonce}/expiry-${codeSha256}.zip`;
-  const state = {calls:[], role:"controller", stackId:arn, hash:Buffer.from(codeSha256,"hex").toString("base64")};
+  const state = {calls:[], role:"controller", stackId:arn, hash:Buffer.from(codeSha256,"hex").toString("base64"),
+    propertyReads:0, propertyId:id};
   let described = 0, updated = 0, enabled = 0, parameters;
   const execute = async (bin, argv, {env}) => {
     assert.equal(bin,"aws");
@@ -60,10 +63,14 @@ function fixture(t) {
       assert.equal(arg("--change-set-name"),id);
       assert.ok(args.includes("--no-paginate"));
       if (!described++) return json({Status:"CREATE_PENDING"});
-      return json({ChangeSetId:id,ChangeSetName:"scope-"+nonce,StackId:arn,Status:"CREATE_COMPLETE",
-        ExecutionStatus:"AVAILABLE",Parameters:parameters,Changes:["PrivateProvisionRole","PrivateCleanupRole",
-          "OwnedHostRole","StackServiceRole","ExpiryFunction"].map(LogicalResourceId=>({Type:"Resource",ResourceChange:{
-            LogicalResourceId,ResourceType:template.Resources[LogicalResourceId].Type,Action:"Modify",Replacement:"False",Scope:["Properties"]}}))});
+      const propertyView = args.includes("--include-property-values");
+      if (propertyView) state.propertyReads++;
+      return json({ChangeSetId:propertyView ? state.propertyId : id,ChangeSetName:"scope-"+nonce,StackId:arn,Status:"CREATE_COMPLETE",
+        ExecutionStatus:"AVAILABLE",Parameters:parameters,Changes:mutable.map(LogicalResourceId=>({Type:"Resource",ResourceChange:{
+          LogicalResourceId,ResourceType:template.Resources[LogicalResourceId].Type,PhysicalResourceId:physical[LogicalResourceId],
+          Action:"Modify",Replacement:"False",Scope:["Properties"],
+          ...(propertyView && {BeforeContext:'{"Properties":{"owned":"before"}}',AfterContext:'{"Properties":{"owned":"after"}}'}),
+          Details:[{Target:{Attribute:"Properties",RequiresRecreation:"Never"}}]}}))});
     }
     if (op==="get-template") {
       assert.equal(arg("--change-set-name"),id);
@@ -99,14 +106,19 @@ test("provider performs a bounded no-replacement update and assumes the provisio
     {UsePreviousTemplate:true}, {TemplateBody:"{}"}]) await assert.rejects(controller.prepare({...request,...change}));
   assert.equal(await controller.prepare(request),id);
   await assert.rejects(controller.apply(id));
+  state.propertyId = id.replace(/0$/u, "1");
+  await assert.rejects(controller.describe(id));
+  await assert.rejects(controller.apply(id));
+  state.propertyId = id;
   const result = await controller.describe(id);
-  await controller.apply(checkPrivateControlUpdate({...result,request,changeSetId:id,settings}));
+  await controller.apply(checkPrivateControlUpdate({...result,request,changeSetId:id,settings,physical}));
   await assert.rejects(controller.enableRule("other"));
   await assert.rejects(aws("sts","get-caller-identity"));
   await controller.enableRule(rule);
   assert.match((await aws("sts","get-caller-identity")).Arn,/private-provision\//u);
   assert.equal(state.calls.filter(op=>op==="assume-role").length,1);
   assert.equal(state.calls.filter(op=>op==="execute-change-set").length,1);
+  assert.equal(state.propertyReads,2);
   assert.ok(!state.calls.some(op=>op.startsWith("delete-")));
 });
 

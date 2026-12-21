@@ -106,6 +106,7 @@ async function uploadToolchain({ aws, settings, plan, local }) {
 export async function launchPrivateEc2Staging({
   aws, api, evidence, automatic, preparedBytes, expectedUploadManifestSha256, preparedDirectory, baseTemplate, installer, localToolchain, settings, expiryCodeSha256,
   approvedOperatorRoot, approvedOperatorRevision, approvedNonce, approvedLaunchBy, directory, now = Date.now, control,
+  checkpoint = () => {},
 }) {
   if (automatic) {
     assert.ok(control?.controller && typeof control.aws === "function" && control.aws !== aws,
@@ -142,9 +143,10 @@ export async function launchPrivateEc2Staging({
       directory: join(directory, "expiry") });
     const bound = await bindPrivateControl({ aws: control.aws, controller: control.controller, settings, directory,
       candidate, qualification: checked.qualification, custody: checked.custody, candidateSha256: checked.candidateSha256, packet, now,
-      fresh: async () => assert.deepEqual(await requireEvidence(), checked) });
+      checkpoint, fresh: async () => assert.deepEqual(await requireEvidence(), checked) });
     ({ approvedNonce, approvedLaunchBy, expiryCodeSha256 } = bound);
   }
+  checkpoint("admit-private-ec2-launch");
   const plan=privateEc2LaunchPlan({candidate,checked,nonce:approvedNonce,reviewedTemplate:template,now:now()});
   const expiry={codeSha256:expiryCodeSha256,launchBy:approvedLaunchBy,qualificationExpiresAt:new Date(Date.parse(checked.qualification.completedAt)+3*3600_000).toISOString()};
   const templatePath=join(directory,"private-release-stack.json");
@@ -167,6 +169,7 @@ export async function launchPrivateEc2Staging({
     assert.deepEqual(await requireEvidence(),checked);
   };
   const host=await createEphemeralStack({aws,settings,plan,template:templatePath,directory,fresh,toolchain,expiry});
+  checkpoint("verify-owned-ec2-host");
   const key=join(directory,"client-key.pem"), csr=join(directory,"client.csr");
   execFileSync("openssl",["req","-new","-newkey","rsa:2048","-nodes","-subj",`/CN=${plan.launchNonce}`,
     "-keyout",key,"-out",csr],{timeout:15_000,stdio:"ignore"});

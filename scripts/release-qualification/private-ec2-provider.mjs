@@ -101,13 +101,15 @@ export async function privateEc2Provider({ settings, directory, releaseId, env =
     },
     async describe(id) {
       assert.ok(changeId && id === changeId && !applied);
+      verified = undefined;
       const args = ["--change-set-name",id];
       const response = await waitFor(() => cfn("describe-change-set", [...args,"--no-paginate"]),
         r => r.Status === "CREATE_COMPLETE", r => ["CREATE_PENDING","CREATE_IN_PROGRESS"].includes(r.Status), pause);
+      const propertyPreview = await cfn("describe-change-set", [...args,"--include-property-values","--no-paginate"]);
       const { TemplateBody: templateBody } = await cfn("get-template", [...args,"--template-stage","Original"]);
-      assert.ok(response.StackId === stack && response.ChangeSetId === id);
+      assert.ok([response, propertyPreview].every(preview => preview.StackId === stack && preview.ChangeSetId === id));
       verified = id;
-      return {response,templateBody};
+      return {response,propertyPreview,templateBody};
     },
     async apply(id) {
       assert.ok(id && id === changeId && id === verified && !applied);
