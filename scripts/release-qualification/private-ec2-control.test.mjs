@@ -238,13 +238,43 @@ test("fresh automatic control update retains every resource and rejects expired 
   assert.throws(() => planPrivateControlUpdate({ observed, scope, packet: { ...packet, key: "other" }, settings, now }));
   assert.throws(() => planPrivateControlUpdate({ observed, scope: { ...scope, releaseId: prior.ReleaseId }, packet, settings, now }));
   const changeSetId = prefix + ":changeSet/" + request.ChangeSetName + "/00000000-aaaa-bbbb-cccc-000000000000";
+  const physical = Object.fromEntries(Object.keys(templateBody.Resources).map(name => [name, "physical-" + name]));
   const changes = ["PrivateProvisionRole","PrivateCleanupRole","StackServiceRole","OwnedHostRole","ExpiryFunction"]
     .map(LogicalResourceId => ({ Type: "Resource", ResourceChange: { LogicalResourceId,
-      ResourceType: templateBody.Resources[LogicalResourceId].Type, Action: "Modify", Replacement: "False", Scope: ["Properties"] } }));
+      ResourceType: templateBody.Resources[LogicalResourceId].Type, PhysicalResourceId: physical[LogicalResourceId],
+      Action: "Modify", Replacement: "False", Scope: ["Properties"],
+      Details: [{Target:{Attribute:"Properties",RequiresRecreation:"Never"}}] } }));
   const response = { ChangeSetId: changeSetId, ChangeSetName: request.ChangeSetName, StackId: observed.id,
     Status: "CREATE_COMPLETE", ExecutionStatus: "AVAILABLE", Parameters: request.Parameters, Changes: changes };
-  const input = { request, response, changeSetId, now, templateBody, settings };
+  const propertyPreview = structuredClone(response);
+  for (const {ResourceChange} of propertyPreview.Changes) {
+    ResourceChange.BeforeContext = '{"Properties":{"owned":"before"}}';
+    ResourceChange.AfterContext = '{"Properties":{"owned":"after"}}';
+  }
+  const input = { request, response, propertyPreview, changeSetId, now, templateBody, settings, physical };
   assert.equal(checkPrivateControlUpdate(input), changeSetId);
+  assert.throws(() => checkPrivateControlUpdate({...input,response:propertyPreview}));
+  const propagation = [
+    ["ExpiryRule","False","Targets","Never","ExpiryFunction.Arn"],
+    ["ExpiryInvocation","Conditional","SourceArn","Always","ExpiryRule.Arn"],
+  ].map(([LogicalResourceId,Replacement,Name,RequiresRecreation,CausingEntity]) => ({ Type: "Resource", ResourceChange: {
+    LogicalResourceId, Replacement, PhysicalResourceId:physical[LogicalResourceId],
+    ResourceType:templateBody.Resources[LogicalResourceId].Type, Action:"Modify", Scope:["Properties"], Details:[{
+      Target:{Attribute:"Properties",Name,RequiresRecreation}, Evaluation:"Dynamic", ChangeSource:"ResourceAttribute", CausingEntity,
+    }],
+  } }));
+  const bothPreviews = { ...input, response: { ...response, Changes: [...changes, ...propagation] } };
+  assert.equal(checkPrivateControlUpdate(bothPreviews), changeSetId);
+  assert.throws(() => checkPrivateControlUpdate({...bothPreviews, propertyPreview:bothPreviews.response}));
+  const directPermission = structuredClone(bothPreviews);
+  directPermission.response.Changes.at(-1).ResourceChange.Details[0].ChangeSource = "DirectModification";
+  assert.throws(() => checkPrivateControlUpdate(directPermission));
+  for (const change of [{PhysicalResourceId:"other"},{BeforeContext:undefined},{AfterContext:'{"Properties":{}}'},
+    {Details:[{Target:{Attribute:"Properties",RequiresRecreation:"Always"}}]}]) {
+    const changed = structuredClone(bothPreviews);
+    Object.assign(changed.propertyPreview.Changes[0].ResourceChange,change);
+    assert.throws(() => checkPrivateControlUpdate(changed));
+  }
   for (const mutation of [{ NextToken: "more" }, { StackId: "different" }, { Parameters: request.Parameters.slice(1) },
     { Changes: changes.slice(1) }, { Changes: [...changes, changes[0]] }, { IncludeNestedStacks: true },
     ...[{ Replacement: "Conditional" }, { Action: "Remove" }, { Replacement: "True" }].map(change => ({
@@ -264,4 +294,35 @@ test("automatic launch rejects missing, shared and manually targeted controller 
     await assert.rejects(launchPrivateEc2Staging({ automatic: {}, aws, control, [name]: "injected" }), /targeting refused/u);
   }
   await assert.rejects(launchPrivateEc2Staging({ aws, control }), /Manual qualification/u);
+});
+
+test("control stack fence requires exact replacement denial and complete physical inventory", async () => {
+  const { privateControlStackPolicy, privateControlTemplate, readPrivateControlFence } = await import("./private-ec2-control.mjs");
+  const settings = { controlStackArn: "owned-control", region: "us-east-1", bucket: "lash-her-ephemeral-stage-fixture",
+    fixedControlParameters: { HostAmi: "ami-0123456789abcdef0",
+      CleanupPrincipal: "arn:aws:iam::123456789012:role/cleanup",
+      ProvisionPrincipal: "arn:aws:iam::123456789012:role/controller" } };
+  const rule = "lash-her-ephemeral-private-expiry";
+  const summaries = Object.entries(privateControlTemplate(settings).Resources).map(([LogicalResourceId,{Type}])=>({
+    LogicalResourceId, ResourceType:Type, ResourceStatus:"CREATE_COMPLETE",
+    PhysicalResourceId:["ExpiryRule","ExpiryFunction"].includes(LogicalResourceId) ? rule : "physical-" + LogicalResourceId,
+  }));
+  const read = async (policy,inventory) => readPrivateControlFence(async (service,operation,args)=>{
+    assert.equal(service,"cloudformation");
+    assert.equal(args[1],settings.controlStackArn);
+    if (operation==="get-stack-policy") return {StackPolicyBody:JSON.stringify(policy)};
+    assert.equal(operation,"list-stack-resources");
+    assert.ok(args.includes("--no-paginate"));
+    return inventory;
+  },settings);
+  const policy = privateControlStackPolicy(), inventory = { StackResourceSummaries:summaries };
+  assert.equal((await read(policy,inventory)).ExpiryRule,rule);
+  const noReplaceFence = structuredClone(policy);
+  noReplaceFence.Statement[0].Action = ["Update:Delete"];
+  await assert.rejects(read(noReplaceFence,inventory));
+  await assert.rejects(read(policy,{...inventory,NextToken:"more"}));
+  await assert.rejects(read(policy,{StackResourceSummaries:summaries.slice(1)}));
+  await assert.rejects(read(policy,{StackResourceSummaries:[...summaries,{...summaries[0]}]}));
+  await assert.rejects(read(policy,{StackResourceSummaries:summaries.map(row => row.LogicalResourceId === "ExpiryRule"
+    ? {...row,PhysicalResourceId:"other-rule"} : row)}));
 });

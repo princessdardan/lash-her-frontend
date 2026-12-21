@@ -47,7 +47,8 @@ async function localToolchain(temp, env) {
     directory: join(temp, "private-staging-toolchain-packet") });
 }
 
-async function provision(env, context, settings, settingsBytes) {
+async function provision(env, context, settings, settingsBytes, checkpoint) {
+  checkpoint("verify-custody");
   const intake = await prepareHostedAutomaticStagingIntake(env);
   const { runId, commit } = intake.automatic;
   assert.equal(runId, context.qualificationRunId);
@@ -56,16 +57,20 @@ async function provision(env, context, settings, settingsBytes) {
   const candidate = JSON.parse(candidateBytes);
   assert.equal(candidate.sources.frontend.commit, env.STAGING_FRONTEND_REVISION);
   const temp = env.RUNNER_TEMP;
+  checkpoint("verify-toolchain");
   const toolchain = await localToolchain(temp, env);
   const providerDirectory = join(temp, "private-staging-control");
   mkdirSync(providerDirectory, { mode: 0o700 });
   const { privateEc2Provider } = await import("./private-ec2-provider.mjs");
+  checkpoint("verify-controller-identity");
   const provider = await privateEc2Provider({ settings, directory: providerDirectory, releaseId: candidate.releaseId, env });
+  checkpoint("verify-launch-evidence");
   const hostResult = await launchPrivateEc2Staging({ ...intake, ...provider, settings,
     baseTemplate: JSON.parse(stagingRead(join(frontend, "ops/platform/ephemeral-staging/stack.cfn.json"), 262_144)),
     installer: stagingRead(join(frontend, "infra/ephemeral-staging/private-ec2-toolchain.sh"), 12_000).toString("utf8"),
     localToolchain: toolchain, approvedOperatorRoot: frontend, approvedOperatorRevision: env.STAGING_FRONTEND_REVISION,
-    directory: join(temp, "private-staging-launch") });
+    directory: join(temp, "private-staging-launch"), checkpoint });
+  checkpoint("seal-staging-handoff");
   const identity = stageIdentity(hostResult, candidateBytes);
   const custody = await verifyRegisteredStagingCompletion(candidate, intake.automatic);
   const directory = join(temp, "private-staging-handoff");
@@ -138,6 +143,7 @@ async function publish(env, context, settings, settingsBytes) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   let job = "admission";
+  let checkpoint;
   try {
     const env = { ...process.env };
     for (const key of providerEnv) delete process.env[key];
@@ -151,10 +157,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const settings = stagedSettings(settingsBytes.toString("utf8"));
     process.umask(0o077);
     job = mode;
-    await (mode === "provision" ? provision : publish)(env, context, settings, settingsBytes);
+    await (mode === "provision" ? provision : publish)(env, context, settings, settingsBytes, stage => { checkpoint = stage; });
     console.log(mode === "provision" ? "Verified owned EC2 host prepared for isolated build" : "Verified unaliased synthetic deployment");
   } catch {
-    process.stderr.write(`Private staging refused during ${job}\n`);
+    process.stderr.write(`Private staging refused during ${job}${checkpoint ? ` (${checkpoint})` : ""}\n`);
     process.exitCode = 1;
   }
 }

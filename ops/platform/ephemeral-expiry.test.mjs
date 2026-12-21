@@ -228,7 +228,7 @@ test("retargeting requires independent historical identity and an empty active i
 });
 
 test("rehearsed control handoff rechecks prior retirement and a disabled then enabled single target", async t => {
-  const { bindPrivateControl, privateControlTemplate } = await import("../../scripts/release-qualification/private-ec2-control.mjs");
+  const { bindPrivateControl, privateControlStackPolicy, privateControlTemplate } = await import("../../scripts/release-qualification/private-ec2-control.mjs");
   const prior = makeLaunch("4112");
   const f = fixture(t, prior.plan);
   prior.id = prior.stack.StackId = prior.id.replace(region, "us-east-1");
@@ -244,6 +244,11 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
   const rule = "lash-her-ephemeral-private-expiry", functionArn = `arn:aws:lambda:us-east-1:${account}:function:${rule}`;
   const config = { ...settings, region: "us-east-1", controlStackArn, fixedControlParameters, controlTemplateVersion: "version-1" };
   const templateBody = privateControlTemplate(config);
+  const controlResources = Object.entries(templateBody.Resources).map(([LogicalResourceId,{Type}]) => ({
+    LogicalResourceId, ResourceType:Type, ResourceStatus:"CREATE_COMPLETE",
+    PhysicalResourceId:["ExpiryRule","ExpiryFunction"].includes(LogicalResourceId) ? rule : "owned-" + LogicalResourceId,
+  }));
+  const physical = Object.fromEntries(controlResources.map(r => [r.LogicalResourceId,r.PhysicalResourceId]));
   let state = "DISABLED", applied = false, request, fresh = 0;
   const original = { ...fixedControlParameters, FoundationBucket: settings.bucket, ReleaseId: prior.plan.releaseId,
     LaunchNonce: prior.plan.launchNonce, LaunchBy: "2026-12-17T00:15:00Z", ExpiryCodeSha256: "f".repeat(64), ExpiryCodeVersion: "old" };
@@ -253,6 +258,8 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
       Parameters: applied ? request.Parameters : Object.entries(original).map(([ParameterKey, ParameterValue]) => ({ParameterKey, ParameterValue}))
     }] };
     if (op === "get-template") return { TemplateBody: templateBody };
+    if (op === "get-stack-policy" && args.includes(controlStackArn)) return { StackPolicyBody: JSON.stringify(privateControlStackPolicy()) };
+    if (op === "list-stack-resources" && args.includes(controlStackArn)) return { StackResourceSummaries: controlResources };
     if (op === "describe-rule") return { Arn: `arn:aws:events:us-east-1:${account}:rule/${rule}`, State: state, ScheduleExpression: "rate(5 minutes)" };
     if (op === "list-targets-by-rule") return { Targets: [{ Arn: functionArn }] };
     if (op === "get-function-configuration") {
@@ -281,11 +288,20 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
       request = value;
       return prefix + ":changeSet/" + request.ChangeSetName + "/00000000-aaaa-bbbb-cccc-000000000000";
     },
-    describe: async ChangeSetId => ({ templateBody, response: { ChangeSetId, ChangeSetName: request.ChangeSetName,
-      StackId: controlStackArn, Status: "CREATE_COMPLETE", ExecutionStatus: "AVAILABLE", Parameters: request.Parameters,
-      Changes: ["PrivateProvisionRole","PrivateCleanupRole","StackServiceRole","OwnedHostRole","ExpiryFunction"].map(
-        LogicalResourceId => ({ Type: "Resource", ResourceChange: { LogicalResourceId, Action: "Modify", Scope: ["Properties"],
-          ResourceType: templateBody.Resources[LogicalResourceId].Type, Replacement: "False" } })) } }),
+    describe: async ChangeSetId => {
+      const response = { ChangeSetId, ChangeSetName: request.ChangeSetName, StackId: controlStackArn,
+        Status: "CREATE_COMPLETE", ExecutionStatus: "AVAILABLE", Parameters: request.Parameters,
+        Changes: ["PrivateProvisionRole","PrivateCleanupRole","StackServiceRole","OwnedHostRole","ExpiryFunction"].map(
+          LogicalResourceId => ({ Type: "Resource", ResourceChange: { LogicalResourceId, Action: "Modify", Scope: ["Properties"],
+            ResourceType: templateBody.Resources[LogicalResourceId].Type, PhysicalResourceId:physical[LogicalResourceId], Replacement: "False",
+            Details:[{Target:{Attribute:"Properties",RequiresRecreation:"Never"}}] } })) };
+      const propertyPreview = structuredClone(response);
+      for (const {ResourceChange} of propertyPreview.Changes) {
+        ResourceChange.BeforeContext = '{"Properties":{"owned":"before"}}';
+        ResourceChange.AfterContext = '{"Properties":{"owned":"after"}}';
+      }
+      return { templateBody,response,propertyPreview };
+    },
     apply: async () => { assert.equal(fresh, 2); applied = true; },
     enableRule: async name => { assert.equal(name, rule); assert.ok(applied); state = "ENABLED"; },
   };
