@@ -6,6 +6,8 @@ import { checkTarget, materializeBuild, sha, verifyPackage } from "./vercel-pack
 import { claimUpload, fileIntentStore } from "./vercel-intent.mjs";
 import { readBoundedJson } from "../release-inputs.mjs";
 import { buildStagingFrontend, withStagingCli } from "./frontend-build.mjs";
+import { runtimeNames, buildNames } from "./vercel-system-names.mjs";
+import { EXISTING_HOST_SYNTHETIC_PROJECT } from "../../../src/lib/env/ephemeral-frontend.mjs";
 import { approvedVercelTarget } from "./policy.mjs";
 
 const deploymentHost = /^[a-z0-9-]+\.vercel\.app$/u;
@@ -76,9 +78,31 @@ export async function verifyVercelProject({ settings, token, fetch = globalThis.
 const systemNames = new Set(["VERCEL", "VERCEL_ENV", "NEXT_PUBLIC_VERCEL", "VERCEL_PROJECT_ID",
   "VERCEL_DEPLOYMENT_ID", "VERCEL_REGION", "NODE_ENV"]);
 
-function validEnvironment(deployment, identity) {
+function dedicated(settings) {
+  return settings.vercelTarget === "dedicated-synthetic" && settings.vercelProjectId === EXISTING_HOST_SYNTHETIC_PROJECT;
+}
+
+function exactNames(names, expected) {
+  if (!Array.isArray(names) || names.length !== expected.length) return false;
+  const actual = new Set(names);
+  return actual.size === names.length && expected.every(name => actual.has(name));
+}
+
+function validEnvironment(deployment, identity, settings) {
   const required = ["EPHEMERAL_TLS_CLIENT_KEY", ...(identity.acceptance === true ? acceptanceEnv : [])];
   const { env } = deployment;
+  if (dedicated(settings) && identity.acceptance === true) {
+    // Provider-reported deployment claims are metadata, not a workload token.
+    // These checks supplement the independent project and shared env inventories.
+    const claims = deployment.oidcTokenClaims;
+    return claims?.owner_id === settings.vercelTeamId && claims.owner === settings.vercelTeamSlug &&
+      claims.project_id === settings.vercelProjectId && claims.project === settings.vercelProjectSlug &&
+      claims.deployment_id === deployment.id && claims.environment === "production" &&
+      claims.iss === "https://oidc.vercel.com/" + settings.vercelTeamSlug &&
+      claims.aud === "https://vercel.com/" + settings.vercelTeamSlug &&
+      claims.sub === "owner:" + settings.vercelTeamSlug + ":project:" + settings.vercelProjectSlug + ":environment:production" &&
+      exactNames(env, [...required, ...runtimeNames]) && exactNames(deployment.build?.env, buildNames);
+  }
   return Array.isArray(env) && new Set(env).size === env.length && required.every(name => env.includes(name)) &&
     env.every(name => required.includes(name) || systemNames.has(name)) &&
     (deployment.build?.env === undefined || (Array.isArray(deployment.build.env) &&
@@ -101,7 +125,7 @@ function validateDeployment(deployment, settings, identity, host, startedAt) {
       (!Array.isArray(deployment.projectSettings.env) || deployment.projectSettings.env.length > 0)) ||
     (deployment.ssoProtection !== undefined && (!protectedUrls.has(deployment.ssoProtection?.deploymentType) ||
       deployment.ssoProtection.enabled === false)) ||
-    !validEnvironment(deployment, identity) || !Number.isSafeInteger(startedAt) || startedAt <= 0 ||
+    !validEnvironment(deployment, identity, settings) || !Number.isSafeInteger(startedAt) || startedAt <= 0 ||
     !(Date.parse(identity.expiresAt) > Date.now()) ||
     !Number.isSafeInteger(deployment.createdAt) || deployment.createdAt < startedAt - 30_000 ||
     deployment.createdAt > Date.now() + 30_000 ||
@@ -122,7 +146,10 @@ async function isolatedTarget(api, settings) {
     api("/v4/aliases", { projectId: settings.vercelProjectId }),
   ]);
   const production = project.targets?.production;
-  if (!/^dpl_[A-Za-z0-9]+$/u.test(production?.id ?? "") || !completeEmptyPage(all, "aliases", true)) {
+  // The never-promoted synthetic project explicitly reports targets: {}.
+  // Missing, null, partial or ambiguous targets prove nothing.
+  const empty = dedicated(settings) && isDeepStrictEqual(project.targets, {});
+  if ((!empty && !/^dpl_[A-Za-z0-9]+$/u.test(production?.id ?? "")) || !completeEmptyPage(all, "aliases", true)) {
     throw new Error("A separate project target and empty alias inventory are required");
   }
   return production;
@@ -134,7 +161,7 @@ export async function assertUnaliasedDeployment(api, deployment, settings, ident
     isolatedTarget(api, settings),
     api("/v2/deployments/" + deployment.id + "/aliases"),
   ]);
-  if (production.id === deployment.id || production.url === host || !completeEmptyPage(assigned, "aliases", false)) {
+  if (production?.id === deployment.id || production?.url === host || !completeEmptyPage(assigned, "aliases", false)) {
     throw new Error("Independent unaliased deployment proof required");
   }
 }
@@ -203,14 +230,24 @@ function runtimeEnvironment({ identity, clientKey, acceptanceKey, acceptanceSign
 }
 
 async function matchingDeployments(api, settings, identity) {
-  const result = await api("/v6/deployments", { projectId: settings.vercelProjectId, "meta-ephemeralLaunch": identity.launchNonce });
+  // The provider ignored the launch filter on the reviewed project. Request a
+  // bounded complete page and match locally. Never infer absence on truncation.
+  const result = await api("/v6/deployments", { projectId: settings.vercelProjectId, limit: "100" });
   const { deployments, pagination } = result;
-  if (!Array.isArray(deployments) || deployments.length > 1 || pagination?.count !== deployments.length ||
-    pagination.next !== null || pagination.prev != null || Object.keys(result).some(k => !["deployments", "pagination"].includes(k)) ||
-    Object.keys(pagination).some(k => !["count", "next", "prev"].includes(k))) {
+  if (!Array.isArray(deployments) || deployments.length >= 100 || pagination?.count !== deployments.length ||
+    pagination.next !== null || pagination.prev !== (deployments[0]?.createdAt ?? null) ||
+    Object.keys(result).some(k => !["deployments", "pagination"].includes(k)) ||
+    Object.keys(pagination).some(k => !["count", "next", "prev"].includes(k)) ||
+    new Set(deployments.map(item => item?.uid)).size !== deployments.length ||
+    deployments.some(item => !/^dpl_[A-Za-z0-9]+$/u.test(item?.uid ?? "") || !deploymentHost.test(item.url) ||
+      item.projectId !== settings.vercelProjectId || item.ownerId !== settings.vercelTeamId ||
+      !Number.isSafeInteger(item.createdAt) || item.createdAt <= 0 ||
+      !/^[a-f0-9]{32}$/u.test(item.meta?.ephemeralLaunch ?? ""))) {
     throw new Error("Ambiguous or incomplete deployment inventory");
   }
-  return deployments;
+  const matches = deployments.filter(item => item.meta.ephemeralLaunch === identity.launchNonce);
+  if (matches.length > 1) throw new Error("Multiple deployments for one launch");
+  return matches;
 }
 
 async function verifyRemote(api, settings, identity, meta, startedAt, expected) {
@@ -223,7 +260,7 @@ async function verifyRemote(api, settings, identity, meta, startedAt, expected) 
   const byHost = await api("/v13/deployments/" + match.url);
   for (const deployment of [byId, byHost]) {
     validateDeployment(deployment, settings, identity, match.url, startedAt);
-    if (deployment.id !== match.uid || deployment.createdAt !== byId.createdAt ||
+    if (deployment.id !== match.uid || deployment.createdAt !== match.createdAt ||
       Object.entries(meta).some(([name, value]) => deployment.meta?.[name] !== value)) {
       throw new Error("Deployment does not match the exact upload intent");
     }

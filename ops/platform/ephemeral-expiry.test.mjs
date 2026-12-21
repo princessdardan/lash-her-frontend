@@ -228,8 +228,7 @@ test("retargeting requires independent historical identity and an empty active i
 });
 
 test("rehearsed control handoff rechecks prior retirement and a disabled then enabled single target", async t => {
-  const { bindPrivateControl } = await import("../../scripts/release-qualification/private-ec2-control.mjs");
-  const templateBody = JSON.parse(readFileSync(new URL("../../infra/ephemeral-staging/private-ec2-activation.cfn.json", import.meta.url)));
+  const { bindPrivateControl, privateControlTemplate } = await import("../../scripts/release-qualification/private-ec2-control.mjs");
   const prior = makeLaunch("4112");
   const f = fixture(t, prior.plan);
   prior.id = prior.stack.StackId = prior.id.replace(region, "us-east-1");
@@ -243,7 +242,8 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
   const fixedControlParameters = { HostAmi: "ami-0123456789abcdef0", CleanupPrincipal: `arn:aws:iam::${account}:role/cleanup`,
     ProvisionPrincipal: `arn:aws:iam::${account}:role/provision` };
   const rule = "lash-her-ephemeral-private-expiry", functionArn = `arn:aws:lambda:us-east-1:${account}:function:${rule}`;
-  const config = { ...settings, region: "us-east-1", controlStackArn, fixedControlParameters };
+  const config = { ...settings, region: "us-east-1", controlStackArn, fixedControlParameters, controlTemplateVersion: "version-1" };
+  const templateBody = privateControlTemplate(config);
   let state = "DISABLED", applied = false, request, fresh = 0;
   const original = { ...fixedControlParameters, FoundationBucket: settings.bucket, ReleaseId: prior.plan.releaseId,
     LaunchNonce: prior.plan.launchNonce, LaunchBy: "2026-12-17T00:15:00Z", ExpiryCodeSha256: "f".repeat(64), ExpiryCodeVersion: "old" };

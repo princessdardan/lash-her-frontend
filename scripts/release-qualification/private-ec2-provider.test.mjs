@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {privateEc2Provider} from "./private-ec2-provider.mjs";
-import {planPrivateControlUpdate, checkPrivateControlUpdate} from "./private-ec2-control.mjs";
+import {planPrivateControlUpdate, checkPrivateControlUpdate, privateControlTemplate, privateControlTemplatePin} from "./private-ec2-control.mjs";
 
 const template = JSON.parse(readFileSync(new URL("../../infra/ephemeral-staging/private-ec2-activation.cfn.json",import.meta.url)));
 const account = "123456789012", releaseId = "p1-12345-1", region = "us-east-1", nonce = "a".repeat(32);
@@ -16,7 +16,7 @@ const rule = "lash-her-ephemeral-private-expiry";
 const ami = "ami-0123456789abcdef0";
 const pins = {HostAmi:ami, ProvisionPrincipal:`arn:aws:iam::${account}:role/controller`, CleanupPrincipal:`arn:aws:iam::${account}:role/cleanup`};
 const settings = {account,region,ami,bucket:"lash-her-ephemeral-stage-fixture",controlStackArn:arn,
-  fixedControlParameters:pins,privateSsmDocumentHash:"f".repeat(64)};
+  fixedControlParameters:pins,controlTemplateVersion:"s3-version+id/1=",privateSsmDocumentHash:"f".repeat(64)};
 const fakeEnv = () => ({AWS_ACCESS_KEY_ID:"fixture",AWS_SECRET_ACCESS_KEY:"test-only",AWS_SESSION_TOKEN:"temporary",GH_TOKEN:"excluded"});
 
 function fixture(t) {
@@ -51,7 +51,8 @@ function fixture(t) {
     }
     if (op==="create-change-set") {
       assert.equal(arg("--change-set-type"),"UPDATE");
-      assert.ok(args.includes("--use-previous-template") && !args.includes("--role-arn"));
+      assert.equal(arg("--template-url"), privateControlTemplatePin(settings).url);
+      assert.ok(!["--use-previous-template", "--template-body", "--role-arn"].some(flag => args.includes(flag)));
       parameters = JSON.parse(arg("--parameters"));
       return json({StackId:state.stackId,Id:id});
     }
@@ -66,7 +67,7 @@ function fixture(t) {
     }
     if (op==="get-template") {
       assert.equal(arg("--change-set-name"),id);
-      return json({TemplateBody:template});
+      return json({TemplateBody:privateControlTemplate(settings)});
     }
     if (op==="execute-change-set") {
       assert.equal(arg("--change-set-name"),id);
@@ -93,11 +94,13 @@ test("provider performs a bounded no-replacement update and assumes the provisio
   await assert.rejects(aws("sts","get-caller-identity"),/before automatic expiry/u);
   const uploaded = await controller.storeExpiry(key,packet);
   const request = planPrivateControlUpdate({observed:{id:arn,prior:{...pins,FoundationBucket:settings.bucket}},
-    scope:{releaseId,launchNonce:nonce,launchBy:new Date(Date.now()+600_000).toISOString().split(".")[0]+"Z"},packet:uploaded});
+    scope:{releaseId,launchNonce:nonce,launchBy:new Date(Date.now()+600_000).toISOString().split(".")[0]+"Z"},packet:uploaded,settings});
+  for (const change of [{TemplateURL:request.TemplateURL.replace("versionId=", "unversioned=")},
+    {UsePreviousTemplate:true}, {TemplateBody:"{}"}]) await assert.rejects(controller.prepare({...request,...change}));
   assert.equal(await controller.prepare(request),id);
   await assert.rejects(controller.apply(id));
   const result = await controller.describe(id);
-  await controller.apply(checkPrivateControlUpdate({...result,request,changeSetId:id}));
+  await controller.apply(checkPrivateControlUpdate({...result,request,changeSetId:id,settings}));
   await assert.rejects(controller.enableRule("other"));
   await assert.rejects(aws("sts","get-caller-identity"));
   await controller.enableRule(rule);
@@ -121,4 +124,29 @@ test("missing, foreign, modified and ambiguous inputs cannot produce a control u
   await assert.rejects(controller.prepare({StackName:arn}));
   await assert.rejects(controller.enableRule(rule));
   assert.deepEqual(state.calls,["get-caller-identity","get-caller-identity","put-object"]);
+});
+
+test("the template pin rejects an unknown version, bucket or region before AWS", () => {
+  const {key,version,url} = privateControlTemplatePin(settings);
+  const parsed = new URL(url);
+  assert.match(key, /^control-templates\/private-ec2-[a-f0-9]{64}\.json$/u);
+  assert.equal(parsed.searchParams.get("versionId"), version);
+  assert.equal(parsed.hostname, settings.bucket + ".s3.us-east-1.amazonaws.com");
+  for (const invalid of [{controlTemplateVersion:undefined}, {controlTemplateVersion:"null"},
+    {controlTemplateVersion:"x&versionId=other"}, {bucket:"foreign"}, {region:"us-west-2"}]) {
+    assert.throws(() => privateControlTemplatePin({...settings,...invalid}));
+  }
+});
+
+test("the immutable template constrains every fixed parameter without changing any resource", () => {
+  const rendered = privateControlTemplate(settings);
+  const { Rules, ...unchanged } = rendered;
+  assert.deepEqual(unchanged, template);
+  assert.deepEqual(Object.fromEntries(Rules.PreserveControlParameters.Assertions.map(({Assert}) => {
+    const [{Ref}, value] = Assert["Fn::Equals"];
+    return [Ref,value];
+  })), { ...settings.fixedControlParameters, FoundationBucket: settings.bucket });
+  const other = {...settings, fixedControlParameters:{...settings.fixedControlParameters, HostAmi:"ami-11111111111111111"}};
+  assert.notEqual(privateControlTemplatePin(settings).key, privateControlTemplatePin(other).key);
+  assert.throws(() => privateControlTemplate({...settings,fixedControlParameters:{...settings.fixedControlParameters, Unexpected:"no"}}));
 });
