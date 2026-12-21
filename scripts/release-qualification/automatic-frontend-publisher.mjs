@@ -46,9 +46,9 @@ async function readSignedFrontendCi(api, commit, historical) {
     job.status === "completed" && job.conclusion === "success"));
   await verifyReviewedMerge({ api, service: "frontend", commit, workflowId: String(workflow.id), run });
   const latest = await readCanonicalMain(api, "frontend");
-  if (historical) assert.equal(latest.commit.sha, head.commit.sha);
-  else await requireCurrentDeployableRevision(api, "frontend", commit, latest);
   assert.equal(latest.protected, head.protected);
+  if (historical) assert.equal(latest.commit.sha, head.commit.sha);
+  else if (latest.commit.sha !== head.commit.sha) await requireCurrentDeployableRevision(api, "frontend", commit, latest);
   return { repository: `https://github.com/${repository}.git`, repositoryId: SOURCE_REPOSITORY_IDS.frontend,
     commit, branch: "main", branchProtected: head.protected, requiredChecks: "passed",
     sourceProtection: "signed-owner-merge-and-ci", ciRunId: id, ciAttempt: 1, ciEvent: "push",

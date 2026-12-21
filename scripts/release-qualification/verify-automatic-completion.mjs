@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { artifactHash, isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
 import { readArtifactEvidence } from "../../ops/platform/artifact-reuse.mjs";
-import { privateQualificationSourceApi } from "./release-source-authority.mjs";
+import { privateQualificationSourceApi, privateSourceFailureCategory } from "./release-source-authority.mjs";
 import { verifyCompletedPrivateQualification, verifyPrivateQualificationInputs } from "./private-candidate-qualification.mjs";
 import { verifyOfflinePrivateRollback, verifySealedCandidateSignature } from "./private-image-evidence.mjs";
 import { privateSigningContext } from "./sign-private-candidate.mjs";
@@ -52,7 +52,8 @@ try {
   stage = "final current source authority";
   assert.deepEqual(await verifyPrivateQualificationInputs(inputs), current);
   process.stdout.write(operation === "duplicate" ? "Previously sealed exact candidate verified\n" : "Current candidate verified before custody\n");
-} catch {
-  process.stderr.write(`Automatic private candidate completion refused at ${stage}\n`);
+} catch (error) {
+  const category = privateSourceFailureCategory(error);
+  process.stderr.write(`Automatic private candidate completion refused at ${stage} (${category})\n`);
   process.exitCode = 1;
 }

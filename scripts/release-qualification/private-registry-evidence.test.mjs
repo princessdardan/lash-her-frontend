@@ -576,6 +576,34 @@ test("all three notifications preserve exact source and signer bindings across a
     /workflows\/ci\.yml\/runs\?event=push/u);
 });
 
+test("the final authority read reuses verified docs only while the raw protected head is unchanged", async () => {
+  const f = automaticFixture();
+  const docs = "9".repeat(40);
+  const frontend = addDocumentationHead(f, "frontend", docs);
+  f.routes[frontend.root + `/actions/workflows/frontend-release-images.yml/runs?event=workflow_run&branch=main&head_sha=${docs}&per_page=100`] =
+    {total_count: 0, workflow_runs: []};
+  const { env, payload } = f.hint("course");
+  const context = automaticQualificationContext(env, payload);
+  const rawHead = f.routes[frontend.root + "/branches/main"];
+  let finalWindow = false, finalFrontendHeadReads = 0, finalTreeReads = 0;
+  const read = async path => {
+    if (path.startsWith(f.courseRoot + "/contents/.github/workflows/private-release-qualification.yml")) finalWindow = true;
+    if (finalWindow && path === frontend.root + "/branches/main") finalFrontendHeadReads++;
+    if (finalWindow && path.startsWith(frontend.root + "/git/trees/")) finalTreeReads++;
+    return f.api(path);
+  };
+  assert.ok(await resolveAutomaticRelease(read, context));
+  assert.equal(finalFrontendHeadReads,1);
+  assert.equal(finalTreeReads,0);
+  finalWindow = false;
+  const lostProtection = async path => {
+    const response = await read(path);
+    if (finalWindow) rawHead.protected = false;
+    return response;
+  };
+  assert.equal(await resolveAutomaticRelease(lostProtection, context),null);
+});
+
 test("notifiers keep their existing read scope and defer stale or inert upstreams", async () => {
   const f = automaticFixture();
   const docs = "9".repeat(40);
