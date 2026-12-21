@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isApplicationIndependentPath } from "../ci-application-scope.mjs";
+import { resolveSignedDeployableRevision } from "../deployable-revision.mjs";
 import { githubSourceApi } from "../../ops/platform/release-inputs.mjs";
 import { REQUIRED_SOURCE_JOBS, SOURCE_CI_WORKFLOW, SOURCE_OPERATOR_ID, SOURCE_REPOSITORIES,
   SOURCE_REPOSITORY_IDS, isGithubId, isRevision } from "../../ops/platform/source-policy.mjs";
@@ -53,9 +54,9 @@ function reviewedMergeTime(pull) {
   return merged;
 }
 
-export async function verifyReviewedMerge({ api, service, commit, workflowId, run }) {
+async function readSignedOwnerMerge({ api, service, commit }) {
   assert.ok(Object.hasOwn(SOURCE_REPOSITORIES, service));
-  assert.ok(isRevision(commit) && isGithubId(workflowId));
+  assert.ok(isRevision(commit));
   const repo = `/repos/${SOURCE_REPOSITORIES[service]}`;
   const [object, related] = await Promise.all([api(`${repo}/commits/${commit}`), api(`${repo}/commits/${commit}/pulls?per_page=100`)]);
   assert.equal(object.sha, commit);
@@ -85,8 +86,16 @@ export async function verifyReviewedMerge({ api, service, commit, workflowId, ru
   assert.equal(pull.base.ref, main);
   assert.ok(isRevision(pull.base.sha) && isRevision(pull.head.sha) && typeof pull.head.ref === "string" && pull.head.ref && pull.head.ref !== main);
   assert.deepEqual(object.parents?.map(parent => parent.sha), [pull.base.sha, pull.head.sha]);
-  const mergedAt = reviewedMergeTime(pull), delivered = timestamp(run.created_at) - mergedAt;
+  return { pull, mergedAt: reviewedMergeTime(pull) };
+}
+
+export async function verifyReviewedMerge({ api, service, commit, workflowId, run }) {
+  assert.ok(isGithubId(workflowId));
+  const { pull, mergedAt } = await readSignedOwnerMerge({ api, service, commit });
+  const { number } = pull;
+  const delivered = timestamp(run.created_at) - mergedAt;
   assert.ok(delivered >= 0 && delivered <= 15 * 60_000);
+  const repo = `/repos/${SOURCE_REPOSITORIES[service]}`;
   const history = await api(`${repo}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${pull.head.sha}&per_page=100`);
   assert.ok(Array.isArray(history.workflow_runs) && history.total_count === history.workflow_runs.length && history.total_count <= 100);
   const relevant = history.workflow_runs.filter(item => item.head_branch === pull.head.ref).sort((a, b) => b.run_number - a.run_number);
@@ -151,6 +160,24 @@ export async function readCanonicalMain(api, service) {
   requireReleaseOwner(metadata.owner);
   assert.equal(metadata.default_branch, main);
   assert.ok(head.name === main && isRevision(head.commit?.sha) && typeof head.protected === "boolean");
+  return head;
+}
+
+export async function readDeployableMain(api, service) {
+  assert.ok(Object.hasOwn(SOURCE_REPOSITORIES, service));
+  return resolveSignedDeployableRevision(api, SOURCE_REPOSITORIES[service]);
+}
+
+// Equality on the raw ref remains the fast path. If main moved, only a
+// protected, owner-signed chain whose actual diff is documentation may carry
+// the same deployable source forward.
+export async function requireCurrentDeployableRevision(api, service, revision, observedHead) {
+  assert.ok(isRevision(revision));
+  const head = observedHead ?? await readCanonicalMain(api, service);
+  assert.equal(head?.name, main);
+  if (head.commit?.sha !== revision) {
+    assert.equal((await readDeployableMain(api, service)).revision, revision, "Deployable source advanced");
+  }
   return head;
 }
 
@@ -223,8 +250,7 @@ export async function resolvePrivatePublisher({ service, commit, api }) {
   assert.ok(isRevision(commit));
   const repo = `/repos/${SOURCE_REPOSITORIES[service]}`;
   const ref = await api(`${repo}/branches/main`);
-  assert.equal(ref?.name, main);
-  assert.equal(ref.commit?.sha, commit);
+  await requireCurrentDeployableRevision(api, service, commit, ref);
   const registered = await api(`${repo}/actions/workflows/ci.yml`);
   const workflowId = String(registered.id);
   assert.ok(isGithubId(workflowId) && registered.path === SOURCE_CI_WORKFLOW && registered.state === "active");
@@ -244,7 +270,7 @@ export async function resolvePrivatePublisher({ service, commit, api }) {
   const encoded = workflow.content.replace(/\n/gu, "");
   const bytes = Buffer.from(encoded, "base64");
   assert.ok(bytes.length === workflow.size && bytes.toString("base64") === encoded);
-  assert.equal((await api(`${repo}/branches/main`)).commit?.sha, commit);
+  await requireCurrentDeployableRevision(api, service, commit, await api(`${repo}/branches/main`));
   return { workflow: { repository: SOURCE_REPOSITORIES[service], path: SOURCE_CI_WORKFLOW, ref: "refs/heads/main",
     commit, runId, attempt: "1" }, ciWorkflowSha256: "sha256:" + createHash("sha256").update(bytes).digest("hex") };
 }

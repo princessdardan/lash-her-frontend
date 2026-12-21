@@ -345,6 +345,37 @@ test("automatic private evidence binds the exact tuple, trigger and independentl
     assert.throws(() => assertAutomaticCompletionBinding(bad, recheck, "recheck"));
     assert.throws(() => assertAutomaticCompletionBinding(bad, duplicate, "duplicate"));
   }
+  const overlap = structuredClone(current);
+  overlap.qualificationWorkflow.sourceCommit = revisions.course;
+  overlap.qualificationWorkflow.commit = "a".repeat(40);
+  overlap.buildWorkflow.sourceCommit = revisions.frontend;
+  overlap.buildWorkflow.commit = "b".repeat(40);
+  for (const key of ["gateway", "frontendMigration"]) {
+    overlap.artifacts[key].producer.workflow = structuredClone(overlap.buildWorkflow);
+  }
+  validatePrivateImageManifest(overlap);
+  const overlapAuthority = { ...recheck, qualificationWorkflow: overlap.qualificationWorkflow, frontendWorkflow: overlap.buildWorkflow };
+  assertAutomaticCompletionBinding(overlap, overlapAuthority, "recheck");
+  assert.throws(() => assertAutomaticCompletionBinding(overlap, recheck, "recheck"));
+  const overlapWorkflow = overlap.qualificationWorkflow;
+  const overlapDigest = artifactHash("qualified documentation overlap");
+  const overlapOptions = {workflow: overlapWorkflow, subjectName: "release.candidate.json", digest: overlapDigest,
+    privateRepository: true, qualification: true};
+  const signedWorkflow = verification(overlapWorkflow, overlapOptions.subjectName, overlapDigest);
+  const overlapCertificate = signedWorkflow[0].verificationResult.signature.certificate;
+  overlapCertificate.buildTrigger = "workflow_run";
+  assertOfflineImageAttestation(signedWorkflow, overlapOptions);
+  overlapCertificate.sourceRepositoryDigest = revisions.course;
+  assert.throws(() => assertOfflineImageAttestation(signedWorkflow, overlapOptions));
+  for (const breakBinding of [
+    bad => {delete bad.buildWorkflow.sourceCommit;},
+    bad => {bad.qualificationWorkflow.sourceCommit = revisions.community;},
+    bad => {bad.artifacts.frontendMigration.producer.workflow.commit = revisions.frontend;},
+  ]) {
+    const bad = structuredClone(overlap);
+    breakBinding(bad);
+    assert.throws(() => validatePrivateImageManifest(bad));
+  }
   assert.ok(validateStagingReplacementCandidate(current).length);
   for (const mutate of [
     bad => { bad.qualificationWorkflow.trigger.runId = "555"; },

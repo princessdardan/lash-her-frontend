@@ -8,7 +8,7 @@ import { ARTIFACT_COMPONENTS, artifactHash, artifactRepository } from "../../ops
 import { assertRegistryPlatform } from "../../ops/platform/artifact-candidate.mjs";
 import { SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
 import { readHistoricalSignedFrontendCi, verifyAutomaticFrontendPublisher } from "./automatic-frontend-publisher.mjs";
-import { assertOneSuccessfulStep, verifyFrontendProducer } from "./automatic-private-release.mjs";
+import { assertOneSuccessfulStep, frontendProducerWorkflow, verifyFrontendProducer } from "./automatic-private-release.mjs";
 import { gatewayReuseBinding, gatewaySelectionBytes, originalGatewayWorkflow } from "./gateway-reuse-binding.mjs";
 import { assertOfflineImageAttestation, offlineAttestationArguments, verifyGatewaySelectionAttestation } from "./private-image-evidence.mjs";
 import { readPublicAttestationBundles } from "./public-attestation-bundle.mjs";
@@ -101,7 +101,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (selected) {
         const { digest, origin, binding } = selected;
         await verifyAutomaticFrontendPublisher({ api, environment: env, payload });
-        const current = originalGatewayWorkflow(proof.commit, env.GITHUB_RUN_ID);
+        const current = frontendProducerWorkflow(env.GITHUB_SHA, env.GITHUB_RUN_ID, "workflow_run", proof.commit);
         const selection = gatewaySelectionBytes(current, origin, digest, binding);
         appendFileSync(env.GITHUB_OUTPUT, "digest=" + digest + "\nsource=" + origin.commit +
           "\nselection_sha256=" + artifactHash(selection) + "\n");
