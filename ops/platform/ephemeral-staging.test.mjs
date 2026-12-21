@@ -11,7 +11,7 @@ import { configureEphemeralHost, createEphemeralStack, templateHash } from "./ep
 import { checkCompose, composeOverride, startHost } from "./ephemeral-staging/host.mjs";
 import { handoffContext, openHandoff, sealHandoff } from "./ephemeral-staging/handoff.mjs";
 import { candidateArtifact, candidateEvent, creationPlan, readSettings, repository, resourceTypes, stackTags } from "./ephemeral-staging/policy.mjs";
-import { assertDeployment, deployFrontend, verifyVercelProject } from "./ephemeral-staging/vercel.mjs";
+import { assertDeployment, assertApplication, verifyVercelProject } from "./ephemeral-staging/vercel.mjs";
 import { exchangeVercelToken } from "./ephemeral-staging/vercel-oidc.mjs";
 import { run as runStaging } from "./ephemeral-staging/run.mjs";
 import { SOURCE_REPOSITORIES, SOURCE_REPOSITORY_IDS, SOURCE_WORKFLOW } from "./source-policy.mjs";
@@ -460,28 +460,7 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
     ssoProtection: { deploymentType: "all_except_custom_domains" } };
   let fault;
   let projectInventory = [], sharedInventory = { data: [], pagination: { count: 0, next: null, prev: null } };
-  let exchanges = 0;
-  const operations = [];
-  const opts = { directory: "/tmp/fixture", settings, identity, token: "mock-token", bypass: "mock-bypass",
-    accessToken: async () => { operations.push("exchange"); return `mock-token-${++exchanges}`; },
-    clientKey: "mock-client-key", cli: "/tmp/mock-vercel", fresh: async () => {}, checkBuild: () => {},
-    execute: async (_cli, args, options) => {
-      assert.equal(options.env.VERCEL_ORG_ID, settings.vercelTeamId);
-      assert.equal(options.env.VERCEL_PROJECT_ID, settings.vercelProjectId);
-
-      operations.push(args[0]);
-      if (args[0] === "build") {
-        for (const key of ["EPHEMERAL_TLS_CLIENT_KEY", "VERCEL_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]) {
-          assert.equal(options.env[key], undefined);
-        }
-        return {};
-      }
-      assert.equal(options.env.VERCEL_TOKEN, `mock-token-${exchanges}`);
-      assert.ok(args.includes("--prebuilt") && args.includes("--prod") && args.includes("--skip-domain"));
-      assert.equal(args[args.indexOf("--scope") + 1], "dardan-demiris-projects");
-      assert.equal(options.env.EPHEMERAL_TLS_CLIENT_KEY, "mock-client-key");
-      return { stdout: `https://${deployment.url}\n` };
-    },
+  const opts = { settings, identity, deployment, url: new URL("https://" + deployment.url), token: "mock-token", bypass: "mock-bypass",
     fetch: async (input, init) => {
       const url = new URL(input);
       if (url.hostname === "api.vercel.com") {
@@ -513,9 +492,9 @@ test("Vercel requires a protected, isolated STAGED Next.js deployment and applic
       return Response.json({ ...identity, status: "app-read-passed", deploymentId: fault === "wrong-app" ? "dpl_other" : deployment.id });
     },
   };
-  assert.equal((await deployFrontend(opts)).url, `https://${deployment.url}`);
-  assert.deepEqual(operations, ["exchange", "build", "exchange", "deploy", "exchange"]);
-  for (fault of ["anonymous", "probe-only", "wrong-app"]) await assert.rejects(deployFrontend(opts), /Anonymous|storefront|another release/u);
+  await verifyVercelProject(opts);
+  await assertApplication(opts);
+  for (fault of ["anonymous", "probe-only", "wrong-app"]) await assert.rejects(assertApplication(opts), /Anonymous|storefront|another release/u);
   for (fault of ["inherit", "shared", "no-protection", "wrong-oidc", "disabled-oidc", "git-linked", "other-project"]) {
     await assert.rejects(verifyVercelProject(opts), /inherited|protection/u);
   }

@@ -20,7 +20,7 @@ function requireService(service) {
   assert.ok(service === "course" || service === "community", "Exact private API service required");
 }
 
-function requirePrivatePackage(metadata, name, service) {
+export function requirePrivatePackage(metadata, name, service) {
   assert.equal(metadata?.name, name);
   assert.equal(metadata.package_type, "container");
   assert.equal(metadata.visibility, "private");
@@ -54,16 +54,20 @@ export function privateBundleLayer(bytes, descriptorDigest, imageDigest, kind) {
   return layer;
 }
 
-async function requireAnonymousDenial(name, digest, request) {
+export async function requireAnonymousDenial(name, digest, request) {
   const tokenUrl = new URL("https://ghcr.io/token");
   tokenUrl.search = new URLSearchParams({ service: "ghcr.io", scope: `repository:${owner}/${name}:pull` });
   const options = { redirect: "error", signal: AbortSignal.timeout(15_000) };
   const auth = await request(tokenUrl, options);
-  if ([401, 403].includes(auth.status)) return;
+  if ([401, 403].includes(auth.status)) {
+    await auth.body?.cancel().catch(() => {});
+    return;
+  }
   const { token } = await readBoundedJson(auth, 32_768);
   assert.match(token ?? "", /^[A-Za-z0-9_.+/=-]+$/u);
   const result = await request(`https://ghcr.io/v2/${owner}/${name}/manifests/${digest}`,
     { ...options, headers: { authorization: `Bearer ${token}`, accept: manifestAccept } });
+  await result.body?.cancel().catch(() => {});
   assert.ok([401, 403, 404].includes(result.status), "Private OCI content must deny anonymous access");
 }
 

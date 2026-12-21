@@ -62,8 +62,7 @@ export async function verifyPrivateQualificationInputs({ api, revisions, fronten
   assert.equal(frontendWorkflow?.sourceCommit ?? frontendWorkflow?.commit, revisions.frontend);
   if (!qualificationWorkflow.event) assert.equal(qualificationWorkflow.commit, revisions.course);
   if (qualificationWorkflow.event) {
-    assert.equal(pending, true);
-    const result = await resolveAutomaticRelease(api, qualificationWorkflow);
+    const result = await resolveAutomaticRelease(api, qualificationWorkflow, { pending });
     assert.ok(result, "Latest automatic source tuple required");
     assert.deepEqual(result.revisions, revisions);
     assert.deepEqual(result.frontendWorkflow, frontendWorkflow);

@@ -18,8 +18,8 @@ export function sealHandoff(value, key, context) {
   return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]);
 }
 
-export function openHandoff(bytes, key, context) {
-  if (bytes.length < 29 || bytes.length > 16_384) throw new Error("Ephemeral handoff length refused");
+export function openHandoff(bytes, key, context, maxBytes = 16_384) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes > 512 * 1024 || bytes.length < 29 || bytes.length > maxBytes) throw new Error("Ephemeral handoff length refused");
   const cipher = createDecipheriv("aes-256-gcm", keyBytes(key), bytes.subarray(0, 12));
   cipher.setAAD(context);
   cipher.setAuthTag(bytes.subarray(12, 28));

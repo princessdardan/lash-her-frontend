@@ -5,9 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { cleanExpiredStacks, templateHash } from "./ephemeral-staging/cloud.mjs";
 import { creationPlan, resourceTypes, stackName, stackTags } from "./ephemeral-staging/policy.mjs";
+import { privateEc2ResourceTypes } from "./ephemeral-staging/ec2-toolchain.mjs";
 
 const region = "ca-central-1", account = "123456789012";
-const settings = { region, account, bucket: "lash-her-ephemeral-stage-test" };
+const settings = { region, account, bucket: "lash-her-ephemeral-stage-fixture" };
 const template = JSON.parse(readFileSync(new URL("./ephemeral-staging/stack.cfn.json", import.meta.url), "utf8"));
 const time = new Date("2026-12-17T00:00:00.000Z"), expired = new Date("2026-12-17T02:01:00.000Z");
 const instanceId = "i-0123456789abcdef0";
@@ -28,10 +29,11 @@ const makeLaunch = runId => {
 };
 const key = (type, value) => `${type}/${value.plan.releaseId}/${value.plan.launchNonce}.json`;
 
-function fixture(t) {
+function fixture(t, privateScope) {
   const directory = mkdtempSync(join(tmpdir(), "ephemeral-expiry-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const objects = new Map(), stacks = new Map(), deleteRequests = [], objectReads = [];
+  const queue = privateScope ? `expiry/${privateScope.releaseId}/${privateScope.launchNonce}/pending.json` : "expiry/pending.json";
   const state = { pages: [], events: [], inventory: resources, body: template };
   const put = (type, release) => objects.set(key(type, release), type === "launches" ? release.plan : { ...release.plan, stackId: release.id });
   const add = (release, bound = true) => {
@@ -44,7 +46,7 @@ function fixture(t) {
   const aws = async (_service, command, args = []) => {
     const arg = name => args[args.indexOf(name) + 1];
     switch (command) {
-      case "get-caller-identity": return { Account: account, Arn: `arn:aws:sts::${account}:assumed-role/lash-her-ephemeral-cleanup/mock` };
+      case "get-caller-identity": return { Account: account, Arn: `arn:aws:sts::${account}:assumed-role/lash-her-ephemeral-${privateScope ? "private-" : ""}cleanup/mock` };
       case "get-object": {
         const name = arg("--key");
         objectReads.push(name);
@@ -56,8 +58,8 @@ function fixture(t) {
       case "list-objects-v2": return { KeyCount: objects.has(arg("--prefix")) ? 1 : 0,
         Contents: objects.has(arg("--prefix")) ? [{ Key: arg("--prefix") }] : [] };
       case "put-object":
-        assert.equal(arg("--key"), "expiry/pending.json");
-        assert.equal(arg(objects.has("expiry/pending.json") ? "--if-match" : "--if-none-match"), objects.has("expiry/pending.json") ? etag : "*");
+        assert.equal(arg("--key"), queue);
+        assert.equal(arg(objects.has(queue) ? "--if-match" : "--if-none-match"), objects.has(queue) ? etag : "*");
         objects.set(arg("--key"), JSON.parse(readFileSync(arg("--body"), "utf8")));
         return { ETag: etag };
       case "list-stacks": {
@@ -74,7 +76,7 @@ function fixture(t) {
       default: assert.fail(command);
     }
   };
-  return { add, aws, state, deleteRequests, stacks, objects, objectReads, put, sweep: now => cleanExpiredStacks({ aws, settings, directory, now }) };
+  return { add, aws, directory, state, deleteRequests, stacks, objects, objectReads, put, sweep: now => cleanExpiredStacks({ aws, settings, directory, now, privateScope }) };
 }
 
 test("large active inventories paginate, ignore historical launches and confirm delayed deletion separately", async t => {
@@ -138,5 +140,169 @@ test("complete stack with incomplete inventory, modified template, foreign resou
   f.state.body = template;
   release.stack.LastUpdatedTime = expired.toISOString();
   assert.equal((await f.sweep(expired))[0].state, "refused");
+  assert.deepEqual(f.deleteRequests, []);
+});
+
+
+test("private expiry skips all other stacks and retains terminal proof for a failed schedule shutdown", async t => {
+  const release=makeLaunch("4105"), foreign=makeLaunch("4106");
+  const f=fixture(t,release.plan);
+  f.add(release);
+  f.add(foreign);
+  f.state.inventory=Object.entries(privateEc2ResourceTypes).map(([LogicalResourceId,ResourceType])=>({LogicalResourceId,ResourceType,
+    PhysicalResourceId:LogicalResourceId==="Host" ? instanceId : LogicalResourceId==="HostInterface" ? "eni-11111111111111111" : "owned"}));
+  const queue=`expiry/${release.plan.releaseId}/${release.plan.launchNonce}/pending.json`;
+  f.objects.set(queue,{version:1,stacks:{[foreign.id]:foreign.plan}});
+  await assert.rejects(f.sweep(expired),/another launch/u);
+  assert.deepEqual(f.deleteRequests,[]);
+  f.objects.delete(queue);
+  assert.deepEqual(await f.sweep(expired),[{releaseId:release.plan.releaseId,state:"delete-requested"}]);
+  release.stack.StackStatus="DELETE_COMPLETE";
+  assert.deepEqual(await f.sweep(expired),[{releaseId:release.plan.releaseId,state:"deleted"}]);
+  assert.deepEqual(await f.sweep(expired),[{releaseId:release.plan.releaseId,state:"deleted"}]);
+  assert.deepEqual(f.deleteRequests,[release.id]);
+  assert.ok(f.objects.get(queue).stacks[release.id]);
+  assert.ok(!f.objectReads.some(name=>name.includes(foreign.plan.releaseId)));
+});
+
+test("only persisted private deletion accepts an omitted protection field and retries rule shutdown", async t => {
+  const { finishPrivateExpiry } = await import("../../scripts/release-qualification/private-ec2-expiry.mjs");
+  const release = makeLaunch("4107"), f = fixture(t, release.plan);
+  f.add(release);
+  const { plan, stack, id } = release;
+  const queue = 'expiry/' + plan.releaseId + '/' + plan.launchNonce + '/pending.json';
+  const disabled = [];
+  const sweep = async () => finishPrivateExpiry(await f.sweep(expired), plan, async name => disabled.push(name));
+  const refused = [{ releaseId: plan.releaseId, state: "refused" }];
+  delete stack.EnableTerminationProtection;
+  assert.deepEqual(await sweep(), refused);
+  assert.equal(f.objects.has(queue), false);
+  stack.StackStatus = "DELETE_COMPLETE";
+  assert.deepEqual(await sweep(), refused);
+  f.objects.set(queue, { version: 1, stacks: { [id]: plan } });
+  f.state.pages = [[]];
+  for (const bad of [{ StackId: id.slice(0,-1) + "b" }, { RoleARN: "other" }, { Tags: [] },
+    { LastUpdatedTime: time.toISOString() }, { EnableTerminationProtection: true }, { EnableTerminationProtection: null },
+    { StackStatus: "DELETE_IN_PROGRESS" }, { StackStatus: "CREATE_COMPLETE" }]) {
+    f.stacks.set(id, { ...stack, ...bad });
+    assert.deepEqual(await sweep(), refused);
+  }
+  f.stacks.set(id, stack);
+  f.objects.delete(key("bindings", release));
+  f.state.events = [];
+  assert.deepEqual(await sweep(), refused);
+  f.put("bindings", release);
+  assert.deepEqual(disabled, []);
+  await assert.rejects(finishPrivateExpiry(await f.sweep(expired), plan, async () => {
+    throw new Error("shutdown interrupted");
+  }), /shutdown interrupted/u);
+  const done = [{ releaseId: plan.releaseId, state: "deleted" }];
+  assert.deepEqual(await sweep(), done);
+  assert.deepEqual(await sweep(), done);
+  for (const result of [[], [...done, ...refused], [{ ...done[0], releaseId: "p1-999-1" }], { probeOnly: true }]) {
+    await finishPrivateExpiry(result, plan, () => assert.fail("unexpected shutdown"));
+  }
+  assert.deepEqual(disabled, Array(2).fill("lash-her-ephemeral-private-expiry"));
+  assert.deepEqual(f.deleteRequests, []);
+  assert.ok(f.objects.get(queue).stacks[id]);
+});
+
+test("retargeting requires independent historical identity and an empty active inventory without cleanup", async t => {
+  const { verifyRetiredPrivateLaunch } = await import("./ephemeral-staging/cloud.mjs");
+  const { plan, stack, id, events } = makeLaunch("4110");
+  const f = fixture(t, plan);
+  const read = () => verifyRetiredPrivateLaunch({ aws: f.aws, settings, scope: plan, directory: f.directory, now: expired });
+  f.add({ plan, stack, id, events });
+  await assert.rejects(read(), /prior release receipt/u);
+  f.objects.set(`expiry/${plan.releaseId}/${plan.launchNonce}/pending.json`, { version: 1, stacks: { [id]: plan } });
+  await assert.rejects(read(), /deletion unverified/u);
+  stack.StackStatus = "DELETE_COMPLETE";
+  delete stack.EnableTerminationProtection;
+  f.state.pages = [[], [makeLaunch("4111").stack]];
+  await assert.rejects(read(), /Active staging/u);
+  f.state.pages = [[]];
+  assert.equal(await read(), id);
+  f.stacks.delete(id);
+  await assert.rejects(read(), /deletion unverified/u);
+  assert.deepEqual(f.deleteRequests, []);
+});
+
+test("rehearsed control handoff rechecks prior retirement and a disabled then enabled single target", async t => {
+  const { bindPrivateControl } = await import("../../scripts/release-qualification/private-ec2-control.mjs");
+  const templateBody = JSON.parse(readFileSync(new URL("../../infra/ephemeral-staging/private-ec2-activation.cfn.json", import.meta.url)));
+  const prior = makeLaunch("4112");
+  const f = fixture(t, prior.plan);
+  prior.id = prior.stack.StackId = prior.id.replace(region, "us-east-1");
+  prior.stack.StackStatus = "DELETE_COMPLETE";
+  delete prior.stack.EnableTerminationProtection;
+  f.add(prior);
+  f.state.pages = [[]];
+  f.objects.set(`expiry/${prior.plan.releaseId}/${prior.plan.launchNonce}/pending.json`, { version: 1, stacks: { [prior.id]: prior.plan } });
+  const prefix = `arn:aws:cloudformation:us-east-1:${account}`;
+  const controlStackArn = prefix + ":stack/lash-her-ephemeral-control/00000000-aaaa-bbbb-cccc-000000000000";
+  const fixedControlParameters = { HostAmi: "ami-0123456789abcdef0", CleanupPrincipal: `arn:aws:iam::${account}:role/cleanup`,
+    ProvisionPrincipal: `arn:aws:iam::${account}:role/provision` };
+  const rule = "lash-her-ephemeral-private-expiry", functionArn = `arn:aws:lambda:us-east-1:${account}:function:${rule}`;
+  const config = { ...settings, region: "us-east-1", controlStackArn, fixedControlParameters };
+  let state = "DISABLED", applied = false, request, fresh = 0;
+  const original = { ...fixedControlParameters, FoundationBucket: settings.bucket, ReleaseId: prior.plan.releaseId,
+    LaunchNonce: prior.plan.launchNonce, LaunchBy: "2026-12-17T00:15:00Z", ExpiryCodeSha256: "f".repeat(64), ExpiryCodeVersion: "old" };
+  const aws = async (service, op, args) => {
+    if (op === "describe-stacks" && args.includes(controlStackArn)) return { Stacks: [{
+      StackId: controlStackArn, StackStatus: applied ? "UPDATE_COMPLETE" : "CREATE_COMPLETE",
+      Parameters: applied ? request.Parameters : Object.entries(original).map(([ParameterKey, ParameterValue]) => ({ParameterKey, ParameterValue}))
+    }] };
+    if (op === "get-template") return { TemplateBody: templateBody };
+    if (op === "describe-rule") return { Arn: `arn:aws:events:us-east-1:${account}:rule/${rule}`, State: state, ScheduleExpression: "rate(5 minutes)" };
+    if (op === "list-targets-by-rule") return { Targets: [{ Arn: functionArn }] };
+    if (op === "get-function-configuration") {
+      const v = Object.fromEntries(request.Parameters.map(p => [p.ParameterKey, p.ParameterValue]));
+      return { FunctionArn: functionArn, Role: `arn:aws:iam::${account}:role/lash-her-ephemeral-private-cleanup`,
+        State: "Active", LastUpdateStatus: "Successful", Runtime: "nodejs24.x",
+        CodeSha256: Buffer.from(v.ExpiryCodeSha256, "hex").toString("base64"),
+        Environment: { Variables: { OWNED_ACCOUNT: account, OWNED_BUCKET: settings.bucket, OWNED_RELEASE_ID: v.ReleaseId,
+          OWNED_LAUNCH_NONCE: v.LaunchNonce, OWNED_LAUNCH_BY: v.LaunchBy } } };
+    }
+    return f.aws(service, op, args);
+  };
+  let claimed;
+  const controller = {
+    launchStore: {
+      create: async (key, value) => {
+        assert.equal(key, "launch-intent/p1-4113-1.json");
+        if (claimed) return false;
+        claimed = value;
+        return true;
+      },
+      read: async () => claimed,
+    },
+    storeExpiry: async (key, packet) => ({ key, version: "new", codeSha256: packet.codeSha256 }),
+    prepare: async value => {
+      request = value;
+      return prefix + ":changeSet/" + request.ChangeSetName + "/00000000-aaaa-bbbb-cccc-000000000000";
+    },
+    describe: async ChangeSetId => ({ templateBody, response: { ChangeSetId, ChangeSetName: request.ChangeSetName,
+      StackId: controlStackArn, Status: "CREATE_COMPLETE", ExecutionStatus: "AVAILABLE", Parameters: request.Parameters,
+      Changes: ["PrivateProvisionRole","PrivateCleanupRole","StackServiceRole","OwnedHostRole","ExpiryFunction"].map(
+        LogicalResourceId => ({ Type: "Resource", ResourceChange: { LogicalResourceId, Action: "Modify", Scope: ["Properties"],
+          ResourceType: templateBody.Resources[LogicalResourceId].Type, Replacement: "False" } })) } }),
+    apply: async () => { assert.equal(fresh, 2); applied = true; },
+    enableRule: async name => { assert.equal(name, rule); assert.ok(applied); state = "ENABLED"; },
+  };
+  const run = () => bindPrivateControl({ aws, settings: config, controller, directory: f.directory, fresh: async () => { fresh++; },
+    custody: {tuple:"sha256:"+"b".repeat(64),sealedDigest:"sha256:"+"c".repeat(64)}, candidateSha256:"sha256:"+"a".repeat(64),
+    candidate: { releaseId: "p1-4113-1", qualificationWorkflow: {runId: "4113"} },
+    qualification: { runId: "4113", attempt: "1", completedAt: new Date().toISOString() }, packet: {codeSha256: "a".repeat(64)} });
+  state = "ENABLED";
+  await assert.rejects(run());
+  assert.equal(request, undefined);
+  state = "DISABLED";
+  assert.match((await run()).approvedNonce, /^[a-f0-9]{32}$/u);
+  assert.equal(fresh, 3);
+  assert.equal(state, "ENABLED");
+  state = "DISABLED";
+  applied = false;
+  await assert.rejects(run(), /Launch already claimed/u);
+  assert.equal(applied, false);
   assert.deepEqual(f.deleteRequests, []);
 });

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes, randomUUID, generateKeyPairSync } from "node:crypto";
+import { createHash, randomBytes, randomUUID, generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync, chownSync, copyFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -8,6 +8,8 @@ import { privateTlsPolicies } from "../configuration.mjs";
 import { courseHarnessAuth, disabledCourseWorkerEnvironment, phase2Workers } from "../phase2-harness-profile.mjs";
 import { nativeRecipient, putNativeOperatorEvidence } from "./native-operator-custody.mjs";
 import { nativeOperatorStorage } from "./native-operator-storage.mjs";
+import { importPrivateImagePins, validatePrivateImagePins } from "./private-oci-intake.mjs";
+import { observePrivateEc2Workers, privateEc2WorkerRestart, runPrivateEc2HostRollback } from "../../../scripts/release-qualification/private-ec2-host-rollback.mjs";
 
 const platforms = ["course", "community", "frontend"];
 const workers = ["course-api", "course-publisher", "course-snapshot", ...phase2Workers, "community-api", "community-worker"];
@@ -108,6 +110,19 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   const nativeOperators = input.nativeOperators === true;
   const signing = input.acceptanceSigning;
   const images = Object.fromEntries(Object.entries(artifacts).map(([key, artifact]) => [key, artifact.image]));
+  const privateOci = input.privateOci;
+  if (privateOci !== undefined) {
+    if (!acceptance || !nativeMigrations || nativeOperators ||
+        !/^[a-f0-9]{64}$/u.test(input.privateNativeFrontend?.sqlArtifactSha256 ?? "") ||
+        !/^[a-f0-9]{64}$/u.test(input.privateNativeFrontend?.schemaBaselineSha256 ?? "")) {
+      throw new Error("Exact private EC2 native migration and browser evidence required");
+    }
+    if (process.env.SSM_ReleaseId !== releaseId || process.env.SSM_LaunchNonce !== launchNonce ||
+        !/^[a-f0-9]{64}$/u.test(process.env.SSM_PacketSha256 ?? "")) {
+      throw new Error("Private image intake requires the exact owned EC2 bootstrap document context");
+    }
+    validatePrivateImagePins(privateOci, input, artifacts);
+  }
   if (!/^p1-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}$/u.test(releaseId) || !/^[a-f0-9]{64}$/u.test(candidateSha256) ||
     !/^[a-f0-9]{40}$/u.test(frontendCommit) || !isIPv4(gatewayIp) || !(Date.parse(expiresAt) > Date.now() + 120_000) ||
     typeof clientRequest !== "string" || !/^-----BEGIN CERTIFICATE REQUEST-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE REQUEST-----\n?$/u.test(clientRequest) ||
@@ -118,7 +133,7 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
       ![signing?.learner, signing?.member].every(key => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key)) ||
       signing.learner === signing.member)) ||
     Object.keys(images).length !== Object.keys(imageVariables).length ||
-    !Object.keys(imageVariables).every(key => imagePattern.test(images[key]) &&
+    !Object.keys(imageVariables).every(key => (privateOci !== undefined || imagePattern.test(images[key])) &&
       /^[a-f0-9]{40}$/u.test(artifacts[key].source) &&
       /^https:\/\/github\.com\/princessdardan\/lash-her-(?:frontend|course-api|community-api)\.git$/u.test(artifacts[key].sourceRepository))) {
     throw new Error("Ephemeral host identity required");
@@ -136,8 +151,9 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   const env = { PATH: process.env.PATH, HOME: "/root", APP_ENV: "staging", RELEASE_DIR: directory,
     ...Object.fromEntries(Object.entries(imageVariables).map(([key, variable]) => [variable, images[key]])) };
   const project = `lash-ephemeral-${releaseId}`;
-  const compose = (...args) => execute("docker", ["compose", "--project-name", project, "--env-file", join(directory, "compose.env"),
-    "-f", join(archive, "compose.yaml"), "-f", join(directory, "compose.override.json"), "--profile", "migration-inspection", ...args], { env });
+  const composeWith = (environment, args) => execute("docker", ["compose", "--project-name", project, "--env-file", join(directory, "compose.env"),
+    "-f", join(archive, "compose.yaml"), "-f", join(directory, "compose.override.json"), "--profile", "migration-inspection", ...args], { env: environment });
+  const compose = (...args) => composeWith(env, args);
   const openssl = (...args) => execute("openssl", args, { cwd: directory });
   write("compose.env", "");
   write("compose.override.json", composeOverride(nativeOperators));
@@ -152,12 +168,43 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", "tls/ca-key.pem", "-out", "tls/ca.pem",
     "-subj", `/CN=${releaseId}`, "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign");
   chmodSync(join(directory, "tls/ca.pem"), 0o644);
+  if (privateOci !== undefined) {
+    mkdirSync(join(directory,"tls/issued"),{mode:0o700});
+    write("tls/index","");
+    write("tls/serial","1000\n");
+    write("tls/issuing.cnf",`[ ca ]
+default_ca = launch
+[ launch ]
+database = tls/index
+new_certs_dir = tls/issued
+certificate = tls/ca.pem
+private_key = tls/ca-key.pem
+serial = tls/serial
+default_md = sha256
+policy = launch_name
+unique_subject = no
+copy_extensions = none
+[ launch_name ]
+commonName = supplied
+`,0o600);
+  }
+  const issue = (request, certificate, extensions) => {
+    if (privateOci === undefined) {
+      openssl("x509","-req","-in",request,"-CA","tls/ca.pem","-CAkey","tls/ca-key.pem","-CAcreateserial",
+        "-days","1","-out",certificate,"-extfile",extensions);
+    } else {
+      const expiry=new Date(Date.parse(expiresAt)).toISOString().slice(2,19).replace(/[-T:]/gu,"")+"Z";
+      openssl("ca","-batch","-notext","-config","tls/issuing.cnf","-in",request,"-out",certificate,
+        "-extensions","launch_leaf","-extfile",extensions,"-enddate",expiry);
+    }
+  };
+  const leafExtensions = (body) => privateOci === undefined ? body :
+    "[launch_leaf]\nbasicConstraints=critical,CA:FALSE\n"+body;
   for (const [name, host] of [["gateway", gatewayIp], ["course", "course-tls"], ["community", "community-tls"], ...databaseCerts]) {
     const path = `tls/${name}`;
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", `${path}/key.pem`, "-out", `${path}/request.csr`, "-subj", `/CN=${host}`);
-    write(`${path}/extensions.cnf`, `subjectAltName=${name === "gateway" ? "IP" : "DNS"}:${host}\nextendedKeyUsage=serverAuth\n`);
-    openssl("x509", "-req", "-in", `${path}/request.csr`, "-CA", "tls/ca.pem", "-CAkey", "tls/ca-key.pem", "-CAcreateserial",
-      "-days", "1", "-out", `${path}/cert.pem`, "-extfile", `${path}/extensions.cnf`);
+    write(`${path}/extensions.cnf`, leafExtensions(`subjectAltName=${name === "gateway" ? "IP" : "DNS"}:${host}\nextendedKeyUsage=serverAuth\n`));
+    issue(`${path}/request.csr`,`${path}/cert.pem`,`${path}/extensions.cnf`);
     const owner = name.endsWith("-db") ? 999 : 65532;
     setOwner(join(directory, path, "key.pem"), owner, owner);
     chmodSync(join(directory, path, "cert.pem"), 0o644);
@@ -167,9 +214,8 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
   copyFileSync(join(directory, "tls/ca.pem"), join(directory, "tls/gateway/client-ca.pem"));
   chmodSync(join(directory, "tls/gateway/client-ca.pem"), 0o644);
   write("tls/client.csr", clientRequest, 0o600);
-  write("tls/client.ext", "extendedKeyUsage=critical,clientAuth\nkeyUsage=critical,digitalSignature\n", 0o600);
-  openssl("x509", "-req", "-in", "tls/client.csr", "-CA", "tls/ca.pem", "-CAkey", "tls/ca-key.pem", "-CAcreateserial",
-    "-days", "1", "-out", "tls/client.pem", "-extfile", "tls/client.ext");
+  write("tls/client.ext", leafExtensions("extendedKeyUsage=critical,clientAuth\nkeyUsage=critical,digitalSignature\n"), 0o600);
+  issue("tls/client.csr","tls/client.pem","tls/client.ext");
   const { vercelTeamSlug: team, vercelProjectSlug: vercelProject, vercelTeamId: ownerId, vercelProjectId: projectId } = settings;
   const courseId = randomUUID(), userId = randomUUID();
   const learnerKey = acceptance ? signing.learner : secret(), memberKey = signing?.member;
@@ -205,8 +251,14 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
     ...(acceptance ? { COMMUNITY_MEMBER_JWT_CURRENT_SECRET: memberKey } : {}) });
   envFile("community-worker.env", { ...dbEnv("community"), COMMUNITY_READER_JWT_CURRENT_SECRET: reader });
   checkCompose(JSON.parse(compose("config", "--format", "json")), images);
+  if (privateOci !== undefined) {
+    const imports = join(directory, "private-imports");
+    mkdirSync(imports, { mode: 0o700 });
+    importPrivateImagePins({ receipt: privateOci, plan: input, directory: imports, artifacts, execute,
+      settings: { account: process.env.SSM_Account, region: process.env.SSM_Region, bucket: process.env.SSM_Bucket } });
+  }
   for (const { image, source, sourceRepository } of Object.values(artifacts)) {
-    execute("docker", ["pull", "--platform", "linux/amd64", image], { env });
+    if (privateOci === undefined) execute("docker", ["pull", "--platform", "linux/amd64", image], { env });
     const [loaded] = JSON.parse(execute("docker", ["image", "inspect", image], { env }));
     if (loaded?.Os !== "linux" || loaded.Architecture !== "amd64" || !loaded.RepoDigests?.includes(image) ||
       loaded.Config?.Labels?.["com.lashher.source.repository"] !== sourceRepository ||
@@ -270,6 +322,11 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
       !Number.isSafeInteger(result.applied) || result.applied < 1) throw new Error("Synthetic migration receipt refused");
     if (nativeMigrations) {
       if (result.native?.status !== "native-disposable-verified") throw new Error("Native migration evidence missing");
+      if (privateOci !== undefined && name === "frontend" &&
+        (result.native.artifactSha256 !== input.privateNativeFrontend.sqlArtifactSha256 ||
+         result.native.schemaBaselineSha256 !== input.privateNativeFrontend.schemaBaselineSha256)) {
+        throw new Error("Frontend native proof differs from signed qualification");
+      }
       sql(name, "ALTER ROLE fixture_migration NOLOGIN");
       if (sql(name, "SELECT (NOT rolcanlogin AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE usename='fixture_migration'))::int FROM pg_roles WHERE rolname='fixture_migration'").trim() !== "1") {
         throw new Error("Disposable migration login did not close");
@@ -292,10 +349,31 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
     sql(name, `CREATE SCHEMA ephemeral_fixture; CREATE TABLE ephemeral_fixture.release(id text PRIMARY KEY);
       INSERT INTO ephemeral_fixture.release VALUES ('${releaseId}');`);
   }
+  let privateRollback, privateWorkerRestart;
   try {
     compose("up", "--pull", "never", "-d", "--wait", "--wait-timeout", "160", ...liveServices);
+    if (privateOci !== undefined) {
+      const priorEnv = {...env,...Object.fromEntries(Object.entries(privateOci.historical)
+        .map(([key,value]) => [imageVariables[key],value.image]))};
+      const historical = (...args) => composeWith(priorEnv,args);
+      const readFixture = () => {
+        const rows = [
+          sql("course", `SELECT id::text||':'||slug||':'||status FROM courses WHERE id='${courseId}';`).trim(),
+          sql("community", `SELECT course_id::text||':'||title FROM community_spaces WHERE course_id='${courseId}';`).trim(),
+          sql("frontend", "SELECT id FROM ephemeral_fixture.release;").trim(),
+        ];
+        if (rows[0] !== `${courseId}:${slug}:published` || rows[1] !== `${courseId}:Ephemeral community ${releaseId}` ||
+            rows[2] !== releaseId) throw new Error("Owned synthetic data failed rollback readback");
+        return "sha256:" + createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+      };
+      privateRollback = runPrivateEc2HostRollback({scope:project,receipt:privateOci,execute,current:compose,historical,
+        services:liveServices,readFixture});
+    }
+    const observeWorkers = () => observePrivateEc2Workers({project,images:privateOci.current,compose,execute});
+    const beforeWorkers = privateOci === undefined ? undefined : observeWorkers();
     if (nativeMigrations) compose("up", "--pull", "never", "-d", "--no-deps", "--force-recreate",
       "--wait", "--wait-timeout", "100", ...acceptanceWorkers);
+    if (beforeWorkers) privateWorkerRestart = privateEc2WorkerRestart(beforeWorkers,observeWorkers());
     if (acceptance) {
       for (const service of acceptanceWorkers) {
         compose("exec", "-T", service, "node", "-e",
@@ -306,10 +384,11 @@ export function startHost(base, input, { execute = run, setOwner = chownSync } =
     compose("stop", ...liveServices);
     throw error;
   }
-  return { releaseId, candidateSha256, gatewayIp, slug, ca: readFileSync(join(directory, "tls/ca.pem"), "utf8"),
+  return { releaseId, candidateSha256, gatewayIp, slug, ...(privateRollback ? {launchNonce,expiresAt,privateRollback} : {}), ca: readFileSync(join(directory, "tls/ca.pem"), "utf8"),
     clientCert: readFileSync(join(directory, "tls/client.pem"), "utf8"),
     ...(acceptance ? { acceptance: { courseId, userId, migrations, workers: acceptanceWorkers,
-      ...(nativeMigrations ? { workerRestartVerified: true } : {}) } } : {}) };
+      ...(nativeMigrations ? { workerRestartVerified: true } : {}),
+      ...(privateWorkerRestart ? { privateWorkerRestart } : {}) } } : {}) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -324,7 +403,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     const value = startHost(base, input);
     if (input.nativeOperators === true) value.acceptance.operatorEvidence = await retainNativeOperatorEvidence(base, input, value);
-    process.stdout.write(JSON.stringify(value) + "\n");
+    const carrier = JSON.stringify(value) + "\n";
+    if (input.privateOci && Buffer.byteLength(carrier) >= 24_000) throw new Error("SSM host receipt exceeds carrier bounds");
+    process.stdout.write(carrier);
   } catch {
     process.stderr.write("Ephemeral host bootstrap failed\n");
     process.exitCode = 1;

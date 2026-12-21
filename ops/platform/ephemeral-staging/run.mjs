@@ -18,6 +18,8 @@ const sourceFiles = [
   "ops/gateway/routes.json", "ops/platform/compose.yaml", "ops/platform/configuration.mjs",
   "ops/platform/phase2-harness-profile.mjs", "ops/platform/harness/owned-image-migrate.mjs",
   "ops/platform/ephemeral-staging/host.mjs", "ops/platform/ephemeral-staging/frontend-fixture.mjs",
+  "ops/platform/ephemeral-staging/private-oci-intake.mjs",
+  "scripts/release-qualification/private-ec2-host-rollback.mjs",
   "ops/platform/ephemeral-staging/native-migration.mjs",
   "ops/platform/ephemeral-staging/native-operator-custody.mjs", "ops/platform/ephemeral-staging/native-operator-storage.mjs",
 ];
