@@ -875,14 +875,22 @@ const error=Object.assign(new Error(${JSON.stringify(canary)}),{code:'ERR_MODULE
 url:${JSON.stringify(pathToFileURL(join(root, "src/lib/private-db/client.ts")).href)},actual:${JSON.stringify(canary)},expected:${JSON.stringify(canary)}});
 Promise.reject(error)${source.harnessCatch}`;
   const options = { encoding: "utf8", timeout: 10_000, maxBuffer: 64_000, env: { PATH: process.env.PATH } };
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e", program], options);
+  const child = spawnSync(process.execPath, ["--input-type=module", "-"], { ...options, input: program });
   assert.ifError(child.error); assert.equal(child.status, 1); assert.equal(child.signal, null); assert.equal(child.stdout, "");
   const original = JSON.parse(child.stderr);
   assert.equal(original.diagnostic.error.code, "ERR_MODULE_NOT_FOUND");
   assert.equal(original.diagnostic.error.module, "src/lib/private-db/client.ts");
-  const parent = spawnSync(process.execPath, ["--input-type=module", "-e",
-    `import {readFileSync} from 'node:fs';const item=JSON.parse(readFileSync(0,'utf8'));${source.parentForward}process.exitCode=1;`],
-  { ...options, input: child.stderr });
+  const parentDirectory = mkdtempSync(join(tmpdir(),"p2-owned-forward-"));
+  let parent;
+  try {
+    const parentFile = join(parentDirectory,"forward.mjs");
+    writeFileSync(parentFile,
+      `import {readFileSync} from 'node:fs';const item=JSON.parse(readFileSync(0,'utf8'));${source.parentForward}process.exitCode=1;`,
+      { mode: 0o600, flag: "wx" });
+    parent = spawnSync(process.execPath,[parentFile],{ ...options, input:child.stderr });
+  } finally {
+    rmSync(parentDirectory,{recursive:true,force:true});
+  }
   assert.ifError(parent.error); assert.equal(parent.status, 1); assert.equal(parent.signal, null); assert.equal(parent.stdout, "");
   assert.deepEqual(JSON.parse(parent.stderr), original.diagnostic);
   assert.equal(parent.stderr.includes(canary), false); assert.equal(parent.stderr.includes(root), false);
