@@ -571,7 +571,12 @@ jobs:
           fi
       - id: scope
         if: steps.documentation-scope.outputs.documentation_only != 'true'
-        run: node scripts/ci-image-inputs.mjs application
+        run: |
+          if [[ "$(node scripts/ci-image-inputs.mjs application --presentation-preflight)" == true ]] &&
+             npm ci --ignore-scripts --prefix tools/api-contract-toolchain; then
+            export CI_PRESENTATION_COMPILER_READY=true
+          fi
+          node scripts/ci-image-inputs.mjs application
   quality-and-unit:
     needs: application-scope
     if: ${{ needs.application-scope.outputs.documentation_only != 'true' }}
