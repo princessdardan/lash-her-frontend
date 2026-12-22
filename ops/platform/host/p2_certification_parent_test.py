@@ -99,6 +99,7 @@ IMAGE_BUILD_ONLY = frozenset({
 HISTORICAL_SOURCE_INVENTORY = 'ops/platform/profiles/frontend-historical-sources/'
 # Match the profiled packager in recreation_source.mjs.
 TEST_ONLY_FIXTURES = frozenset({
+    'ops/greenlight/test_policy.py',
     'ops/platform/frontend-rehearsal.fixture.mjs',
     'ops/platform/p2-lifecycle-receiver-negatives.fixture.mjs',
     'ops/platform/phase2-contract-bindings.fixture.mjs',
