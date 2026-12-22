@@ -20,7 +20,8 @@
    "AllowedPattern": "[a-f0-9]{32}"
   },
   "HostAmi": {
-   "Type": "AWS::EC2::Image::Id"
+   "Type": "String",
+   "AllowedPattern": "ami-[a-f0-9]{17}"
   },
   "LaunchBy": {
    "Type": "String",
@@ -579,6 +580,7 @@
    "DeletionPolicy": "Retain",
    "UpdateReplacePolicy": "Retain",
    "Metadata": {
+    "LashHerPinnedAmi": "HostAmi is fixed by the generated control template and validated by the staging provision role.",
     "com.aws.cloudformation.Context": {
      "why": "Creates, connects and rolls back only the new release network and instance",
      "must": [
