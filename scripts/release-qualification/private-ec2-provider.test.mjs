@@ -91,7 +91,8 @@ function fixture(t) {
       if (state.executionError) throw state.executionError;
       return json({});
     }
-    if (op==="describe-stacks") return json({Stacks:[{StackId:arn,Parameters:parameters,StackStatus:updated++?"UPDATE_COMPLETE":"UPDATE_IN_PROGRESS"}]});
+    if (op==="describe-stacks") return json({Stacks:[{StackId:arn,Parameters:parameters,
+      StackStatus:updated++?(state.updateTerminalStatus ?? "UPDATE_COMPLETE"):"UPDATE_IN_PROGRESS"}]});
     if (op==="enable-rule") {assert.equal(arg("--name"),rule);return json({});}
     if (op==="describe-rule") return json({Arn:`arn:aws:events:${region}:${account}:rule/${rule}`,State:enabled++?"ENABLED":"DISABLED"});
     if (op==="assume-role") {
@@ -115,6 +116,10 @@ test("provider performs a bounded no-replacement update and assumes the provisio
     scope:{releaseId,launchNonce:nonce,launchBy:new Date(Date.now()+600_000).toISOString().split(".")[0]+"Z"},packet:uploaded,settings});
   for (const change of [{TemplateURL:request.TemplateURL.replace("versionId=", "unversioned=")},
     {UsePreviousTemplate:true}, {TemplateBody:"{}"}]) await assert.rejects(controller.prepare({...request,...change}));
+  const foreignAmi = request.Parameters.map(parameter => parameter.ParameterKey === "HostAmi"
+    ? {...parameter, ParameterValue:"ami-11111111111111111"} : parameter);
+  await assert.rejects(controller.prepare({...request, Parameters:foreignAmi}));
+  assert.ok(!state.calls.includes("create-change-set"));
   assert.equal(await controller.prepare(request),id);
   await assert.rejects(controller.apply(id));
   state.propertyId = id.replace(/0$/u, "1");
@@ -208,6 +213,20 @@ test("denied or ambiguous execution cannot be sent again or arm expiry", async t
   }
 });
 
+test("an accepted execution that rolls back cannot arm expiry, delegate or execute again",async t=>{
+  const {open,packet,key,state} = fixture(t);
+  const {aws,control:{controller}} = await open();
+  const request = await preparePreview(controller,key,packet);
+  const views = await controller.describe(id);
+  const verified = checkPrivateControlUpdate({...views,request,changeSetId:id,settings,physical});
+  state.updateTerminalStatus = "UPDATE_ROLLBACK_COMPLETE";
+  await assert.rejects(controller.apply(verified), /Unexpected control transition/u);
+  await assert.rejects(controller.apply(verified));
+  await assert.rejects(controller.enableRule(rule));
+  await assert.rejects(aws("sts","get-caller-identity"));
+  assert.deepEqual(state.calls.slice(-4),["list-change-sets","execute-change-set","describe-stacks","describe-stacks"]);
+});
+
 test("missing, foreign, modified and ambiguous inputs cannot produce a control update",async t=>{
   const {open,packet,key,state} = fixture(t);
   await assert.rejects(open({}),/Temporary AWS/u);
@@ -238,6 +257,7 @@ test("the template pin rejects an unknown version, bucket or region before AWS",
 
 test("the immutable template constrains every fixed parameter without changing any resource", () => {
   const rendered = privateControlTemplate(settings);
+  assert.deepEqual(rendered.Parameters.HostAmi, {Type:"String", AllowedPattern:"ami-[a-f0-9]{17}"});
   const { Rules, ...unchanged } = rendered;
   assert.deepEqual(unchanged, template);
   assert.deepEqual(Object.fromEntries(Rules.PreserveControlParameters.Assertions.map(({Assert}) => {
