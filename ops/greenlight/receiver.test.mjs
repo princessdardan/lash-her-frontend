@@ -131,3 +131,39 @@ test('missing discovery outputs use the pinned AWS target and schema drift fails
   assert.throws(()=>mapTools(c,pins,target,[list[0],{...list[1],outputSchema:shape([])}]));
   assert.throws(()=>mapTools(c,pins,target,[list[0],{...list[1],inputSchema:shape(['binding'])}]));
 });
+
+test('restore comparison detects post-cutoff work, conflicts and uncertain operations', async()=>{
+  const {compareRecovery}=await import('./recovery.mjs');
+  const item=(k,state)=>({pk:'operation/'+k.repeat(64), owner:'f'.repeat(64),state});
+  const a=item('a','completed'), b=item('b','pending'), tail=item('c','completed');
+  const input={sourceId:'source',restoredId:'copy',writersFenced:true,complete:true,
+    source:[a,b,tail],restored:[a,b]};
+  assert.deepEqual(compareRecovery(input), {missing:[tail.pk],reconcile:[b.pk],completed:[a.pk],equivalent:false});
+  assert.ok(compareRecovery({...input,source:[a],restored:[a]}).equivalent);
+  for(const patch of [{complete:false},{writersFenced:false},{restoredId:'source'},
+    {restored:[a,a]},{restored:[{...a,owner:'a'.repeat(64)}]},
+    {restored:[{...b,state:'completed'}]},{restored:[item('d','pending')]},{source:[],restored:[]}])
+    assert.throws(()=>compareRecovery({...input,...patch}));
+});
+
+test('the bounded receiver retry cannot repeat a completion',async()=>{
+  const a=lane('alpha'), s=memory();
+  assert.equal(await a(s,'check'),'checked');
+  assert.equal(await a(s,'operation'),'synthetic-429');
+  assert.equal(await a(s,'retry'),'completed');
+  assert.equal(await a(s,'retry'),'duplicate');
+});
+
+test('a stale proof cannot be revived after recovery', async()=>{
+  const {compareRecovery}=await import('./recovery.mjs');
+  const row=state=>({pk:'proof/'+'a'.repeat(64),owner:'b'.repeat(64),state});
+  const compare=(source,restored)=>compareRecovery({sourceId:'original',restoredId:'copy',
+    writersFenced:true,complete:true,source:[row(source)],restored:[row(restored)]});
+  assert.ok(compare('consumed','consumed').equivalent);
+  for (const state of ['checked','throttled']) {
+    assert.ok(!compare(state,state).equivalent);
+    assert.deepEqual(compare('consumed',state).reconcile,[row(state).pk]);
+    assert.throws(()=>compare(state,'consumed'));
+  }
+  assert.throws(()=>compare('completed','completed'));
+});

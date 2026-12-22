@@ -59,8 +59,40 @@ class GatewayTests(unittest.TestCase):
                         ["allow", "allow", "deny"])
         refused = start + [event(3, "op", "operation", "synthetic-429")]
         self.replay(refused + [event(4, "op", "operation")], ["allow", "allow", "deny"])
+        second_refusal = event(5, "retry", "operation", "synthetic-429")
+        self.replay(refused + [retry, second_refusal, event(6, "third", "operation")],
+                    ["allow", "allow", "allow", "deny"])
         self.replay(refused + [retry, event(6, "again", "operation")],
                     ["allow", "allow", "allow", "deny"])
+
+    def test_live_history_comparison(self):
+        from history_check import compare_history, STEPS
+        pins = {rule: "id-" + rule for _, _, rule in STEPS if rule}
+        calls, events = [], []
+        for i, (phase, verdict, rule) in enumerate(STEPS):
+            call = dict(requestId="test-" + phase, awsRequest="aws-" + str(i),
+                        sessionId="two" if phase == "other" else "one",
+                        binding="changed" if phase == "swap" else "work")
+            calls.append(call)
+            events.append(dict(requestId=call["requestId"], awsRequest=call["awsRequest"],
+                               clientSuppliedPolicySessionId=call["sessionId"], actorHash="trial",
+                               temporal_evaluation_invoked=True, temporal_event_timestamp_ns=i + 1,
+                               decision=verdict, determiningPolicies=[pins[rule]] if rule else []))
+
+        def compare(rows):
+            return compare_history(calls, rows, actor_hash="trial", policy_ids=pins)
+
+        self.assertEqual(compare(events[::-1]), [])
+        for rows in [events[:-1], events[:-1] + events[:1]]:
+            with self.assertRaises(ValueError):
+                compare(rows)
+        for patch in [dict(actorHash="other"), dict(clientSuppliedPolicySessionId="wrong"),
+                      dict(temporal_evaluation_invoked=False), dict(reason="Policy evaluation errors")]:
+            with self.assertRaises(ValueError):
+                compare([{**events[0], **patch}] + events[1:])
+        self.assertEqual(compare(events[:-1] + [{**events[-1], "determiningPolicies": []}]), ["third"])
+        events[3].update(decision="DENY", determiningPolicies=[])
+        self.assertEqual(compare(events), ["refuse"])
 
 
 if __name__ == "__main__":

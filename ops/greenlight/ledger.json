@@ -1,0 +1,64 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Protected isolated Greenlight operation ledger with no runtime grants",
+  "Resources": {
+    "Ledger": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "pk",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "pk",
+            "KeyType": "HASH"
+          }
+        ],
+        "DeletionProtectionEnabled": true,
+        "PointInTimeRecoverySpecification": {
+          "PointInTimeRecoveryEnabled": true,
+          "RecoveryPeriodInDays": 7
+        },
+        "SSESpecification": {
+          "SSEEnabled": true,
+          "SSEType": "KMS"
+        },
+        "OnDemandThroughput": {
+          "MaxReadRequestUnits": 5,
+          "MaxWriteRequestUnits": 5
+        },
+        "Tags": [
+          {
+            "Key": "Purpose",
+            "Value": "GreenlightLedger"
+          },
+          {
+            "Key": "Environment",
+            "Value": "isolated"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "LedgerName": {
+      "Value": {
+        "Ref": "Ledger"
+      }
+    },
+    "LedgerArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Ledger",
+          "Arn"
+        ]
+      }
+    }
+  }
+}
