@@ -1,0 +1,119 @@
+// No Target only. The trusted adapter supplies canonical bindings and evidence.
+// The current request is included in the count. History is pinned to the caller.
+@id("inspect")
+permit (principal, action == Pilot::Action::"CheckExpiredLaunch", resource)
+when {
+  context.input.region == "us-east-1" && context.input.target == "ephemeral-staging"
+  && context.input.binding != "" && context.sessionId != ""
+}
+when temporal {
+  exists (q: String). (
+    Pilot::Action::"CheckExpiredLaunch"::request{ requestId: q, sessionId: context.sessionId }
+    && q != ""
+    && (count for (t: Timepoint). where (formerly within 24h
+        (Pilot::Action::"CheckExpiredLaunch"::request{ requestId: q } && tp(t)))) == 1
+    && !(formerly within 24h Pilot::Action::"RemoveExpiredLaunch"::request{ requestId: q })
+  )
+};
+
+// Match a successful response after the latest check, even with asynchronous replies.
+@id("verified-operation")
+permit (principal, action == Pilot::Action::"RemoveExpiredLaunch", resource)
+when {
+  context.input.region == "us-east-1" && context.input.target == "ephemeral-staging"
+  && context.input.binding != "" && context.sessionId != ""
+}
+when temporal {
+  exists (q: String). (
+    Pilot::Action::"RemoveExpiredLaunch"::request{ requestId: q, sessionId: context.sessionId }
+    && q != ""
+  )
+}
+when temporal {
+  exists (r: String). (
+    (!Pilot::Action::"CheckExpiredLaunch"::request{ requestId: r }
+      since within 10m Pilot::Action::"CheckExpiredLaunch"::response{
+        requestId: r, sessionId: context.sessionId, callerResource: resource,
+        input.binding: context.input.binding, input.target: context.input.target,
+        input.region: context.input.region,
+        output.identity: true,
+        output.signedRelease: true,
+        output.exactArn: true,
+        output.ownership: true,
+        output.inventory: true,
+        output.expired: true,
+        output.cleanupEnabled: true
+      })
+    && r != ""
+    && !(formerly within 24h Pilot::Action::"RemoveExpiredLaunch"::request{ requestId: r })
+    && (!Pilot::Action::"CheckExpiredLaunch"::request{ sessionId: context.sessionId, callerResource: resource,
+        input.binding: context.input.binding, input.target: context.input.target,
+        input.region: context.input.region }
+      since within 24h Pilot::Action::"CheckExpiredLaunch"::request{
+        requestId: r, sessionId: context.sessionId, callerResource: resource,
+        input.binding: context.input.binding, input.target: context.input.target,
+        input.region: context.input.region
+      })
+  )
+};
+
+@id("reused-operation-id")
+forbid (principal, action == Pilot::Action::"RemoveExpiredLaunch", resource)
+when temporal {
+  exists (q: String). (
+    Pilot::Action::"RemoveExpiredLaunch"::request{ requestId: q }
+    && (count for (t: Timepoint). where (formerly within 24h
+        (Pilot::Action::"RemoveExpiredLaunch"::request{ requestId: q } && tp(t)))) > 1
+  )
+};
+
+@id("operation-id-is-check-id")
+forbid (principal, action == Pilot::Action::"RemoveExpiredLaunch", resource)
+when temporal {
+  exists (q: String). (
+    Pilot::Action::"RemoveExpiredLaunch"::request{ requestId: q }
+    && (formerly within 24h Pilot::Action::"CheckExpiredLaunch"::request{ requestId: q })
+  )
+};
+
+// Refuse ambiguous evidence even if a denied or malformed call has a response.
+@id("ambiguous-request")
+forbid (principal, action == Pilot::Action::"RemoveExpiredLaunch", resource)
+when temporal {
+  exists (r: String). (
+    (!Pilot::Action::"CheckExpiredLaunch"::request{ sessionId: context.sessionId, callerResource: resource,
+        input.binding: context.input.binding, input.target: context.input.target,
+        input.region: context.input.region }
+      since within 24h Pilot::Action::"CheckExpiredLaunch"::request{
+        requestId: r, sessionId: context.sessionId, callerResource: resource,
+        input.binding: context.input.binding, input.target: context.input.target,
+        input.region: context.input.region
+      })
+    && (count for (t: Timepoint). where (formerly within 24h
+        (Pilot::Action::"CheckExpiredLaunch"::request{ requestId: r } && tp(t)))) > 1
+  )
+};
+
+@id("ambiguous-response")
+forbid (principal, action == Pilot::Action::"RemoveExpiredLaunch", resource)
+when temporal {
+  exists (r: String). (
+    (!Pilot::Action::"CheckExpiredLaunch"::request{ sessionId: context.sessionId, callerResource: resource,
+        input.binding: context.input.binding, input.target: context.input.target,
+        input.region: context.input.region }
+      since within 24h Pilot::Action::"CheckExpiredLaunch"::request{
+        requestId: r, sessionId: context.sessionId, callerResource: resource,
+        input.binding: context.input.binding, input.target: context.input.target,
+        input.region: context.input.region
+      })
+    && (count for (t: Timepoint). where (formerly within 24h
+        (Pilot::Action::"CheckExpiredLaunch"::response{ requestId: r } && tp(t)))) > 1
+  )
+};
+
+@id("block-second-attempt")
+forbid (principal, action == Pilot::Action::"RemoveExpiredLaunch", resource)
+when temporal {
+  (count for (t: Timepoint). where (formerly within 24h
+    (Pilot::Action::"RemoveExpiredLaunch"::request{ input.binding: context.input.binding } && tp(t)))) > 1
+};
