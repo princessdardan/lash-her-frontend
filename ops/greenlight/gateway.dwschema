@@ -1,0 +1,30 @@
+// AgentCore gateway event schema.
+//
+// `request` is the decision event; `response` and `error` are history. Every event
+// carries the call's inputs, the principal and gateway, the request id, and is
+// pinned to the session it happened in.
+
+decision event <A>::request {
+    ...inputs(A),
+    eventPrincipal:   principalType(A),
+    eventResource:    resourceType(A),
+    requestId:         String,
+    pin sessionId: String = context.sessionId,
+}
+
+event <A>::response {
+    ...inputs(A),
+    ...outputs(A),
+    eventPrincipal:   principalType(A),
+    eventResource:    resourceType(A),
+    requestId:         String,
+    pin sessionId: String = context.sessionId,
+}
+
+event <A>::error {
+    ...inputs(A),
+    eventPrincipal:   principalType(A),
+    eventResource:    resourceType(A),
+    requestId:         String,
+    pin sessionId: String = context.sessionId,
+}

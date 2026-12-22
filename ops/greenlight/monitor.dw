@@ -1,0 +1,49 @@
+// Diagnostic replay only. The receiver verifies signatures and holds the durable claim.
+@id("check")
+permit (principal, action == AgentCore::Action::"frontend___CheckExpiredLaunch", resource)
+when {
+  principal is AgentCore::IamEntity && context.input.target == "ephemeral-staging"
+  && context.input.region == "us-east-1" && context.input.binding != ""
+  && context.input.ticket != "" && context.input.requestId != ""
+  && context.sessionId != "" && context.sessionId == context.input.sessionId
+};
+
+@id("observed-operation")
+permit (principal, action == AgentCore::Action::"frontend___RemoveExpiredLaunch", resource)
+when {
+  principal is AgentCore::IamEntity && context.input.target == "ephemeral-staging"
+  && context.input.region == "us-east-1" && context.input.binding != ""
+  && context.input.ticket != "" && context.input.requestId != ""
+  && context.sessionId != "" && context.sessionId == context.input.sessionId
+}
+when temporal {
+  (!AgentCore::Action::"frontend___CheckExpiredLaunch"::request{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target }
+    since within 5m AgentCore::Action::"frontend___CheckExpiredLaunch"::response{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target, output.status: "checked" })
+}
+when temporal {
+  ((count for (t: Timepoint). where (formerly within 5m
+    (AgentCore::Action::"frontend___RemoveExpiredLaunch"::request{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target } && tp(t)))) == 1)
+};
+
+@id("after-refusal")
+permit (principal, action == AgentCore::Action::"frontend___RemoveExpiredLaunch", resource)
+when {
+  principal is AgentCore::IamEntity && context.input.target == "ephemeral-staging"
+  && context.input.region == "us-east-1" && context.input.binding != ""
+  && context.input.ticket != "" && context.input.requestId != ""
+  && context.sessionId != "" && context.sessionId == context.input.sessionId
+}
+when temporal {
+  (!AgentCore::Action::"frontend___CheckExpiredLaunch"::request{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target }
+    since within 5m AgentCore::Action::"frontend___CheckExpiredLaunch"::response{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target, output.status: "checked" })
+}
+when temporal {
+  ((count for (t: Timepoint). where (formerly within 5m
+    (AgentCore::Action::"frontend___RemoveExpiredLaunch"::request{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target } && tp(t)))) == 2)
+}
+when temporal {
+  formerly within 5m AgentCore::Action::"frontend___RemoveExpiredLaunch"::response{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target, output.status: "synthetic-429" }
+}
+when temporal {
+  !(formerly within 5m AgentCore::Action::"frontend___RemoveExpiredLaunch"::response{ sessionId: context.sessionId, eventResource: resource, input.binding: context.input.binding, input.ticket: context.input.ticket, input.region: context.input.region, input.target: context.input.target, input.requestId: context.input.requestId })
+};

@@ -1,0 +1,11 @@
+{
+  "name": "frontend",
+  "repository": "princessdardan/lash-her-frontend",
+  "rid": "1114139712",
+  "check": "CheckExpiredLaunch",
+  "operation": "RemoveExpiredLaunch",
+  "target": "ephemeral-staging",
+  "prefix": "remove-",
+  "suffix": "",
+  "visibility": "public"
+}

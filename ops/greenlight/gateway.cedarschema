@@ -1,0 +1,180 @@
+namespace AgentCore {
+  type ContentFilterFinding = {
+    confidenceScore: decimal
+  };
+
+  type ID_076f562b28_frontend___CheckExpiredLaunchInput = {
+    binding: String,
+    region: String,
+    requestId: String,
+    sessionId: String,
+    target: String,
+    ticket: String
+  };
+
+  type ID_a4891e6a54_frontend___RemoveExpiredLaunchInput = {
+    binding: String,
+    region: String,
+    requestId: String,
+    sessionId: String,
+    target: String,
+    ticket: String
+  };
+
+  type ID_d4f3ed47f6_frontend___CheckExpiredLaunchOutput = {
+    action?: String,
+    awsRequest?: String,
+    binding?: String,
+    digest?: String,
+    gateway?: String,
+    region?: String,
+    requestId?: String,
+    sessionId?: String,
+    status: String,
+    target?: String,
+    targetId?: String,
+    tool?: String
+  };
+
+  type ID_d801255893_frontend___RemoveExpiredLaunchOutput = {
+    action?: String,
+    awsRequest?: String,
+    binding?: String,
+    digest?: String,
+    gateway?: String,
+    region?: String,
+    requestId?: String,
+    sessionId?: String,
+    status: String,
+    target?: String,
+    targetId?: String,
+    tool?: String
+  };
+
+  type PromptAttackFinding = {
+    confidenceScore: decimal
+  };
+
+  type SensitiveInfoFinding = {
+    confidenceScore: decimal
+  };
+
+  type SystemContext = {
+    now: datetime
+  };
+
+  entity Gateway;
+
+  entity IamEntity = {
+    id: String
+  };
+
+  entity OAuthUser = {
+    id: String
+  } tags String;
+
+  entity UnauthenticatedUser;
+
+  action "CallTool" in [Action::"Mcp"] appliesTo {
+    principal: [OAuthUser, IamEntity, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      isOutput: Bool,
+      output?: {      },
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "Http" appliesTo {
+    principal: [OAuthUser, IamEntity, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      isOutput: Bool,
+      output?: {      },
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "InvokeAgent" in [Action::"Http"] appliesTo {
+    principal: [OAuthUser, IamEntity, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      input?: {      },
+      isOutput: Bool,
+      output?: {      },
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "InvokeLLM" in [Action::"Http"] appliesTo {
+    principal: [OAuthUser, IamEntity, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      input?: {      },
+      isOutput: Bool,
+      output?: {      },
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "Mcp" appliesTo {
+    principal: [OAuthUser, IamEntity, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      isOutput: Bool,
+      output?: {      },
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "UnknownTool" in [Action::"CallTool"] appliesTo {
+    principal: [OAuthUser, IamEntity, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      isOutput: Bool,
+      output?: {      },
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "frontend" in [Action::"Mcp"] appliesTo {
+    principal: [IamEntity, OAuthUser, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      isOutput: Bool,
+      output: {      },
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "frontend___CheckExpiredLaunch" in [Action::"CallTool", Action::"frontend"] appliesTo {
+    principal: [IamEntity, OAuthUser, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      input: ID_076f562b28_frontend___CheckExpiredLaunchInput,
+      isOutput: Bool,
+      output?: ID_d4f3ed47f6_frontend___CheckExpiredLaunchOutput,
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+
+  action "frontend___RemoveExpiredLaunch" in [Action::"CallTool", Action::"frontend"] appliesTo {
+    principal: [IamEntity, OAuthUser, UnauthenticatedUser],
+    resource: [Gateway],
+    context: {
+      input: ID_a4891e6a54_frontend___RemoveExpiredLaunchInput,
+      isOutput: Bool,
+      output?: ID_d801255893_frontend___RemoveExpiredLaunchOutput,
+      sessionId: String,
+      system: SystemContext
+    }
+  };
+}
