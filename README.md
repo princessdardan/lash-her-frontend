@@ -439,3 +439,17 @@ Do not promote if:
 - `docs/training-afterpay-square-invoice.md` - optional training Afterpay invoice flow.
 - `docs/vulnerability-remediation-plan.md` - dependency audit and remediation policy.
 - `docs/lash-her-brand-kit.html` - visual and brand reference.
+
+## AWS access in Codex
+
+For local AWS work, use Python 3.11+, AWS CLI v2, `uvx`, Codex CLI and the existing
+`lash-her-deploy` profile. In each new trusted checkout, run `npm run aws:setup`
+once and reopen Codex. Setup writes only the ignored project `.codex/config.toml`.
+It pins the proxy, allows 30 seconds for AWS startup and gives optional MCP servers
+a shared 15-second startup window. The Oregon MCP endpoint targets AWS operations
+in `us-east-1`. No account permissions change.
+
+Run `npm run aws:doctor` with network and local cache access. It checks the CLI
+and a fresh, ephemeral Codex thread using STS GetCallerIdentity. A nonzero result
+means at least one check failed. See the [recovery steps](.agents/skills/lash-her-aws/SKILL.md)
+before changing login or permissions. Run `npm run test:aws` for offline checks.

@@ -1,5 +1,13 @@
 # AGENTS.md
 
+## AWS access
+
+For live AWS tasks, follow [lash-her-aws](.agents/skills/lash-her-aws/SKILL.md).
+Load `aws-secrets-manager` first for credential or secret handling. Run
+`npm run aws:setup` once per new trusted checkout, then `npm run aws:doctor`.
+Prefer AWS MCP and use the verified `lash-her-deploy` CLI fallback in `us-east-1`
+when MCP is unavailable. Never automatically retry a write or switch to a broader role.
+
 ## What this repo is
 
 - Root package is the active Next.js 16 app; run commands from the repo root, not a nested `frontend/` directory.

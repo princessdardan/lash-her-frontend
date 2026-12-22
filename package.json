@@ -6,6 +6,9 @@
     "node": "24.x"
   },
   "scripts": {
+    "aws:setup": "python3 -B scripts/aws_access/setup.py",
+    "aws:doctor": "python3 -uB scripts/aws_access/doctor.py",
+    "test:aws": "python3 -B -m unittest discover -s scripts/aws_access",
     "dev": "next dev",
     "prebuild": "node scripts/validate-sanity-env.mjs",
     "build": "next build --webpack",
