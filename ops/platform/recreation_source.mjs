@@ -62,9 +62,10 @@ export async function verifyOperatorCi({api,sourceCommit,branch,workflowBytes}) 
     ciUrl:`https://github.com/${repository}/actions/runs/${run.id}`,applicationCandidateRebuilt:false};
 }
 
-// These fixtures are imported exclusively by test modules. The identity
-// probe fixture is also used by the installed harness and must ship.
-const testOnlyFixtures = new Set([
+// These paths are used exclusively by local tests. The identity probe fixture
+// is also used by the installed harness and must ship.
+const testOnlyFiles = new Set([
+  "ops/greenlight/test_policy.py",
   "ops/platform/frontend-rehearsal.fixture.mjs",
   "ops/platform/p2-lifecycle-receiver-negatives.fixture.mjs",
   "ops/platform/phase2-contract-bindings.fixture.mjs",
@@ -75,7 +76,7 @@ function readBoundedOperatorSourceFiles(source, bounds, { omitTestFiles = false 
   const git=args=>execFileSync("git",["-C",source,...args],{encoding:"utf8",timeout:10000,maxBuffer:16_000_000,
     stdio:["ignore","pipe","pipe"]});
   const paths=git(["ls-files","-z","--","ops"]).split("\0").filter(path=>path&&/\.(?:py|mjs|json|yaml|yml|service|timer|sh|guard)$/u.test(path)
-    && (!omitTestFiles || (!testOnlyFixtures.has(path) && !/(?:\.test\.mjs|_test\.py)$/u.test(path))));
+    && (!omitTestFiles || (!testOnlyFiles.has(path) && !/(?:\.test\.mjs|_test\.py)$/u.test(path))));
   // Complete integration includes fixed certification and rotation packages.
   // Keep source count finite; aggregate and transport bytes are bounded separately.
   assert.ok(paths.length>0&&paths.length<=bounds.files);
