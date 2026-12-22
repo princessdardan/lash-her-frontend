@@ -1,6 +1,7 @@
 """Offline No Target regressions. Run with Python 3 and Dogwood 1.1.0 on PATH."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -63,6 +64,36 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(dogwood("validate")["passed_without_warnings"])
         self.replay(check() + [operation()], "allow", "allow")
         self.replay([operation()], "deny")
+
+    def test_adapter_identifiers(self):
+        # Run the real adapter against fixture providers. Only the identifiers
+        # come from the adapter. The evidence flags are synthetic No Target data.
+        result = subprocess.run(
+            ["node", "--test", "--test-reporter=tap",
+             "--test-name-pattern=expiry adapter identifiers", "ops/platform/ephemeral-expiry.test.mjs"],
+            cwd=HERE.parents[1], env={"PATH": os.environ["PATH"]},
+            text=True, capture_output=True, timeout=40, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        prefix = "# adapter-identifiers "
+        rows = [json.loads(line[len(prefix):]) for line in result.stdout.splitlines()
+                if line.startswith(prefix)]
+        self.assertEqual(len(rows), 1)
+        ids = rows[0]
+        session, binding = ids["sessionId"], ids["binding"]
+        inspection, action = ids["checkRequestId"], ids["operationRequestId"]
+        self.assertRegex(session, r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+        self.assertRegex(binding, r"^[a-f0-9]{64}$")
+        self.assertEqual(len({inspection, action, session, binding}), 4)
+        for value in [inspection, action]:
+            self.assertRegex(value, r"^[a-z0-9-]{1,128}$")
+        scope = {"binding": binding, "session": session}
+        proof = check(request_id=inspection, **scope)
+        request = operation(request_id=action, **scope)
+        self.replay(proof + [request], "allow", "allow")
+        self.replay(proof + [operation(request_id=inspection, **scope)], "allow", "deny")
+        self.replay(proof + check(3, inspection, False, **scope) + [request], "allow", "deny", "deny")
+        self.replay(proof + [request, operation(11, action, **scope)], "allow", "allow", "deny")
 
     def test_empty_identifiers(self):
         for scope in ({"binding": ""}, {"session": ""}):
