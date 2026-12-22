@@ -280,7 +280,8 @@ test("selected fixed dependencies are installed at the reviewed versions", async
     vite: ["8.3.8"],
     postcss: ["8.5.31"],
     "source-map-js": ["1.2.2"],
-    "postcss-selector-parser": ["7.1.7"],
+    "postcss-selector-parser": ["7.1.8"],
+    domutils: ["4.1.2"],
     undici: ["6.29.1", "7.30.1", "8.13.1"],
     zod: ["4.6.6"],
   };
