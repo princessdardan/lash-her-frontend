@@ -64,15 +64,17 @@ test("the complete committed operator source fits the profiled expanded envelope
   assert.ok(files.some(file=>file.path==="ops/gateway/assessment-attempt.mjs"));
   assert.ok(files.some(file=>file.path==="ops/platform/p2-identity-negative-probe.fixture.mjs"));
   assert.ok(files.every(file=>!/(?:\.test\.mjs|_test\.py)$/u.test(file.path)));
+  assert.ok(files.every(file=>file.path!=="ops/greenlight/test_policy.py"));
   assert.equal(files.filter(file=>file.path.startsWith("ops/platform/profiles/frontend-historical-sources/")).length,33);
   assert.ok(Buffer.byteLength(JSON.stringify({commit:sourceCommit,files}))<=65_000_000);
 });
-test("only the profiled operator bundle excludes tests and the four test-only fixtures",()=> {
+test("only the profiled operator bundle excludes tests and the explicit test-only files",()=> {
   const directory=mkdtempSync(join(tmpdir(),"p2-source-tests-"));
   const git=args=>execFileSync("git",["-C",directory,...args],{stdio:["ignore","pipe","pipe"]});
   try {
     git(["init","--quiet"]);mkdirSync(join(directory,"ops"));
-    const paths=["ops/owned-runtime.mjs","ops/owned-runtime.test.mjs","ops/owned_runtime_test.py","ops/test-owned-command.mjs"];
+    mkdirSync(join(directory,"ops/greenlight"));
+    const paths=["ops/owned-runtime.mjs","ops/owned-runtime.test.mjs","ops/owned_runtime_test.py","ops/test-owned-command.mjs","ops/greenlight/test_policy.py"];
     mkdirSync(join(directory,"ops/platform"));
     const runtimeFixture="ops/platform/new-command.fixture.mjs";
     paths.push(runtimeFixture,...["frontend-rehearsal","p2-lifecycle-receiver-negatives","phase2-contract-bindings","release-inputs"]
