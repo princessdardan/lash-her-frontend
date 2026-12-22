@@ -57,7 +57,7 @@ export async function privateEc2Provider({ settings, directory, releaseId, env =
   assert.ok(caller.Account === account &&
     caller.Arn?.startsWith(`arn:aws:sts::${account}:assumed-role/${controllerName}/`), "Unexpected control principal");
   const launchStore = privateLaunchIntentStore({aws:client,settings,directory,releaseId});
-  let uploaded, changeId, verified, applied = false, armed = false, provisionClient;
+  let uploaded, changeId, verified, applyAttempted = false, applied = false, armed = false, provisionClient;
   const cfn = (op, args) => client("cloudformation", op, ["--stack-name", stack, ...args]);
   const controller = {
     launchStore,
@@ -100,7 +100,7 @@ export async function privateEc2Provider({ settings, directory, releaseId, env =
       return changeId;
     },
     async describe(id) {
-      assert.ok(changeId && id === changeId && !applied);
+      assert.ok(changeId && id === changeId && !applyAttempted);
       verified = undefined;
       const args = ["--change-set-name",id];
       const response = await waitFor(() => cfn("describe-change-set", [...args,"--no-paginate"]),
@@ -112,7 +112,16 @@ export async function privateEc2Provider({ settings, directory, releaseId, env =
       return {response,propertyPreview,templateBody};
     },
     async apply(id) {
-      assert.ok(id && id === changeId && id === verified && !applied);
+      assert.ok(id && id === changeId && id === verified && !applyAttempted);
+      applyAttempted = true;
+      // Executing a change set deletes its siblings. Refuse an incomplete inventory.
+      const { Summaries: summaries, NextToken: nextToken } = await cfn("list-change-sets", ["--no-paginate"]);
+      assert.ok(nextToken == null && Array.isArray(summaries) && summaries.length === 1,
+        "Expected exactly one control change set");
+      const [summary] = summaries;
+      assert.ok(summary.StackId === stack && summary.ChangeSetId === id &&
+        summary.ChangeSetName === "scope-" + uploaded.nonce && summary.Status === "CREATE_COMPLETE" &&
+        summary.ExecutionStatus === "AVAILABLE", "The sole control change set must be the verified executable preview");
       await cfn("execute-change-set",["--change-set-name",id,"--client-request-token","bind-" + uploaded.nonce]);
       await waitFor(() => describeStack(client, stack),
         s => s?.StackId === stack && s.StackStatus === "UPDATE_COMPLETE" &&

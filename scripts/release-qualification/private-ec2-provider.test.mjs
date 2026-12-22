@@ -13,6 +13,7 @@ const prefix = `arn:aws:cloudformation:${region}:${account}`;
 const arn = prefix + ":stack/lash-her-ephemeral-control/00000000-aaaa-bbbb-cccc-000000000000";
 const id = prefix + ":changeSet/scope-" + nonce + "/00000000-aaaa-bbbb-cccc-000000000000";
 const rule = "lash-her-ephemeral-private-expiry";
+const summary = {StackId:arn,ChangeSetId:id,ChangeSetName:"scope-"+nonce,Status:"CREATE_COMPLETE",ExecutionStatus:"AVAILABLE"};
 const mutable = ["PrivateProvisionRole", "PrivateCleanupRole", "OwnedHostRole", "StackServiceRole", "ExpiryFunction"];
 const physical = Object.fromEntries(mutable.map(name => [name, `physical-${name}`]));
 const ami = "ami-0123456789abcdef0";
@@ -31,7 +32,7 @@ function fixture(t) {
   const packet = {packet:file,size:body.length,codeSha256};
   const key = `bootstrap/${releaseId}/${nonce}/expiry-${codeSha256}.zip`;
   const state = {calls:[], role:"controller", stackId:arn, hash:Buffer.from(codeSha256,"hex").toString("base64"),
-    propertyReads:0, propertyId:id};
+    propertyReads:0, propertyId:id, inventory:{Summaries:[summary]}};
   let described = 0, updated = 0, enabled = 0, parameters;
   const execute = async (bin, argv, {env}) => {
     assert.equal(bin,"aws");
@@ -62,8 +63,11 @@ function fixture(t) {
     if (op==="describe-change-set") {
       assert.equal(arg("--change-set-name"),id);
       assert.ok(args.includes("--no-paginate"));
-      if (!described++) return json({Status:"CREATE_PENDING"});
       const propertyView = args.includes("--include-property-values");
+      if (state.deniedRead === (propertyView ? "properties" : "structural")) {
+        throw Object.assign(new Error("Denied read"), {stderr:"AccessDenied"});
+      }
+      if (!described++) return json({Status:"CREATE_PENDING"});
       if (propertyView) state.propertyReads++;
       return json({ChangeSetId:propertyView ? state.propertyId : id,ChangeSetName:"scope-"+nonce,StackId:arn,Status:"CREATE_COMPLETE",
         ExecutionStatus:"AVAILABLE",Parameters:parameters,Changes:mutable.map(LogicalResourceId=>({Type:"Resource",ResourceChange:{
@@ -76,8 +80,15 @@ function fixture(t) {
       assert.equal(arg("--change-set-name"),id);
       return json({TemplateBody:privateControlTemplate(settings)});
     }
+    if (op==="list-change-sets") {
+      assert.deepEqual(args, ["--stack-name", arn, "--no-paginate"]);
+      if (state.inventoryError) throw state.inventoryError;
+      return json(state.inventory);
+    }
     if (op==="execute-change-set") {
       assert.equal(arg("--change-set-name"),id);
+      assert.equal(arg("--client-request-token"),"bind-"+nonce);
+      if (state.executionError) throw state.executionError;
       return json({});
     }
     if (op==="describe-stacks") return json({Stacks:[{StackId:arn,Parameters:parameters,StackStatus:updated++?"UPDATE_COMPLETE":"UPDATE_IN_PROGRESS"}]});
@@ -118,8 +129,83 @@ test("provider performs a bounded no-replacement update and assumes the provisio
   assert.match((await aws("sts","get-caller-identity")).Arn,/private-provision\//u);
   assert.equal(state.calls.filter(op=>op==="assume-role").length,1);
   assert.equal(state.calls.filter(op=>op==="execute-change-set").length,1);
+  const list = state.calls.indexOf("list-change-sets");
+  assert.ok(list > state.calls.lastIndexOf("get-template"));
+  assert.equal(state.calls[list + 1],"execute-change-set");
   assert.equal(state.propertyReads,2);
   assert.ok(!state.calls.some(op=>op.startsWith("delete-")));
+});
+
+async function preparePreview(controller, key, packet) {
+  const uploaded = await controller.storeExpiry(key,packet);
+  const observed = {id:arn,prior:{...pins,FoundationBucket:settings.bucket}};
+  const scope = {releaseId,launchNonce:nonce,launchBy:new Date(Date.now()+600_000).toISOString().split(".")[0]+"Z"};
+  const request = planPrivateControlUpdate({observed,scope,packet:uploaded,settings});
+  assert.equal(await controller.prepare(request),id);
+  return request;
+}
+
+test("a denied describe stops without another identifier, execution or delegation", async t=>{
+  for (const [view,readCount] of [["structural",1],["properties",3]]) {
+    await t.test(view,async t=>{
+      const {open,packet,key,state} = fixture(t);
+      const {aws,control:{controller}} = await open();
+      await preparePreview(controller,key,packet);
+      state.deniedRead = view;
+      await assert.rejects(controller.describe(id),/cloudformation describe-change-set/u);
+      await assert.rejects(controller.apply(id));
+      await assert.rejects(controller.enableRule(rule));
+      await assert.rejects(aws("sts","get-caller-identity"));
+      assert.equal(state.calls.filter(op=>op==="describe-change-set").length,readCount);
+      assert.ok(!state.calls.some(op=>["get-template","list-change-sets","execute-change-set","enable-rule","assume-role"].includes(op)));
+    });
+  }
+});
+
+test("execution requires a complete inventory containing only the verified change set", async t=>{
+  for (const [label,inventory] of Object.entries({
+    missing:{Summaries:[]},
+    sibling:{Summaries:[summary,{...summary,ChangeSetId:id.replace(/0$/u,"1")}]},
+    morePages:{Summaries:[summary],NextToken:"more"},
+    foreign:{Summaries:[{...summary,StackId:arn.replace(/0$/u,"1")}]},
+    substituted:{Summaries:[{...summary,ChangeSetId:id.replace(/0$/u,"1")}]},
+    wrongNonce:{Summaries:[{...summary,ChangeSetName:"scope-"+"b".repeat(32)}]},
+    stale:{Summaries:[{...summary,ExecutionStatus:"OBSOLETE"}]},
+    unavailable:{Summaries:[{...summary,Status:"FAILED",ExecutionStatus:"UNAVAILABLE"}]},
+    denied:{},
+  })) {
+    await t.test(label,async t=>{
+      const {open,packet,key,state} = fixture(t);
+      const {controller} = (await open()).control;
+      const request = await preparePreview(controller,key,packet);
+      const previews = await controller.describe(id);
+      const verified = checkPrivateControlUpdate({...previews,request,changeSetId:id,settings,physical});
+      state.inventory = inventory;
+      if (label==="denied") state.inventoryError = Object.assign(new Error("Denied inventory"),{stderr:"AccessDenied"});
+      await assert.rejects(controller.apply(verified),/exactly one control change set|sole control change set|cloudformation list-change-sets/u);
+      await assert.rejects(controller.enableRule(rule));
+      assert.equal(state.calls.at(-1),"list-change-sets");
+    });
+  }
+});
+
+test("denied or ambiguous execution cannot be sent again or arm expiry", async t=>{
+  for (const stderr of ["AccessDenied","connection timed out after request"]) {
+    await t.test(stderr,async t=>{
+      const {open,packet,key,state} = fixture(t);
+      const {aws,control:{controller}} = await open();
+      const request = await preparePreview(controller,key,packet);
+      const previews = await controller.describe(id);
+      const verified = checkPrivateControlUpdate({...previews,request,changeSetId:id,settings,physical});
+      state.executionError = Object.assign(new Error("Execution failed"),{stderr});
+      await assert.rejects(controller.apply(verified),/cloudformation execute-change-set/u);
+      await assert.rejects(controller.apply(verified));
+      await assert.rejects(controller.describe(verified));
+      await assert.rejects(controller.enableRule(rule));
+      await assert.rejects(aws("sts","get-caller-identity"));
+      assert.deepEqual(state.calls.slice(-2),["list-change-sets","execute-change-set"]);
+    });
+  }
 });
 
 test("missing, foreign, modified and ambiguous inputs cannot produce a control update",async t=>{
