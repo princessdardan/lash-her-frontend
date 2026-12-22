@@ -6,6 +6,9 @@
     "node": "24.x"
   },
   "scripts": {
+    "aws:setup": "python3 -B scripts/aws_access/setup.py",
+    "aws:doctor": "python3 -uB scripts/aws_access/doctor.py",
+    "test:aws": "python3 -B -m unittest discover -s scripts/aws_access",
     "dev": "next dev",
     "prebuild": "node scripts/validate-sanity-env.mjs",
     "build": "next build --webpack",
@@ -135,7 +138,7 @@
     "@types/pg": "^8.20.0",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "@types/sanitize-html": "^2.16.1",
+    "@types/sanitize-html": "^2.16.2",
     "@types/ws": "8.18.1",
     "babel-plugin-react-compiler": "1.0.0",
     "baseline-browser-mapping": "^2.10.8",
@@ -165,6 +168,7 @@
     "@eslint/eslintrc": {
       "js-yaml": "4.3.2"
     },
+    "@sanity/cli-build": "7.7.4",
     "@sanity/runtime-cli": {
       "adm-zip": "0.6.1"
     },
@@ -184,7 +188,7 @@
     "valibot": "1.4.2",
     "source-map-js": "1.2.2",
     "@tailwindcss/typography": {
-      "postcss-selector-parser": "7.1.7"
+      "postcss-selector-parser": "7.1.8"
     },
     "braces": "$braces",
     "zod": "4.6.6",

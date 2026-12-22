@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { assertOwnedResources, assertOwnedStack, hash, isReleaseId, RELEASE_LIFETIME, resourceTypes, stackName, stackTags } from "./policy.mjs";
+import { assertOwnedResources, assertOwnedStack, hash, isReleaseId, matchesStackId, RELEASE_LIFETIME, resourceTypes, stackName, stackTags } from "./policy.mjs";
 import { privateEc2ResourceTypes, privateEc2ToolchainParameters } from "./ec2-toolchain.mjs";
 
 const exec = promisify(execFile);
@@ -32,7 +33,8 @@ export function awsClient(settings, execute = exec, credentials = process.env) {
   return async (service, operation, args = [], tolerate) => {
     try {
       const { stdout } = await execute("aws", ["--region", settings.region, "--output", "json", "--no-cli-pager", service, operation, ...args],
-        { encoding: "utf8", timeout: 80_000, maxBuffer: 16_000_000, env });
+        { encoding: "utf8", timeout: 80_000, maxBuffer: 16_000_000,
+          env: operation === "delete-stack" ? { ...env, AWS_MAX_ATTEMPTS: "1" } : env });
       return stdout.trim() === "" ? {} : JSON.parse(stdout);
     } catch (error) {
       if (tolerate?.(String(error.stderr))) return null;
@@ -44,8 +46,10 @@ export function awsClient(settings, execute = exec, credentials = process.env) {
 export async function verifyAwsAccount(aws, settings, purpose, privateV4 = false) {
   const caller = await aws("sts", "get-caller-identity");
   const name = `lash-her-ephemeral-${privateV4 ? "private-" : ""}${purpose}`;
+  const prefix = `arn:aws:sts::${settings.account}:assumed-role/${name}/`;
   if (!["provision", "cleanup"].includes(purpose) || caller.Account !== settings.account ||
-    !caller.Arn?.startsWith(`arn:aws:sts::${settings.account}:assumed-role/${name}/`)) {
+    typeof caller.Arn !== "string" || !caller.Arn.startsWith(prefix) ||
+    !/^[A-Za-z0-9_+=,.@-]{2,64}$/u.test(caller.Arn.slice(prefix.length))) {
     throw new Error("The AWS caller must match the configured staging account and dedicated role");
   }
 }
@@ -252,11 +256,14 @@ export async function configureEphemeralHost({ aws, settings, plan, host, packet
   return receipt;
 }
 
-export async function cleanExpiredStack({ aws, settings, plan, id, directory, persisted = false, now = new Date(), privateV4 = false }) {
+export async function cleanExpiredStack({ aws, settings, plan, id, directory, persisted = false, now = new Date(), privateV4 = false, record }) {
   if (Object.keys(plan).sort().join(",") !== markerFields.join(",")) throw new Error("Unexpected ephemeral launch record");
   if (!Number.isFinite(Date.parse(plan.expiresAt))) throw new Error("Unexpected ephemeral expiration");
   if (!(Date.parse(plan.expiresAt) <= now.getTime())) return null;
   if (!matchesStackId(id, settings, plan)) throw new Error("Exact stack ARN required");
+  // Keep invocation IDs separate from the stable provider token and launch binding.
+  const sessionId = randomUUID();
+  const binding = templateHash({ action: "RemoveExpiredLaunch", id, privateV4, plan });
   await verifyLaunchProof(aws, settings, plan, id, directory);
   const stack = await describeStack(aws, id);
   const completedPrivateArn = privateV4 && persisted ? id : undefined;
@@ -284,15 +291,11 @@ export async function cleanExpiredStack({ aws, settings, plan, id, directory, pe
     !/^i-[0-9a-f]{17}$/u.test(resources.find(resource => resource.LogicalResourceId === "Host")?.PhysicalResourceId ?? "") ||
     resources.find(resource => resource.LogicalResourceId === "Host")?.PhysicalResourceId !==
       stack.Outputs?.find(output => output.OutputKey === "InstanceId")?.OutputValue)) throw new Error("Complete original instance inventory required");
-  await aws("cloudformation", "delete-stack", ["--stack-name", id, "--client-request-token",
-    privateV4 ? `private-expiry-${plan.releaseId}-${plan.launchNonce}` :
-      `expiry-${plan.releaseId}-${plan.candidateSha256.slice(0, 12)}-${now.getTime()}`]);
+  // Emit correlation metadata only after the complete ownership and inventory check.
+  record?.({ sessionId, binding, checkRequestId: `check-${sessionId}`, operationRequestId: `remove-${sessionId}` });
+  const token = privateV4 ? `private-expiry-${plan.releaseId}-${plan.launchNonce}` : `expiry-${binding}`;
+  await aws("cloudformation", "delete-stack", ["--stack-name", id, "--client-request-token", token]);
   return "delete-requested";
-}
-
-function matchesStackId(id, settings, plan) {
-  const name = stackName(plan.releaseId, plan.launchNonce);
-  return new RegExp(`^arn:aws:cloudformation:${settings.region}:${settings.account}:stack/${name}/[a-f0-9-]{36}$`, "u").test(id ?? "");
 }
 
 async function launchedBy(aws, id, plan) {
@@ -365,7 +368,7 @@ async function* activeStackPages(aws) {
   } while (token);
 }
 
-export async function cleanExpiredStacks({ aws, settings, directory, now = new Date(), privateScope }) {
+export async function cleanExpiredStacks({ aws, settings, directory, now = new Date(), privateScope, record }) {
   const isPrivate = privateScope !== undefined;
   await verifyAwsAccount(aws, settings, "cleanup", isPrivate);
   if (isPrivate && (!isReleaseId(privateScope.releaseId) || !privateScope.releaseId.endsWith("-1") ||
@@ -411,7 +414,7 @@ export async function cleanExpiredStacks({ aws, settings, directory, now = new D
   let changed = false;
   for (const [id, plan] of Object.entries(pending.stacks)) {
     try {
-      const state = await cleanExpiredStack({ aws, settings, plan, id, directory, persisted: recorded.has(id), now, privateV4:isPrivate });
+      const state = await cleanExpiredStack({ aws, settings, plan, id, directory, persisted: recorded.has(id), now, privateV4:isPrivate, record });
       if (state) results.push({ releaseId: plan.releaseId, state });
       // Retain the single private terminal record so disabling an independent
       // schedule can be retried after a crash or a lost provider response.

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cleanExpiredStacks, templateHash } from "./ephemeral-staging/cloud.mjs";
+import { awsClient, cleanExpiredStacks, templateHash, verifyAwsAccount } from "./ephemeral-staging/cloud.mjs";
 import { creationPlan, resourceTypes, stackName, stackTags } from "./ephemeral-staging/policy.mjs";
 import { privateEc2ResourceTypes } from "./ephemeral-staging/ec2-toolchain.mjs";
 
@@ -16,10 +16,10 @@ const resources = Object.entries(resourceTypes).map(([LogicalResourceId, Resourc
   LogicalResourceId, ResourceType, PhysicalResourceId: LogicalResourceId === "Host" ? instanceId : `resource-${LogicalResourceId}`,
 }));
 const etag = `"${"e".repeat(32)}"`;
-const makeLaunch = runId => {
+const makeLaunch = (runId, location = region) => {
   const plan = creationPlan({ runId, attempt: "1" }, "a".repeat(64), templateHash(template), time);
   const name = stackName(plan.releaseId, plan.launchNonce);
-  const id = `arn:aws:cloudformation:${region}:${account}:stack/${name}/00000000-aaaa-bbbb-cccc-000000000000`;
+  const id = `arn:aws:cloudformation:${location}:${account}:stack/${name}/00000000-aaaa-bbbb-cccc-000000000000`;
   const stack = { StackName: name, StackId: id, StackStatus: "CREATE_COMPLETE", EnableTerminationProtection: false,
     CreationTime: time.toISOString(), RoleARN: `arn:aws:iam::${account}:role/lash-her-ephemeral-stack`,
     Tags: Object.entries(stackTags(plan)).map(([Key, Value]) => ({ Key, Value })),
@@ -29,11 +29,12 @@ const makeLaunch = runId => {
 };
 const key = (type, value) => `${type}/${value.plan.releaseId}/${value.plan.launchNonce}.json`;
 
-function fixture(t, privateScope) {
+function fixture(t, privateScope, location = region) {
   const directory = mkdtempSync(join(tmpdir(), "ephemeral-expiry-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const objects = new Map(), stacks = new Map(), deleteRequests = [], objectReads = [];
   const queue = privateScope ? `expiry/${privateScope.releaseId}/${privateScope.launchNonce}/pending.json` : "expiry/pending.json";
+  const tokens = [], records = [];
   const state = { pages: [], events: [], inventory: resources, body: template };
   const put = (type, release) => objects.set(key(type, release), type === "launches" ? release.plan : { ...release.plan, stackId: release.id });
   const add = (release, bound = true) => {
@@ -72,11 +73,17 @@ function fixture(t, privateScope) {
       case "describe-stacks": return stacks.has(arg("--stack-name")) ? { Stacks: [stacks.get(arg("--stack-name"))] } : null;
       case "get-template": return { TemplateBody: state.body };
       case "list-stack-resources": return { StackResourceSummaries: state.inventory };
-      case "delete-stack": deleteRequests.push(arg("--stack-name")); return {};
+      case "delete-stack":
+        deleteRequests.push(arg("--stack-name"));
+        tokens.push(arg("--client-request-token"));
+        if (state.loseResponse) throw new Error("Response lost");
+        return {};
       default: assert.fail(command);
     }
   };
-  return { add, aws, directory, state, deleteRequests, stacks, objects, objectReads, put, sweep: now => cleanExpiredStacks({ aws, settings, directory, now, privateScope }) };
+  return { add, aws, directory, state, deleteRequests, tokens, records, stacks, objects, objectReads, put,
+    sweep: now => cleanExpiredStacks({ aws, settings: { ...settings, region: location }, directory, now,
+      privateScope, record: ids => records.push(ids) }) };
 }
 
 test("large active inventories paginate, ignore historical launches and confirm delayed deletion separately", async t => {
@@ -331,4 +338,78 @@ test("rehearsed control handoff rechecks prior retirement and a disabled then en
   await assert.rejects(run(), /Launch already claimed/u);
   assert.equal(applied, false);
   assert.deepEqual(f.deleteRequests, []);
+});
+
+test("expiry adapter identifiers survive lost responses without conflating attempts", async t => {
+  for (const privateMode of [true, false]) {
+    const release = makeLaunch("4201", "us-east-1");
+    const f = fixture(t, privateMode ? release.plan : undefined, "us-east-1");
+    f.add(release);
+    if (privateMode) {
+      f.state.inventory = Object.entries(privateEc2ResourceTypes).map(([LogicalResourceId, ResourceType]) => ({
+        LogicalResourceId, ResourceType, PhysicalResourceId: LogicalResourceId === "Host" ? instanceId :
+          LogicalResourceId === "HostInterface" ? "eni-11111111111111111" : "owned",
+      }));
+    }
+    f.state.loseResponse = true;
+    assert.equal((await f.sweep(expired))[0].state, "refused");
+    assert.equal(f.tokens.length, 1);
+    f.state.loseResponse = false;
+    assert.equal((await f.sweep(new Date(expired.getTime() + 300_000)))[0].state, "delete-requested");
+    const [first, second] = f.records;
+    assert.match(first.binding, /^[a-f0-9]{64}$/u);
+    assert.equal(first.binding, second.binding);
+    assert.equal(f.tokens[0], f.tokens[1]);
+    assert.equal(f.tokens[0], privateMode ? `private-expiry-${release.plan.releaseId}-${release.plan.launchNonce}` :
+      `expiry-${first.binding}`);
+    assert.equal(new Set(f.records.flatMap(x => [x.sessionId, x.checkRequestId, x.operationRequestId])).size, 6);
+    if (privateMode) t.diagnostic("adapter-identifiers " + JSON.stringify(second));
+  }
+});
+
+test("expiry refuses malformed stack IDs and role sessions before deletion", async t => {
+  for (const nonce of ["", "0".repeat(32), ["a".repeat(32)]]) {
+    assert.throws(() => stackName("p1-4202-1", nonce), /launch identity/u);
+  }
+  for (const suffix of ["-".repeat(36), "00000000-0000-0000-0000-000000000000", "a".repeat(36)]) {
+    const f = fixture(t), release = makeLaunch("4202");
+    release.stack.StackId = release.id = release.id.replace(/[^/]+$/u, suffix);
+    f.add(release);
+    await f.sweep(expired);
+    assert.deepEqual(f.records, []);
+    assert.deepEqual(f.tokens, []);
+  }
+  for (const session of ["", " ", "nested/session", "x".repeat(65)]) {
+    const caller = async () => ({ Account: account,
+      Arn: `arn:aws:sts::${account}:assumed-role/lash-her-ephemeral-private-cleanup/${session}` });
+    await assert.rejects(verifyAwsAccount(caller, settings, "cleanup", true), /dedicated role/u);
+  }
+  const calls = [];
+  const cli = awsClient(settings, async (_file, _args, options) => {
+    calls.push(options.env.AWS_MAX_ATTEMPTS);
+    throw new Error("transport failure");
+  }, {});
+  await assert.rejects(cli("cloudformation", "delete-stack"), /command failed/u);
+  assert.deepEqual(calls, ["1"]);
+});
+
+test("private Lambda only forwards the exact launch ARN and deletion token to the SDK", async () => {
+  const { privateExpiryAws } = await import("../../scripts/release-qualification/private-ec2-expiry.mjs");
+  const { id, plan } = makeLaunch("4203", "us-east-1");
+  const requests = [];
+  class DeleteStackCommand {
+    constructor(input) { this.input = input; }
+  }
+  const client = privateExpiryAws({
+    commands: { DeleteStackCommand }, settings: { ...settings, region: "us-east-1" }, scope: plan,
+    cloudFormation: async command => { requests.push(command.input); throw new Error("response lost"); },
+  });
+  const token = `private-expiry-${plan.releaseId}-${plan.launchNonce}`;
+  const send = (arn, value) => client("cloudformation", "delete-stack",
+    ["--stack-name", arn, "--client-request-token", value]);
+  for (const bad of ["", " ", undefined, token + "-1"]) await assert.rejects(send(id, bad));
+  await assert.rejects(send(makeLaunch("4204", "us-east-1").id, token));
+  assert.deepEqual(requests, []);
+  await assert.rejects(send(id, token), /observation refused/u);
+  assert.deepEqual(requests, [{ StackName: id, ClientRequestToken: token }]);
 });

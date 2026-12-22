@@ -1,0 +1,11 @@
+namespace Pilot {
+  entity Operator;
+  entity Workspace;
+  type Request = { region: String, target: String, binding: String };
+  type Evidence = { identity: Bool, signedRelease: Bool, exactArn: Bool, ownership: Bool, inventory: Bool, expired: Bool, cleanupEnabled: Bool };
+  action "CheckExpiredLaunch" appliesTo { principal: [Operator], resource: [Workspace], context: { sessionId: String, input: Request, output?: Evidence } };
+  action "RemoveExpiredLaunch" appliesTo { principal: [Operator], resource: [Workspace], context: { sessionId: String, input: Request, output?: {} } };
+  action "ChangeLightsail" appliesTo { principal: [Operator], resource: [Workspace], context: { sessionId: String, input: Request, output?: {} } };
+  action "DeleteFoundation" appliesTo { principal: [Operator], resource: [Workspace], context: { sessionId: String, input: Request, output?: {} } };
+  action "RunScript" appliesTo { principal: [Operator], resource: [Workspace], context: { sessionId: String, input: { code: String }, output?: {} } };
+}

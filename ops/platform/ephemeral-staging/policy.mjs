@@ -89,9 +89,22 @@ export function readSettings(raw) {
   return value;
 }
 
+function validLaunchIdentity(releaseId, nonce) {
+  return typeof releaseId === "string" && isReleaseId(releaseId) &&
+    typeof nonce === "string" && isLaunchNonce(nonce) && nonce !== "0".repeat(32);
+}
+
 export function stackName(releaseId, nonce) {
-  demand(isReleaseId(releaseId) && isLaunchNonce(nonce), "Invalid ephemeral release or launch identity");
+  demand(validLaunchIdentity(releaseId, nonce), "Invalid ephemeral release or launch identity");
   return `lash-her-ephemeral-${releaseId}-${nonce}`;
+}
+
+export function matchesStackId(id, settings, plan) {
+  if (!validLaunchIdentity(plan.releaseId, plan.launchNonce)) return false;
+  const name = stackName(plan.releaseId, plan.launchNonce);
+  const prefix = `arn:aws:cloudformation:${settings.region}:${settings.account}:stack/${name}/`;
+  return typeof id === "string" && id.startsWith(prefix) &&
+    /^(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id.slice(prefix.length));
 }
 
 export function stackTags({ releaseId, candidateSha256, templateSha256, expiresAt, launchNonce }) {
@@ -113,8 +126,8 @@ export function assertOwnedStack(stack, settings, plan, now = new Date(), { comp
   const omittedAfterDelete = typeof completedPrivateArn === "string" && stack?.StackId === completedPrivateArn &&
     stack.StackStatus === "DELETE_COMPLETE" && !Object.hasOwn(stack, "EnableTerminationProtection");
   const expected = stackTags(plan), name = stackName(plan.releaseId, plan.launchNonce);
-  demand(isDigest(plan.candidateSha256) && isDigest(plan.templateSha256) && /^[0-9a-f]{32}$/u.test(plan.launchNonce ?? "") &&
-    new RegExp(`^arn:aws:cloudformation:${settings.region}:${settings.account}:stack/${name}/[a-f0-9-]{36}$`, "u").test(stack?.StackId ?? "") &&
+  demand(isDigest(plan.candidateSha256) && isDigest(plan.templateSha256) &&
+    matchesStackId(stack?.StackId, settings, plan) &&
     stack.StackName === name && stack.RoleARN === `arn:aws:iam::${settings.account}:role/lash-her-ephemeral-stack` &&
     (stack.EnableTerminationProtection === false || omittedAfterDelete) && Array.isArray(stack.Tags) && stack.Tags.length === Object.keys(expected).length &&
     Object.entries(expected).every(([Key, Value]) => stack.Tags.filter(tag => tag.Key === Key && tag.Value === Value).length === 1),

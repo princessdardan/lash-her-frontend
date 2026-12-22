@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { matchesStackId } from "../../ops/platform/ephemeral-staging/policy.mjs";
 import { cleanExpiredStacks, inspectUnusedPrivateExpiry, probePrivateExpiry } from "../../ops/platform/ephemeral-staging/cloud.mjs";
 
 const states = new Set(["pending","delete-requested","deleted","refused"]);
@@ -18,7 +19,7 @@ async function boundedBody(body) {
   return Buffer.concat(chunks,size);
 }
 
-export function privateExpiryAws({ commands, s3, cloudFormation, sts }) {
+export function privateExpiryAws({ commands, s3, cloudFormation, sts, settings, scope }) {
   return async (service, operation, args=[], tolerate) => {
     const take = flag => {
       const index=args.indexOf(flag);
@@ -49,8 +50,15 @@ export function privateExpiryAws({ commands, s3, cloudFormation, sts }) {
           if (result.NextToken) throw new Error("Incomplete exact ephemeral inventory");
           return result;
         }
-        case "cloudformation/delete-stack":
-          return await cloudFormation(new commands.DeleteStackCommand({StackName:stack,ClientRequestToken:take("--client-request-token")}));
+        case "cloudformation/delete-stack": {
+          // The private worker must never send a provider-generated or unrelated token.
+          const token = take("--client-request-token");
+          if (args.length !== 4 || !matchesStackId(stack, settings, scope) || !scope.releaseId.endsWith("-1") ||
+              token !== `private-expiry-${scope.releaseId}-${scope.launchNonce}`) {
+            throw new Error("Exact private deletion identity required");
+          }
+          return await cloudFormation(new commands.DeleteStackCommand({StackName:stack,ClientRequestToken:token}));
+        }
         case "s3api/get-object": {
           const result=await s3(new commands.GetObjectCommand({Bucket:bucket,Key:key,ExpectedBucketOwner:expectedOwner}));
           if (!Number.isSafeInteger(result.ContentLength) || result.ContentLength<1 || result.ContentLength>bound) {
@@ -79,7 +87,7 @@ export function privateExpiryAws({ commands, s3, cloudFormation, sts }) {
   };
 }
 
-export async function runPrivateEc2Expiry({ aws, settings, scope, probe, launchBy }) {
+export async function runPrivateEc2Expiry({ aws, settings, scope, probe, launchBy, record }) {
   if (settings.region!=="us-east-1" || !/^[0-9]{12}$/u.test(settings.account ?? "") ||
       !/^lash-her-ephemeral-stage-[a-z0-9-]{6,38}$/u.test(settings.bucket ?? "") ||
       !/^p1-[1-9][0-9]{0,19}-1$/u.test(scope.releaseId ?? "") ||
@@ -88,7 +96,7 @@ export async function runPrivateEc2Expiry({ aws, settings, scope, probe, launchB
   const directory=await mkdtemp(join(tmpdir(),"private-ec2-expiry-"));
   try {
     if (probe) return await probePrivateExpiry({aws,settings,scope,directory,launchBy});
-    const results=await cleanExpiredStacks({aws,settings,directory,privateScope:scope});
+    const results=await cleanExpiredStacks({aws,settings,directory,privateScope:scope,record});
     if (results.some(result=>!states.has(result.state) || result.releaseId!==scope.releaseId || result.state==="refused")) {
       throw new Error("Private EC2 expiry held for reconciliation");
     }
@@ -113,12 +121,15 @@ export async function handler(event) {
   const region=process.env.AWS_REGION;
   const config={region,maxAttempts:2};
   const object=new s3.S3Client(config), formation=new cloud.CloudFormationClient(config), session=new sts.STSClient(config);
+  const deletion=new cloud.CloudFormationClient({...config,maxAttempts:1});
   const send=(client,cmd)=>client.send(cmd,{abortSignal:AbortSignal.timeout(12_000)});
-  const aws=privateExpiryAws({commands:{...s3,...cloud,...sts},s3:cmd=>send(object,cmd),
-    cloudFormation:cmd=>send(formation,cmd),sts:cmd=>send(session,cmd)});
+  const settings={region,account:process.env.OWNED_ACCOUNT,bucket:process.env.OWNED_BUCKET};
+  const scope={releaseId:process.env.OWNED_RELEASE_ID,launchNonce:process.env.OWNED_LAUNCH_NONCE};
+  const aws=privateExpiryAws({settings,scope,commands:{...s3,...cloud,...sts},s3:cmd=>send(object,cmd),
+    cloudFormation:cmd=>send(cmd instanceof cloud.DeleteStackCommand ? deletion : formation,cmd),sts:cmd=>send(session,cmd)});
   try {
-    const scope={releaseId:process.env.OWNED_RELEASE_ID,launchNonce:process.env.OWNED_LAUNCH_NONCE};
-    const result=await runPrivateEc2Expiry({aws,settings:{region,account:process.env.OWNED_ACCOUNT,bucket:process.env.OWNED_BUCKET},
+    const result=await runPrivateEc2Expiry({aws,settings,
+      record: identifiers=>console.log(JSON.stringify({stage:"expiry-request",...identifiers})),
       scope,launchBy:process.env.OWNED_LAUNCH_BY,probe:event?.probeOnly===true});
     if (event?.probeOnly === true) return result;
     return await finishPrivateExpiry(result,scope,Name =>
