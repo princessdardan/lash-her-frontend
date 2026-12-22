@@ -10,6 +10,7 @@ import { privateEc2ResourceTypes, privateEc2Template, privateEc2ToolchainParamet
 const read = path => readFileSync(new URL(path,import.meta.url),"utf8");
 const base = JSON.parse(read("../../ops/platform/ephemeral-staging/stack.cfn.json"));
 const installer = read("../../infra/ephemeral-staging/private-ec2-toolchain.sh");
+const privateBootstrap = JSON.parse(read("../../infra/ephemeral-staging/private-ec2-bootstrap.ssm.json"));
 const settings={account:"123456789012",region:"us-east-1",bucket:"lash-her-ephemeral-stage-synthetic",
   ami:"ami-0ef46b6cf044a28ae",privateSsmDocumentHash:"e".repeat(64)};
 const plan={releaseId:"p1-123-1",launchNonce:"b".repeat(32),candidateSha256:"c".repeat(64),
@@ -17,6 +18,35 @@ const plan={releaseId:"p1-123-1",launchNonce:"b".repeat(32),candidateSha256:"c".
 const toolchain={sha256:"d".repeat(64),versionId:"toolchain-version"};
 const host={stackId:`arn:aws:cloudformation:${settings.region}:${settings.account}:stack/lash-her-ephemeral-${plan.releaseId}-${plan.launchNonce}/01234567-bbbb-cccc-dddd-0123456789ab`,
   instanceId:"i-0123456789abcdef0",gatewayIp:"203.0.113.12"};
+
+const assertPrivateBootstrapContract = document => {
+  assert.ok(document.parameters?.LaunchNonce, "private bootstrap must declare LaunchNonce");
+  const commands = document.mainSteps?.[0]?.inputs?.runCommand;
+  assert.ok(Array.isArray(commands), "private bootstrap must contain runCommand");
+  const packetCommand = 'aws --region "$SSM_Region" s3api get-object --expected-bucket-owner "$SSM_Account" --bucket "$SSM_Bucket" --key "bootstrap/$SSM_ReleaseId/$SSM_LaunchNonce/$SSM_PacketSha256.tar" packet.tar >/dev/null';
+  assert.equal(commands.filter(command => command === packetCommand).length, 1,
+    "private bootstrap must fetch the exact release/nonce/digest packet key");
+  const checksumIndex = commands.findIndex(command => command === 'echo "$SSM_PacketSha256  packet.tar" | sha256sum --check --status');
+  const extractionIndex = commands.findIndex(command => command === "tar --extract --file packet.tar --no-same-owner");
+  assert.ok(checksumIndex >= 0, "private bootstrap must validate the packet checksum");
+  assert.ok(extractionIndex >= 0, "private bootstrap must extract the packet");
+  assert.ok(checksumIndex < extractionIndex, "private bootstrap must validate checksum before extraction");
+};
+
+test("private bootstrap pins launch nonce and packet integrity before extraction", () => {
+  assertPrivateBootstrapContract(privateBootstrap);
+
+  const withoutLaunchNonce = structuredClone(privateBootstrap);
+  delete withoutLaunchNonce.parameters.LaunchNonce;
+  assert.throws(() => assertPrivateBootstrapContract(withoutLaunchNonce), /declare LaunchNonce/u);
+
+  const checksumAfterExtraction = structuredClone(privateBootstrap);
+  const commands = checksumAfterExtraction.mainSteps[0].inputs.runCommand;
+  const checksumIndex = commands.findIndex(command => command.includes("sha256sum --check --status"));
+  const extractionIndex = commands.findIndex(command => command.startsWith("tar --extract"));
+  [commands[checksumIndex], commands[extractionIndex]] = [commands[extractionIndex], commands[checksumIndex]];
+  assert.throws(() => assertPrivateBootstrapContract(checksumAfterExtraction), /before extraction/u);
+});
 
 test("stock AMI launch uses a separately tagged owned interface, encrypted root, and expiry before toolchain installation", async () => {
   const template=privateEc2Template(base,installer);

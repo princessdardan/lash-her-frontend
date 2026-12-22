@@ -176,6 +176,10 @@ test("both source scopes contribute to coverage and script security checks still
   assert.match(quality.find(step => step.run === "npm run test:security-deps").if,
     /broad_platform == 'false' && needs\.application-scope\.outputs\.required == 'false'/u);
   assert.ok(quality.find(step => step.name === "Verify the changed rollback harness without provider access"));
+  const privateStaging = quality.find(step => step.name === "Verify private staging and expiry controls");
+  assert.equal(privateStaging.if, "${{ github.event_name == 'pull_request' || needs.application-scope.outputs.broad_platform == 'false' }}");
+  assert.equal(privateStaging.run, "node --test ops/platform/{ephemeral-expiry,ephemeral-staging}.test.mjs");
+  assert.ok(quality.some(step => step.run === "node --test scripts/release-qualification/*.test.mjs"));
   assert.doesNotMatch(workflow, /npm run (?:test:unit(?:[ \n]|$)|test:coverage:critical)/u);
 });
 
@@ -271,6 +275,37 @@ test("image qualification follows the changed inputs and full release dispatch",
     check("pull_request", { pull_request: { base: { sha: style }, head: { sha: authorityFix } } }, [false, false], false, false);
     const uncertain = commit("scripts/release-qualification/unreviewed/config.json", "{}\n");
     check("pull_request", { pull_request: { base: { sha: style }, head: { sha: uncertain } } }, [false, false], false, true, true);
+
+    // Frontend #182 changed these seven paths and no application inputs.
+    git("checkout", "--detach", style);
+    let infrastructure = style;
+    for (const path of ["ops/platform/ephemeral-expiry.test.mjs",
+      "scripts/release-qualification/private-ec2-control.mjs", "scripts/release-qualification/private-ec2-control.test.mjs",
+      "scripts/release-qualification/private-ec2-launch.mjs", "scripts/release-qualification/private-ec2-provider.mjs",
+      "scripts/release-qualification/private-ec2-provider.test.mjs", "scripts/release-qualification/private-staging-run.mjs"]) {
+      infrastructure = commit(path, "// Private staging infrastructure fixture\n");
+    }
+    const privateStagingScope = (before, after, frontendImage, app = false) => {
+      check("push", { before, after, ref: "refs/heads/main" }, [true, false], true, app, app);
+      check("pull_request", { pull_request: { base: { sha: before }, head: { sha: after } } },
+        [frontendImage, false], frontendImage, app, app);
+    };
+    privateStagingScope(style, infrastructure, true);
+    commit("infra/ephemeral-staging/private-ec2-activation.cfn.json", "{}\n");
+    commit("infra/ephemeral-staging/private-ec2-bootstrap.ssm.json", "{}\n");
+    const toolchain = commit("infra/ephemeral-staging/private-ec2-toolchain.sh", "# Private staging toolchain fixture\n");
+    privateStagingScope(infrastructure, toolchain, false);
+    const stagingTest = commit("ops/platform/ephemeral-staging.test.mjs", "// Private staging test\n");
+    privateStagingScope(toolchain, stagingTest, true);
+    const mixedApp = commit("src/app/page.tsx", "export default function Page() { return 'changed'; }\n");
+    privateStagingScope(style, mixedApp, true, true);
+    git("checkout", "--detach", infrastructure);
+    const mixedDatabase = commit("drizzle/0001_fixture.sql", "-- schema change\n");
+    privateStagingScope(style, mixedDatabase, true, true);
+    git("checkout", "--detach", infrastructure);
+    const unknownInfrastructure = commit("infra/ephemeral-staging/new-toolchain.sh", "# scopes not audited\n");
+    privateStagingScope(style, unknownInfrastructure, true, true);
+
     git("checkout", "--detach", style);
     let diagnosticTests = style;
     for (const path of ["ops/platform/p2-known-ack-interrupted-restoration.test.mjs",
