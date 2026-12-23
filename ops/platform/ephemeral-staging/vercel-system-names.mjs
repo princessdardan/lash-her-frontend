@@ -67,3 +67,8 @@ export const buildNames = Object.freeze([
   "VERCEL_USE_PRECOMPUTED_FUNCTION_DIGEST", "VERCEL_USE_STREAMING_PRERENDER", "VERCEL_WRITE_BUILD_OUTPUT_CONFIG",
   "VITE_VERCEL_OBSERVABILITY_CLIENT_CONFIG",
 ]);
+
+// This second complete inventory was observed for p1-51272646311-1 and
+// confirmed by deployment ID and host. Accept only the two reviewed sets.
+export const buildNamesWithoutRegionAndRustFlags = Object.freeze(buildNames.filter(name =>
+  name !== "USE_RUST_LAYER_LATEST" && name !== "VERCEL_ENABLE_FUNCTION_REGION_RESOLUTION"));

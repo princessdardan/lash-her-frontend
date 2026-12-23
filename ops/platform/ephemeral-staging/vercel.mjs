@@ -6,7 +6,7 @@ import { checkTarget, materializeBuild, sha, verifyPackage } from "./vercel-pack
 import { claimUpload, fileIntentStore } from "./vercel-intent.mjs";
 import { readBoundedJson } from "../release-inputs.mjs";
 import { buildStagingFrontend, withStagingCli } from "./frontend-build.mjs";
-import { runtimeNames, buildNames } from "./vercel-system-names.mjs";
+import { runtimeNames, buildNames, buildNamesWithoutRegionAndRustFlags } from "./vercel-system-names.mjs";
 import { EXISTING_HOST_SYNTHETIC_PROJECT } from "../../../src/lib/env/ephemeral-frontend.mjs";
 import { approvedVercelTarget } from "./policy.mjs";
 
@@ -101,7 +101,8 @@ function validEnvironment(deployment, identity, settings) {
       claims.iss === "https://oidc.vercel.com/" + settings.vercelTeamSlug &&
       claims.aud === "https://vercel.com/" + settings.vercelTeamSlug &&
       claims.sub === "owner:" + settings.vercelTeamSlug + ":project:" + settings.vercelProjectSlug + ":environment:production" &&
-      exactNames(env, [...required, ...runtimeNames]) && exactNames(deployment.build?.env, buildNames);
+      exactNames(env, [...required, ...runtimeNames]) &&
+      (exactNames(deployment.build?.env, buildNames) || exactNames(deployment.build?.env, buildNamesWithoutRegionAndRustFlags));
   }
   return Array.isArray(env) && new Set(env).size === env.length && required.every(name => env.includes(name)) &&
     env.every(name => required.includes(name) || systemNames.has(name)) &&
