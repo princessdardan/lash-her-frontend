@@ -1,7 +1,7 @@
 // Dedicated synthetic project only. Reviewed /v13 metadata for p1-50535347115-1,
 // dpl_37528GHW2Rr45F5c5STpXceUgPMd, by deployment ID and host. Names only.
-// The three explicit runtime inputs are checked separately. Any change to
-// either system inventory requires review against a fresh protected read.
+// These are names, not per-variable provenance. Keep the runtime inventory
+// exact and require independent checks of deployment inputs before using it.
 export const runtimeNames = Object.freeze([
   "NEXT_DEPLOYMENT_ID", "NX_DAEMON", "TURBO_CACHE", "TURBO_DOWNLOAD_LOCAL_ENABLED", "TURBO_PLATFORM_ENV",
   "TURBO_REMOTE_ONLY", "TURBO_RUN_SUMMARY", "VERCEL", "VERCEL_AUTOMATION_BYPASS_SECRET",
@@ -68,7 +68,21 @@ export const buildNames = Object.freeze([
   "VITE_VERCEL_OBSERVABILITY_CLIENT_CONFIG",
 ]);
 
-// This second complete inventory was observed for p1-51272646311-1 and
-// confirmed by deployment ID and host. Accept only the two reviewed sets.
-export const buildNamesWithoutRegionAndRustFlags = Object.freeze(buildNames.filter(name =>
-  name !== "USE_RUST_LAYER_LATEST" && name !== "VERCEL_ENABLE_FUNCTION_REGION_RESOLUTION"));
+const rust = "USE_RUST_LAYER_LATEST";
+const region = "VERCEL_ENABLE_FUNCTION_REGION_RESOLUTION";
+const oci = "VERCEL_CONTAINER_OCI_LAYOUT";
+const requiredBuildNames = buildNames.filter(name => name !== rust && name !== region);
+const reviewedBuildNames = new Set([...buildNames, oci]);
+
+export function matchesReviewedBuildInventory(names) {
+  if (!Array.isArray(names) || names.length > reviewedBuildNames.size) return false;
+  const actual = new Set(names);
+  if (actual.size !== names.length || [...actual].some(name => !reviewedBuildNames.has(name)) ||
+      !requiredBuildNames.every(name => actual.has(name))) return false;
+  const hasRegion = actual.has(region);
+  const hasOci = actual.has(oci);
+  // These are the observed combinations, not causal dependencies between flags.
+  // p1-50535347115-1 reported Rust + region, p1-51272646311-1 reported none,
+  // and p1-51396368195-1 reported Rust + OCI. Other combinations require review.
+  return !(hasRegion && hasOci) && actual.has(rust) === (hasRegion || hasOci);
+}

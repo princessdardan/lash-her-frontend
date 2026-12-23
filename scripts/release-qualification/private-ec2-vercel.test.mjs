@@ -9,7 +9,7 @@ import { buildPrivateVercel, publishPrivateVercel } from "./private-staging-verc
 import { exchangePrivateVercelToken, exchangeVercelToken } from "../../ops/platform/ephemeral-staging/vercel-oidc.mjs";
 import { runtimeNames, buildNames } from "../../ops/platform/ephemeral-staging/vercel-system-names.mjs";
 import { assertAnonymousDenied, deployStagedPrebuilt } from "../../ops/platform/ephemeral-staging/vercel.mjs";
-import { buildStagingFrontend, frontendProfile } from "../../ops/platform/ephemeral-staging/frontend-build.mjs";
+import { buildStagingFrontend, frontendProfile, stagingProjectLink } from "../../ops/platform/ephemeral-staging/frontend-build.mjs";
 import { deployVerifiedEc2Prebuilt, materializePrivateEc2Build, prebuiltEc2Digest, prepareEc2VercelSource, stageIdentity } from "./private-ec2-vercel.mjs";
 
 const settings={vercelTarget:"dedicated-synthetic",vercelTeamId:"team_2Hrn5eMZyZxfAWdmYvyKi9t3",
@@ -21,6 +21,11 @@ const version = bin => ({ stdout: bin === "node" ? "v24.18.0" : "66.2.0" });
 const empty = { count: 0, next: null, prev: null };
 const trace = "node_modules/pkg/index.js";
 const config = ".vercel/output/functions/api.func/.vc-config.json";
+const rustFlag = "USE_RUST_LAYER_LATEST";
+const regionFlag = "VERCEL_ENABLE_FUNCTION_REGION_RESOLUTION";
+const ociFlag = "VERCEL_CONTAINER_OCI_LAYOUT";
+const withoutRustAndRegion = buildNames.filter(name => name !== rustFlag && name !== regionFlag);
+const withOciLayout = [...buildNames.filter(name => name !== regionFlag), ociFlag];
 
 async function fixture(t) {
   const root=realpathSync(mkdtempSync(join(tmpdir(),"p5-ec2-vercel-test-")));
@@ -49,7 +54,7 @@ async function fixture(t) {
   }
   const json = (path, data) => writeFileSync(join(compiler, path), JSON.stringify(data));
   json(".vercel/output/config.json", { version: 3 });
-  json(".vercel/project.json", { projectId: settings.vercelProjectId, orgId: settings.vercelTeamId, projectName: settings.vercelProjectSlug });
+  json(".vercel/project.json", stagingProjectLink(settings));
   json(".next/server/app-paths-manifest.json", { "/courses/[slug]/page": "", "/api/internal/ephemeral-staging/route": "",
     "/api/internal/ephemeral-staging/probe/route": "" });
   json("src/lib/env/ephemeral-frontend.json", frontendProfile(identity, settings));
@@ -162,6 +167,42 @@ test("only function trace dependencies are copied, with digest and path confinem
   assert.throws(inspect, /symlink/u);
 });
 
+test("caller-supplied prebuild environment and deploy configuration fail before provider access", async t => {
+  const options = await fixture(t);
+  const { compiler, directory } = options;
+  const { options: mocks, state } = provider(options);
+  const functionConfig = join(directory, config);
+  const originalFunction = readFileSync(functionConfig, "utf8");
+  const cliConfig = join(directory, ".vercel/project.json");
+  const originalLink = readFileSync(cliConfig, "utf8");
+  const outputConfig = join(directory, ".vercel/output/config.json");
+  const originalOutput = readFileSync(outputConfig, "utf8");
+  for (const environment of [{ [ociFlag]: "fixture" }, [], null]) {
+    writeFileSync(functionConfig, JSON.stringify({ ...JSON.parse(originalFunction), environment }));
+    await assert.rejects(deployStagedPrebuilt({ ...options, ...mocks }), /Unexpected prebuilt function environment/u);
+  }
+  writeFileSync(functionConfig, originalFunction);
+  const linkWithoutSettings = JSON.parse(originalLink);
+  delete linkWithoutSettings.settings;
+  writeFileSync(cliConfig, JSON.stringify(linkWithoutSettings));
+  await assert.rejects(deployStagedPrebuilt({ ...options, ...mocks }), /Unexpected upload project configuration/u);
+  writeFileSync(cliConfig, JSON.stringify({ ...JSON.parse(originalLink), settings: { build: { env: { [ociFlag]: "fixture" } } } }));
+  await assert.rejects(deployStagedPrebuilt({ ...options, ...mocks }), /Unexpected upload project configuration/u);
+  writeFileSync(cliConfig, originalLink);
+  writeFileSync(outputConfig, JSON.stringify({ ...JSON.parse(originalOutput), build: { env: { [ociFlag]: "fixture" } } }));
+  await assert.rejects(deployStagedPrebuilt({ ...options, ...mocks }), /Unexpected prebuilt deployment environment/u);
+  writeFileSync(outputConfig, originalOutput);
+  const rootOverride = "vercel.ts";
+  writeFileSync(join(compiler, rootOverride), "fixture");
+  writeFileSync(join(compiler, config), JSON.stringify({ filePathMap: { "fixture.js": rootOverride } }));
+  assert.throws(() => prebuiltEc2Digest(compiler, settings, { compiler: true }), /Deployment configuration cannot be a function trace/u);
+  await assert.rejects(buildStagingFrontend({ ...options, directory: compiler,
+    execute: async () => assert.fail("Root configuration reached the compiler CLI") }), /Unexpected root staging configuration/u);
+  assert.equal(state.checks, 0);
+  assert.equal(state.uploads, 0);
+  assert.equal(state.reads, 0);
+});
+
 function provider({ identity }) {
   const state = { uploads: 0, records: new Map(), reads: 0, checks: 0 };
   const deployment = { id: "dpl_123", url: "fixture.vercel.app", projectId: settings.vercelProjectId,
@@ -207,8 +248,10 @@ function provider({ identity }) {
         assert.equal(init.headers.authorization, "Bearer fixture-token");
         assert.equal(url.searchParams.get("teamId"), settings.vercelTeamId);
         const path = url.pathname;
-        if (path === "/v1/env") return Response.json({ data: [], pagination: empty });
-        if (path.endsWith("/env")) return Response.json({ envs: [], hiddenProductionEnvCount: 0 });
+        if (path === "/v1/env") return Response.json(fault === "shared-injection"
+          ? { data: [{ key: ociFlag }], pagination: { ...empty, count: 1 } } : { data: [], pagination: empty });
+        if (path.endsWith("/env")) return Response.json(fault === "project-injection"
+          ? { envs: [{ key: ociFlag }], hiddenProductionEnvCount: 0 } : { envs: [], hiddenProductionEnvCount: 0 });
         if (path.startsWith("/v9/projects/")) return Response.json({ id: settings.vercelProjectId,
           name: settings.vercelProjectSlug, accountId: settings.vercelTeamId, autoAssignCustomDomains: false,
           autoExposeSystemEnvs: true, oidcTokenConfig: { enabled: true, issuerMode: "team" }, ssoProtection: { deploymentType: "all" },
@@ -236,7 +279,10 @@ function provider({ identity }) {
           return Response.json({ aliases: fault === "assigned" ? ["test"] : [] });
         }
         assert.ok([deployment.url, deployment.id].some(name => path === "/v13/deployments/" + name));
-        return Response.json({ ...deployment, build: { env: state.buildEnvironment ?? deployment.build.env },
+        const environment = state.finished && state.buildAfterProbe !== undefined ? state.buildAfterProbe :
+          (path.endsWith(deployment.url) ? state.hostBuildEnvironment : undefined) ??
+          (Object.hasOwn(state, "buildEnvironment") ? state.buildEnvironment : deployment.build.env);
+        return Response.json({ ...deployment, build: { env: environment },
           ...(fault === "unknown" ? { env: [...deployment.env, "VERCEL_UNKNOWN"] } : {}),
           ...(fault === "duplicate-name" ? { env: [...deployment.env, "VERCEL_ENV"] } : {}),
           ...(fault === "build-env" ? { build: { env: ["DATABASE_URL"] } } : {}),
@@ -249,6 +295,8 @@ function provider({ identity }) {
           ...(fault === "unprotected" ? { ssoProtection: null } : {}),
           ...(fault === "owner" ? { ownerId: "team_wrong" } : {}),
           ...(fault === "wrong-host" && path.endsWith(deployment.url) ? { id: "dpl_other" } : {}),
+          ...(fault === "different-alias-status" && path.endsWith(deployment.url) ? { aliasAssigned: false } : {}),
+          ...(fault === "different-protection" && path.endsWith(deployment.url) ? { ssoProtection: { deploymentType: "all" } } : {}),
           ...(fault === "wrong-trace" ? { meta: { ...deployment.meta, traceSha256: "other" } } : {}),
           ...(fault === "changed-after-read" && state.finished ? { alias: ["live"] } : {}),
         });
@@ -303,24 +351,74 @@ test("lost upload response recovers exactly once with a durable intent and indep
   assert.equal(state.uploads, 1);
 });
 
-test("the reviewed Vercel build inventory may omit both region and Rust flags", async t => {
+test("only the three independently reviewed build configurations reach protected acceptance", async t => {
   const fixtureOptions = await fixture(t);
   const { options, state } = provider(fixtureOptions);
   const input = { ...fixtureOptions, ...options, scopeWithTeamSlug: false };
-  const reviewed = buildNames.filter(name => name !== "USE_RUST_LAYER_LATEST" && name !== "VERCEL_ENABLE_FUNCTION_REGION_RESOLUTION");
-  assert.equal(reviewed.length, 143);
-  state.buildEnvironment = reviewed;
-  assert.equal((await deployStagedPrebuilt(input)).id, "dpl_123");
+  assert.equal(withoutRustAndRegion.length, 143);
+  assert.equal(withOciLayout.length, 145);
+  const declared = process.env[ociFlag];
+  t.after(() => {
+    if (declared === undefined) delete process.env[ociFlag];
+    else process.env[ociFlag] = declared;
+  });
+  process.env[ociFlag] = "untrusted-caller";
+  for (const inventory of [buildNames, withoutRustAndRegion, withOciLayout]) {
+    state.buildEnvironment = inventory;
+    const before = state.reads;
+    assert.equal((await deployStagedPrebuilt(input)).id, "dpl_123");
+    assert.equal(state.reads, before + 4);
+  }
+  assert.equal(state.env[ociFlag], undefined);
+  assert.equal(state.args.includes("--build-env"), false);
+  assert.equal(state.args.includes("-b"), false);
 
   for (const inventory of [
-    [...reviewed, "USE_RUST_LAYER_LATEST"],
-    [...reviewed, "VERCEL_UNREVIEWED_FLAG"],
-    [...reviewed.filter(name => name !== "VERCEL_ENV"), "DATABASE_URL"],
-    [...reviewed.filter(name => name !== "VERCEL_ENV"), "VERCEL"],
+    [...withoutRustAndRegion, rustFlag], [...withoutRustAndRegion, regionFlag], [...withoutRustAndRegion, ociFlag],
+    [...withoutRustAndRegion, regionFlag, ociFlag], [...withOciLayout, regionFlag],
+    [...withOciLayout, "VERCEL_UNREVIEWED_FLAG"], withOciLayout.filter(name => name !== "VERCEL_ENV"),
+    [...withOciLayout.filter(name => name !== "VERCEL_ENV"), "DATABASE_URL"],
+    [...withOciLayout.filter(name => name !== "VERCEL_ENV"), ociFlag],
+    null, {}, "malformed", [...withOciLayout, null], [...withOciLayout, { name: ociFlag }],
   ]) {
     state.buildEnvironment = inventory;
+    const before = state.reads;
     await assert.rejects(deployStagedPrebuilt(input), /Exact protected, staged and unaliased Vercel deployment required/u);
+    assert.equal(state.reads, before);
   }
+  assert.equal(state.uploads, 1);
+});
+
+test("project or shared build input injection fails even when the deployment inventory is reviewed", async t => {
+  const fixtureOptions = await fixture(t);
+  const { options, state } = provider(fixtureOptions);
+  state.buildEnvironment = withOciLayout;
+  for (const fault of ["project-injection", "shared-injection"]) {
+    state.fault = fault;
+    await assert.rejects(deployStagedPrebuilt({ ...fixtureOptions, ...options }), /inherited environment values/u);
+  }
+  assert.equal(state.uploads, 0);
+  assert.equal(state.reads, 0);
+});
+
+test("contradictory or changing provider readbacks cannot complete acceptance", async t => {
+  const fixtureOptions = await fixture(t);
+  const { options, state } = provider(fixtureOptions);
+  const input = { ...fixtureOptions, ...options };
+  state.buildEnvironment = withOciLayout;
+  state.hostBuildEnvironment = buildNames;
+  await assert.rejects(deployStagedPrebuilt(input), /Deployment readbacks disagree/u);
+  assert.equal(state.reads, 0);
+  delete state.hostBuildEnvironment;
+  for (const fault of ["different-alias-status", "different-protection"]) {
+    state.fault = fault;
+    await assert.rejects(deployStagedPrebuilt(input), /Deployment readbacks disagree/u);
+    assert.equal(state.reads, 0);
+  }
+  state.fault = undefined;
+  state.buildAfterProbe = withoutRustAndRegion;
+  await assert.rejects(deployStagedPrebuilt(input), /Deployment readbacks disagree/u);
+  assert.equal(state.reads, 4);
   assert.equal(state.uploads, 1);
 });
 

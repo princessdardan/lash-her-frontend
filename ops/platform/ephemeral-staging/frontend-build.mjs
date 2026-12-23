@@ -1,7 +1,7 @@
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { execFile, execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, rmSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, rmSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { EXISTING_HOST_SYNTHETIC_PROJECT, validateEphemeralFrontend } from "../../../src/lib/env/ephemeral-frontend.mjs";
 import { isRevision } from "../source-policy.mjs";
@@ -28,17 +28,25 @@ export function writeFrontendProfile(directory, identity, settings) {
   const write = (file, data) => writeFileSync(join(directory, file), JSON.stringify(data) + "\n", { mode: 0o600 });
   write("src/lib/env/ephemeral-frontend.json", profile);
   writeFileSync(join(directory, "src/proxy.ts"), readFileSync(join(directory, "ops/platform/ephemeral-staging/next-proxy.ts")));
-  const buildCommand = "node scripts/build-ephemeral-frontend.mjs";
-  const installCommand = "npm ci --ignore-scripts --no-audit --no-fund";
+  const link = stagingProjectLink(settings);
+  const { buildCommand, installCommand } = link.settings;
   write("vercel.json", { framework: "nextjs", buildCommand, installCommand, git: { deploymentEnabled: false },
     regions: [settings.vercelFunctionRegion] });
   mkdirSync(join(directory, ".vercel"), { mode: 0o700 });
-  write(".vercel/project.json", { projectId: settings.vercelProjectId, orgId: settings.vercelTeamId,
-    projectName: settings.vercelProjectSlug, settings: { framework: "nextjs", buildCommand, installCommand,
-      rootDirectory: null, outputDirectory: null, nodeVersion: "24.x" } });
+  write(".vercel/project.json", link);
   writeFileSync(join(directory, ".vercel/.env.production.local"), "", { mode: 0o600 });
   return profile;
 }
+
+export function stagingProjectLink(settings) {
+  return { projectId: settings.vercelProjectId, orgId: settings.vercelTeamId, projectName: settings.vercelProjectSlug,
+    settings: { framework: "nextjs", buildCommand: "node scripts/build-ephemeral-frontend.mjs",
+      installCommand: "npm ci --ignore-scripts --no-audit --no-fund", rootDirectory: null, outputDirectory: null,
+      nodeVersion: "24.x" } };
+}
+
+export const stagingRootConfigs = Object.freeze(["vercel.json", "vercel.ts", "vercel.js", "vercel.mjs",
+  "vercel.cjs", "vercel.mts", "vercel.cts", "now.json", ".vercelignore", ".nowignore"]);
 
 export function archiveFrontend(directory, archive, identity, settings) {
   if (!isRevision(identity.frontendCommit)) throw new Error("Exact frontend revision required");
@@ -85,6 +93,9 @@ export async function withStagingCli({ directory, cli, settings, execute = promi
 
 export async function buildStagingFrontend(options) {
   const { directory } = options;
+  if (readdirSync(directory).some(name => name !== "vercel.json" && stagingRootConfigs.includes(name.toLowerCase()))) {
+    throw new Error("Unexpected root staging configuration");
+  }
   await withStagingCli(options, async execute => {
     try {
       await execute(["build", "--prod"], { timeout: 1_200_000, maxBuffer: 4_000_000 });

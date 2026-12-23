@@ -4,7 +4,7 @@ import { closeSync, constants, copyFileSync, cpSync, fstatSync, lstatSync, mkdir
   readlinkSync, readdirSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { assertNextBuild, frontendProfile, stagingTools } from "./frontend-build.mjs";
+import { assertNextBuild, frontendProfile, stagingProjectLink, stagingRootConfigs, stagingTools } from "./frontend-build.mjs";
 import { approvedVercelTarget } from "./policy.mjs";
 
 export const sha = bytes => "sha256:" + createHash("sha256").update(bytes).digest("hex");
@@ -25,11 +25,15 @@ function tracePath(path) {
 // The CLI resolves the values from the deployment root, not the function.
 function collectTraces(config, paths) {
   assert.ok(config && Object.getPrototypeOf(config) === Object.prototype);
+  assert.ok(!Object.hasOwn(config, "environment") || (config.environment &&
+    Object.getPrototypeOf(config.environment) === Object.prototype && Object.keys(config.environment).length === 0),
+  "Unexpected prebuilt function environment");
   if (!Object.hasOwn(config, "filePathMap")) return;
   const map = config.filePathMap;
   assert.ok(map && Object.getPrototypeOf(map) === Object.prototype, "Malformed function trace map");
   for (const [name, source] of Object.entries(map)) {
     assert.ok(tracePath(name) && tracePath(source), "Unsafe function trace");
+    assert.ok(!stagingRootConfigs.includes(source.toLowerCase()), "Deployment configuration cannot be a function trace");
     paths.add(source);
     assert.ok(paths.size <= 50_000);
   }
@@ -58,10 +62,8 @@ function inspectPackage(directory, settings, compiler) {
   const projectFile=join(directory,".vercel/project.json"), metadata=lstatSync(projectFile);
   assert.ok(metadata.isFile() && metadata.nlink === 1 && metadata.size > 0 && metadata.size <= 8192);
   const linked=readFileSync(projectFile);
-  const link=JSON.parse(linked);
-  assert.equal(link.projectId,settings.vercelProjectId);
-  assert.equal(link.orgId,settings.vercelTeamId);
-  assert.equal(link.projectName,settings.vercelProjectSlug);
+  assert.deepEqual(JSON.parse(linked), stagingProjectLink(settings),
+    "Unexpected upload project configuration");
   if (compiler) {
     assertNextBuild(directory);
     assert.deepEqual(jsonFile(join(directory, ".vercel/staging-tools.json"), 256), stagingTools);
@@ -71,6 +73,8 @@ function inspectPackage(directory, settings, compiler) {
   assert.ok(lstatSync(config).isFile() && lstatSync(config).size<=1_000_000);
   const output=JSON.parse(readFileSync(config));
   assert.equal(output.version,3);
+  assert.ok(!["env", "environment", "build", "buildEnv"].some(name => Object.hasOwn(output, name)),
+    "Unexpected prebuilt deployment environment");
   assert.ok(output.crons === undefined || (Array.isArray(output.crons) && output.crons.length === 0));
   const files=[];
   const buffer=Buffer.alloc(128*1024);
