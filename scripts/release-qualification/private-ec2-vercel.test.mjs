@@ -236,7 +236,7 @@ function provider({ identity }) {
           return Response.json({ aliases: fault === "assigned" ? ["test"] : [] });
         }
         assert.ok([deployment.url, deployment.id].some(name => path === "/v13/deployments/" + name));
-        return Response.json({ ...deployment,
+        return Response.json({ ...deployment, build: { env: state.buildEnvironment ?? deployment.build.env },
           ...(fault === "unknown" ? { env: [...deployment.env, "VERCEL_UNKNOWN"] } : {}),
           ...(fault === "duplicate-name" ? { env: [...deployment.env, "VERCEL_ENV"] } : {}),
           ...(fault === "build-env" ? { build: { env: ["DATABASE_URL"] } } : {}),
@@ -300,6 +300,27 @@ test("lost upload response recovers exactly once with a durable intent and indep
   state.fault = undefined;
   state.records.clear();
   await assert.rejects(deployStagedPrebuilt(input), /without matching/u);
+  assert.equal(state.uploads, 1);
+});
+
+test("the reviewed Vercel build inventory may omit both region and Rust flags", async t => {
+  const fixtureOptions = await fixture(t);
+  const { options, state } = provider(fixtureOptions);
+  const input = { ...fixtureOptions, ...options, scopeWithTeamSlug: false };
+  const reviewed = buildNames.filter(name => name !== "USE_RUST_LAYER_LATEST" && name !== "VERCEL_ENABLE_FUNCTION_REGION_RESOLUTION");
+  assert.equal(reviewed.length, 143);
+  state.buildEnvironment = reviewed;
+  assert.equal((await deployStagedPrebuilt(input)).id, "dpl_123");
+
+  for (const inventory of [
+    [...reviewed, "USE_RUST_LAYER_LATEST"],
+    [...reviewed, "VERCEL_UNREVIEWED_FLAG"],
+    [...reviewed.filter(name => name !== "VERCEL_ENV"), "DATABASE_URL"],
+    [...reviewed.filter(name => name !== "VERCEL_ENV"), "VERCEL"],
+  ]) {
+    state.buildEnvironment = inventory;
+    await assert.rejects(deployStagedPrebuilt(input), /Exact protected, staged and unaliased Vercel deployment required/u);
+  }
   assert.equal(state.uploads, 1);
 });
 
