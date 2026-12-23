@@ -6,7 +6,7 @@ import { checkTarget, materializeBuild, sha, verifyPackage } from "./vercel-pack
 import { claimUpload, fileIntentStore } from "./vercel-intent.mjs";
 import { readBoundedJson } from "../release-inputs.mjs";
 import { buildStagingFrontend, withStagingCli } from "./frontend-build.mjs";
-import { runtimeNames, buildNames, buildNamesWithoutRegionAndRustFlags } from "./vercel-system-names.mjs";
+import { runtimeNames, matchesReviewedBuildInventory } from "./vercel-system-names.mjs";
 import { EXISTING_HOST_SYNTHETIC_PROJECT } from "../../../src/lib/env/ephemeral-frontend.mjs";
 import { approvedVercelTarget } from "./policy.mjs";
 
@@ -101,8 +101,7 @@ function validEnvironment(deployment, identity, settings) {
       claims.iss === "https://oidc.vercel.com/" + settings.vercelTeamSlug &&
       claims.aud === "https://vercel.com/" + settings.vercelTeamSlug &&
       claims.sub === "owner:" + settings.vercelTeamSlug + ":project:" + settings.vercelProjectSlug + ":environment:production" &&
-      exactNames(env, [...required, ...runtimeNames]) &&
-      (exactNames(deployment.build?.env, buildNames) || exactNames(deployment.build?.env, buildNamesWithoutRegionAndRustFlags));
+      exactNames(env, [...required, ...runtimeNames]) && matchesReviewedBuildInventory(deployment.build?.env);
   }
   return Array.isArray(env) && new Set(env).size === env.length && required.every(name => env.includes(name)) &&
     env.every(name => required.includes(name) || systemNames.has(name)) &&
@@ -265,6 +264,13 @@ async function verifyRemote(api, settings, identity, meta, startedAt, expected) 
       Object.entries(meta).some(([name, value]) => deployment.meta?.[name] !== value)) {
       throw new Error("Deployment does not match the exact upload intent");
     }
+  }
+  const sameReadback = previous => byId.aliasAssigned === previous.aliasAssigned &&
+    byId.ssoProtection?.deploymentType === previous.ssoProtection?.deploymentType &&
+    exactNames(byId.env, previous.env) &&
+    (previous.build?.env === undefined ? byId.build?.env === undefined : exactNames(byId.build?.env, previous.build.env));
+  if (!sameReadback(byHost) || (expected && !sameReadback(expected))) {
+    throw new Error("Deployment readbacks disagree");
   }
   await assertUnaliasedDeployment(api, byId, settings, identity, match.url, startedAt);
   return byId;
