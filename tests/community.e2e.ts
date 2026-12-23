@@ -171,10 +171,17 @@ function enroll(request: APIRequestContext, courseId: string) {
 }
 
 async function setupPage(page: Page) {
-  // Keep the dev-server connection open through Playwright. Next also uses
-  // this socket for the initial server component payload in development.
+  // Keep the initial dev payload and ignore refresh messages generated as
+  // Next compiles routes for the other browsers sharing this fixture.
   await page.routeWebSocket(/\/_next\/hmr(?:\?|$)/u, (socket) => {
-    socket.connectToServer();
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      if (typeof message === "string") {
+        const { type } = JSON.parse(message) as { type?: string };
+        if (type === "reloadPage" || type === "serverComponentChanges" || type === "staticParamsChanged") return;
+      }
+      socket.send(message);
+    });
   });
   await page.addInitScript(() =>
     localStorage.setItem(
