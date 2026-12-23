@@ -6,7 +6,7 @@ import { isIPv4 } from "node:net";
 import { dirname, join } from "node:path";
 import { ARTIFACT_COMPONENTS } from "../../ops/platform/artifact-build-inputs.mjs";
 import { validatePrivateImagePins } from "../../ops/platform/ephemeral-staging/private-oci-intake.mjs";
-import { academyArchive, academySourcePins, checkAcademyArchivePin } from "../../ops/platform/ephemeral-staging/academy-browser.mjs";
+import { academyArchive, academySourcePins, checkAcademyArchivePin } from "./private-ec2-academy-browser.mjs";
 
 const hostFiles = [
   "ops/gateway/routes.json",
@@ -66,7 +66,7 @@ export function createPrivateEc2BootstrapPacket({
   const files = [...hostFiles];
   if (academy) {
     checkAcademyArchivePin(academy.pin, plan.candidateSha256, academySourcePins(candidate));
-    files.push("ops/platform/ephemeral-staging/academy-browser.mjs");
+    files.push("scripts/release-qualification/private-ec2-academy-browser.mjs");
     copyFileSync(academy.path, join(directory, academyArchive), constants.COPYFILE_EXCL);
     input.academyBrowser = academy.pin;
   }

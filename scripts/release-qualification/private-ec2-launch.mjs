@@ -5,7 +5,7 @@ import { createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { configureEphemeralHost, createEphemeralStack, templateHash, verifyAwsAccount,
   verifyPrivateExpiryAdmission } from "../../ops/platform/ephemeral-staging/cloud.mjs";
-import { checkAcademyHostReceipt } from "../../ops/platform/ephemeral-staging/academy-browser.mjs";
+import { checkAcademyHostReceipt } from "./private-ec2-academy-browser.mjs";
 import { privateEc2Template } from "../../ops/platform/ephemeral-staging/ec2-toolchain.mjs";
 import { RELEASE_LIFETIME, creationPlan } from "../../ops/platform/ephemeral-staging/policy.mjs";
 import { SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";

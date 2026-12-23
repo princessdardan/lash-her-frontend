@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { academyArchive, academyChecks, academyFilePin, checkAcademyHostReceipt, runOwnedAcademyBrowser, selectAcademySources } from "./academy-browser.mjs";
+import { academyArchive, academyChecks, academyFilePin, checkAcademyHostReceipt, runOwnedAcademyBrowser, selectAcademySources } from "./private-ec2-academy-browser.mjs";
 
 const revisions = { community: "a".repeat(40), course: "b".repeat(40), frontend: "c".repeat(40) };
 const candidate = { sources: Object.fromEntries(Object.entries(revisions).map(([key, commit]) => [key, { commit }])) };
