@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertOwnedResources, assertOwnedStack, hash, readSettings } from "../../ops/platform/ephemeral-staging/policy.mjs";
-import { checkAcademyArchivePin, checkAcademyHostReceipt, selectAcademySources } from "../../ops/platform/ephemeral-staging/academy-browser.mjs";
+import { checkAcademyArchivePin, checkAcademyHostReceipt, selectAcademySources } from "./private-ec2-academy-browser.mjs";
 import { describeStack } from "../../ops/platform/ephemeral-staging/cloud.mjs";
 import { privateEc2ResourceTypes } from "../../ops/platform/ephemeral-staging/ec2-toolchain.mjs";
 import { checkTarget } from "../../ops/platform/ephemeral-staging/vercel-package.mjs";

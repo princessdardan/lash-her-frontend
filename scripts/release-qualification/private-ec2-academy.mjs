@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, copyFileSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { academyArchive, academyFilePin, academyImageTag, checkAcademyArchivePin, selectAcademySources } from "../../ops/platform/ephemeral-staging/academy-browser.mjs";
+import { academyArchive, academyFilePin, academyImageTag, checkAcademyArchivePin, selectAcademySources } from "./private-ec2-academy-browser.mjs";
 import { phase2ContractManifestBinding } from "../../ops/platform/release.mjs";
 import { SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
 import { verifySourceCheckouts } from "../../ops/platform/source-checkout.mjs";
@@ -52,7 +52,7 @@ export async function preparePrivateAcademyBrowser({ config, candidate, candidat
   mkdirSync(dockerConfig, { mode: 0o700 });
   const docker = (args, options) => run("docker", ["--config", dockerConfig, ...args], options);
   docker(["build", "--platform", "linux/amd64", "--provenance=false", "--tag", tag, "--file",
-    join(frontend, "ops/platform/ephemeral-staging/Dockerfile.academy-browser"), context], { timeout: 900_000 });
+    join(frontend, "scripts/release-qualification/Dockerfile.academy-browser"), context], { timeout: 900_000 });
   const raw = join(directory, "academy-browser.tar");
   const fd = openSync(raw, "wx", 0o600);
   try {

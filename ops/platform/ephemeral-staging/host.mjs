@@ -405,7 +405,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (input.academyBrowser !== undefined) {
       if (!input.privateOci || input.releaseId !== process.env.SSM_ReleaseId ||
           !/^[a-f0-9]{64}$/u.test(process.env.SSM_PacketSha256 ?? "")) throw new Error("Owned private Academy bootstrap required");
-      const { runOwnedAcademyBrowser } = await import("./academy-browser.mjs");
+      const { runOwnedAcademyBrowser } = await import("../../../scripts/release-qualification/private-ec2-academy-browser.mjs");
       academyBrowser = await runOwnedAcademyBrowser({ base, input });
     }
     const value = startHost(base, input);
