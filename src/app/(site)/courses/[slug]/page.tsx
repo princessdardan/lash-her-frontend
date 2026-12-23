@@ -6,6 +6,7 @@ import { LegacyCoursePage, generateLegacyCourseMetadata } from "@/components/cou
 import { ApiCourseDetail, readCourseCatalogDetail } from "@/components/learning/course-detail";
 import { loaders } from "@/data/loaders";
 import { IntegrationServiceError } from "@/lib/api-integration/service-errors";
+import { ephemeralFrontend } from "@/lib/env/ephemeral-frontend.mjs";
 import { validCourseSlug } from "@/lib/learning/presentation";
 import { learningRoutesEnabled, legacyCourseFallbackEnabled } from "@/lib/learning/rollout";
 import { academyOffer } from "@/lib/learning/academy-paths";
@@ -51,6 +52,7 @@ export default async function CoursePage(props: Props) {
   const selected = await resolveCourse(slug);
   if (selected.kind === "legacy") return LegacyCoursePage(props);
   if (selected.kind === "missing") notFound();
-  if (selected.kind === "course") redirect(academyOffer(slug));
+  // The isolated release proxy admits only its pinned legacy-shaped URL.
+  if (selected.kind === "course" && ephemeralFrontend?.slug !== slug) redirect(academyOffer(slug));
   return <ApiCourseDetail slug={slug} />;
 }

@@ -6938,6 +6938,1011 @@
         ]
       }
     },
+    "/v1/internal/accounts/academy-exports/{commandId}": {
+      "get": {
+        "operationId": "getAcademyAccountLifecycleExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "commandId",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "accountVersion": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "commandId": {
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "account": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "accountVersion": {
+                              "maximum": 9007199254740991,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "status": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "active"
+                                  ],
+                                  "type": "string"
+                                },
+                                {
+                                  "enum": [
+                                    "suspended"
+                                  ],
+                                  "type": "string"
+                                },
+                                {
+                                  "enum": [
+                                    "deleted"
+                                  ],
+                                  "type": "string"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "accountVersion"
+                          ],
+                          "type": "object"
+                        },
+                        "commands": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "acceptedAt": {
+                                "format": "date-time",
+                                "type": "string"
+                              },
+                              "accountVersion": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "action": {
+                                "type": "string"
+                              },
+                              "commandId": {
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "issuedAt": {
+                                "format": "date-time",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "commandId",
+                              "accountVersion",
+                              "action",
+                              "issuedAt",
+                              "acceptedAt"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "communityRecords": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "discussions": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "content": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "body": {
+                                        "maxLength": 4000,
+                                        "type": "string"
+                                      },
+                                      "courseId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "createdAt": {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      },
+                                      "id": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "parentId": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "status": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "visible"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "hidden"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "deleted"
+                                            ],
+                                            "type": "string"
+                                          }
+                                        ]
+                                      },
+                                      "updatedAt": {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "courseId",
+                                      "parentId",
+                                      "body",
+                                      "status",
+                                      "createdAt",
+                                      "updatedAt"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "reactions": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "contentId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "contentId"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "reports": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "contentId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "createdAt": {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      },
+                                      "id": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "reason": {
+                                        "maxLength": 500,
+                                        "type": "string"
+                                      },
+                                      "status": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "open"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "resolved"
+                                            ],
+                                            "type": "string"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "contentId",
+                                      "reason",
+                                      "status",
+                                      "createdAt"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "content",
+                                "reactions",
+                                "reports"
+                              ],
+                              "type": "object"
+                            },
+                            "media": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "bytes": {
+                                    "minimum": 1,
+                                    "type": "integer"
+                                  },
+                                  "createdAt": {
+                                    "format": "date-time",
+                                    "type": "string"
+                                  },
+                                  "derivativeBytes": {
+                                    "anyOf": [
+                                      {
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "derivativeRemovedAt": {
+                                    "anyOf": [
+                                      {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "height": {
+                                    "anyOf": [
+                                      {
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "id": {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  "originalRemovedAt": {
+                                    "anyOf": [
+                                      {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "postId": {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  "status": {
+                                    "anyOf": [
+                                      {
+                                        "enum": [
+                                          "awaiting_upload"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "queued"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "processing"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "ready"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "rejected"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "removed"
+                                        ],
+                                        "type": "string"
+                                      }
+                                    ]
+                                  },
+                                  "type": {
+                                    "anyOf": [
+                                      {
+                                        "enum": [
+                                          "image/jpeg"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "image/png"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "enum": [
+                                          "image/webp"
+                                        ],
+                                        "type": "string"
+                                      }
+                                    ]
+                                  },
+                                  "width": {
+                                    "anyOf": [
+                                      {
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "postId",
+                                  "type",
+                                  "bytes",
+                                  "status",
+                                  "width",
+                                  "height",
+                                  "derivativeBytes",
+                                  "originalRemovedAt",
+                                  "derivativeRemovedAt",
+                                  "createdAt"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "notifications": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "items": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "action": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "hide"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "restore"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "pin"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "unpin"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "lock"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "unlock"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "suspend"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "unsuspend"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "resolve"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "courseId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "createdAt": {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      },
+                                      "id": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "post"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "reply"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "moderation"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "update"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "enum": [
+                                              "global_reply"
+                                            ],
+                                            "type": "string"
+                                          }
+                                        ]
+                                      },
+                                      "postId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "readAt": {
+                                        "anyOf": [
+                                          {
+                                            "format": "date-time",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "courseId",
+                                      "postId",
+                                      "kind",
+                                      "action",
+                                      "createdAt",
+                                      "readAt"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "preferences": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "globalReplies": {
+                                          "type": "boolean"
+                                        },
+                                        "moderation": {
+                                          "type": "boolean"
+                                        },
+                                        "mutedGlobalThreads": {
+                                          "items": {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          "type": "array"
+                                        },
+                                        "posts": {
+                                          "type": "boolean"
+                                        },
+                                        "replies": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "replies",
+                                        "moderation"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "preferences",
+                                "items"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "discussions",
+                            "media",
+                            "notifications"
+                          ],
+                          "type": "object"
+                        },
+                        "inbox": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "courseId": {
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "effectiveAt": {
+                                "format": "date-time",
+                                "type": "string"
+                              },
+                              "eventId": {
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "eventType": {
+                                "type": "string"
+                              },
+                              "occurredAt": {
+                                "format": "date-time",
+                                "type": "string"
+                              },
+                              "receivedAt": {
+                                "format": "date-time",
+                                "type": "string"
+                              },
+                              "state": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "streamId": {
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "streamVersion": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "eventId",
+                              "streamId",
+                              "streamVersion",
+                              "courseId",
+                              "eventType",
+                              "state",
+                              "status",
+                              "occurredAt",
+                              "effectiveAt",
+                              "receivedAt"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "projections": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "appliedVersion": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "courseId": {
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "effectiveAt": {
+                                "format": "date-time",
+                                "type": "string"
+                              },
+                              "highestObservedVersion": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "streamId": {
+                                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "streamId",
+                              "courseId",
+                              "state",
+                              "appliedVersion",
+                              "highestObservedVersion",
+                              "status",
+                              "source",
+                              "effectiveAt"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "account",
+                        "commands",
+                        "projections",
+                        "inbox"
+                      ],
+                      "type": "object"
+                    },
+                    "expiresAt": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "userId": {
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "commandId",
+                    "userId",
+                    "accountVersion",
+                    "expiresAt",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "type": "object"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        },
+        "security": [
+          {
+            "accountLifecycleBearerAuth": []
+          }
+        ],
+        "tags": [
+          "Account lifecycle"
+        ]
+      }
+    },
     "/v1/internal/accounts/commands": {
       "post": {
         "operationId": "receiveAccountLifecycleCommand",
@@ -7964,18 +8969,6 @@
                                               "moderation"
                                             ],
                                             "type": "string"
-                                          },
-                                          {
-                                            "enum": [
-                                              "update"
-                                            ],
-                                            "type": "string"
-                                          },
-                                          {
-                                            "enum": [
-                                              "global_reply"
-                                            ],
-                                            "type": "string"
                                           }
                                         ]
                                       },
@@ -8013,18 +9006,8 @@
                                     {
                                       "additionalProperties": false,
                                       "properties": {
-                                        "globalReplies": {
-                                          "type": "boolean"
-                                        },
                                         "moderation": {
                                           "type": "boolean"
-                                        },
-                                        "mutedGlobalThreads": {
-                                          "items": {
-                                            "format": "uuid",
-                                            "type": "string"
-                                          },
-                                          "type": "array"
                                         },
                                         "posts": {
                                           "type": "boolean"

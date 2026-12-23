@@ -100,6 +100,7 @@ test("private policies isolate workload, publisher, authority and operational pe
   assert.deepEqual(community.peers.find(peer => peer.address === "172.29.10.10").routes, [
     { method: "POST", path: "/v1/internal/accounts/commands" },
     { method: "GET", path: "/v1/internal/accounts/exports/{commandId}" },
+    { method: "GET", path: "/v1/internal/accounts/academy-exports/{commandId}" },
     { method: "GET", path: "/v1/spaces" },
     { method: "GET", path: "/v1/spaces/{courseId}/posts" },
     { method: "GET", path: "/v1/discussions/{postId}/media" },

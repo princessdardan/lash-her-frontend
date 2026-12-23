@@ -50,7 +50,7 @@ test("private exports are closed, bound to command and owner/version, and denied
     [{ ...exported, privateBearer: "must-not-leak" }, "service_unavailable"],
   ] as const) {
     const client = createAccountLifecycleClient({ receiver: "community", now: () => now, mintServiceToken: () => "service.jwt", getTransport: () => async request => {
-      assert.equal(request.service, "community"); assert.equal(request.method, "GET"); assert.equal(request.path, `/v1/internal/accounts/exports/${command.commandId}`); return Response.json(response);
+      assert.equal(request.service, "community"); assert.equal(request.method, "GET"); assert.equal(request.path, `/v1/internal/accounts/academy-exports/${command.commandId}`); return Response.json(response);
     } });
     if (expected === "success") assert.deepEqual(await client.getExport(command), exported);
     else await assert.rejects(client.getExport(command), { code: expected });
@@ -65,5 +65,22 @@ test("Course exports use their committed receiver schema and cannot be substitut
     } });
     if (value === courseExport) assert.deepEqual(await client.getExport(command), courseExport);
     else await assert.rejects(client.getExport(command), { code: "service_unavailable" });
+  }
+});
+
+test("an unavailable Academy export view cannot discard a snapshot the legacy endpoint still has", async () => {
+  const missing = () => Response.json({ error: { code: "not_found", message: "Not found" }, requestId: command.commandId }, { status: 404 });
+  for (const legacyExists of [true, false]) {
+    const requested: string[] = [];
+    const client = createAccountLifecycleClient({
+      receiver: "community", now: () => now, mintServiceToken: () => "service.jwt",
+      getTransport: () => async ({ path }) => {
+        requested.push(path);
+        if (path.includes("/academy-exports/")) return missing();
+        return legacyExists ? Response.json(exported) : missing();
+      },
+    });
+    await assert.rejects(client.getExport(command), { code: legacyExists ? "service_unavailable" : "not_found" });
+    assert.deepEqual(requested, [`/v1/internal/accounts/academy-exports/${command.commandId}`, `/v1/internal/accounts/exports/${command.commandId}`]);
   }
 });

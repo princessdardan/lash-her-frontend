@@ -7,7 +7,7 @@
     "manifestSha256": "da0288b3897d36fbffd7b1557bf2d5d68a0130a3de27147d29b84c481dcb8488"
   },
   "candidate": {
-    "manifestSha256": "0b7de04a24e85169989e08fce04f90bff3c64ea53bca4cff3a1fb026c2d4366a"
+    "manifestSha256": "79fb2bfa94e5c1137da790cc27d6b5c39d9af26f7219792b4b1cb3b4cd41bbf6"
   },
   "changes": [
     {
@@ -173,14 +173,22 @@
     {
       "document": "community",
       "kind": "operation",
-      "location": "get /v1/internal/accounts/exports/{commandId}",
+      "location": "get /v1/internal/accounts/academy-exports/{commandId}",
       "change": "added",
       "beforeSha256": null,
-      "afterSha256": "84d914ead3810c1ef1ff89534907ca020c0847624ecc2e4ad2b63162f84aedf2",
+      "afterSha256": "1b00a2f12e45b9e8e2412c41f95268c63e650e1f3e2b58aea7e7632723ad7a31",
       "requirementIds": [
         "academy-notifications"
       ],
       "reason": "Account exports include Academy notification kinds and the associated reply and thread-mute preferences."
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/internal/accounts/exports/{commandId}",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "9f040fc1771b8dc27c180c27f315da53dfcb6a03b82071e553d541bda1dbcb36"
     },
     {
       "document": "community",
@@ -978,10 +986,10 @@
       "beforeSha256": "aac517ca2612d5610c2ec26772c547305f23bc488bcbe9e5adaa748c7c85c480",
       "afterSha256": "3a2c75cafceb92f48bb3a2aaaa69edc687d341d9a5bb015e3b11a17e2013ae8d",
       "classification": "info-title-only",
+      "reason": "Rename only info.title to identify the separately pinned Phase 2 bundle; all published identity/lifecycle boundary semantics are byte-equivalent after removal of this informational title.",
       "requirementIds": [
         "P2-04"
-      ],
-      "reason": "Rename only info.title to identify the separately pinned Phase 2 bundle; all published identity/lifecycle boundary semantics are byte-equivalent after removal of this informational title."
+      ]
     }
   }
 }

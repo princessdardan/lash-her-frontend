@@ -7,7 +7,7 @@ import community from "../../../contracts/api-integration/p2-candidate/community
 import { ApiContractError } from "./api-contract-error";
 import { IntegrationServiceError } from "./service-errors";
 import type { paths as CoursePaths } from "./candidate-generated/course";
-import type { paths as CommunityPaths } from "./generated/community-discussions";
+import type { paths as CommunityPaths } from "./candidate-generated/community";
 
 export type IntegrationService = "course" | "community";
 export interface CandidatePaths {

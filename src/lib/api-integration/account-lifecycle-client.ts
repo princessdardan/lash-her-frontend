@@ -24,7 +24,11 @@ export class LifecycleDeliveryError extends IntegrationServiceError {
 
 /** Service-only delivery. The caller supplies its dedicated lifecycle issuer,
  * never a browser bearer or learner/admin token. No browser handler exposes it. */
-type ReceiverExport<R extends LifecycleReceiver> = CandidateSuccess<R, "/v1/internal/accounts/exports/{commandId}", "get">;
+const accountExportPath = "/v1/internal/accounts/exports/{commandId}";
+const academyExportPath = "/v1/internal/accounts/academy-exports/{commandId}";
+type ReceiverExport<R extends LifecycleReceiver> = R extends "community"
+  ? CandidateSuccess<"community", typeof academyExportPath, "get">
+  : CandidateSuccess<"course", typeof accountExportPath, "get">;
 
 export function createAccountLifecycleClient<R extends LifecycleReceiver>(dependencies: {
   receiver: R;
@@ -77,14 +81,27 @@ export function createAccountLifecycleClient<R extends LifecycleReceiver>(depend
       const command = parseBoundary("AccountLifecycleCommand", input);
       if (command.action !== "export") throw new IntegrationServiceError("invalid_request", 400);
       const { commandId } = command;
-      validateCandidateRequest(receiver, "/v1/internal/accounts/exports/{commandId}", "get", { params: { commandId } });
+      const path = receiver === "community" ? academyExportPath : accountExportPath;
       try {
-        const response = await getTransport()({ service: receiver, method: "GET", path: `/v1/internal/accounts/exports/${commandId}`, applicationToken: await dependencies.mintServiceToken() });
-        if (response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") throw new Error("INVALID_INTEGRATION_RESPONSE");
-        const value: unknown = await response.json();
-        const gatewayFailure = parseGatewayFailure(response, value);
-        if (gatewayFailure) throw gatewayFailure.failure;
-        validateCandidateResponse(receiver, "/v1/internal/accounts/exports/{commandId}", "get", response.status, value);
+        const transport = getTransport();
+        const applicationToken = await dependencies.mintServiceToken();
+        async function readExport(operation: typeof accountExportPath | typeof academyExportPath) {
+          validateCandidateRequest(receiver, operation, "get", { params: { commandId } });
+          const response = await transport({ service: receiver, method: "GET", path: operation.replace("{commandId}", commandId), applicationToken });
+          if (response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") throw new Error("INVALID_INTEGRATION_RESPONSE");
+          const value: unknown = await response.json();
+          const gatewayFailure = parseGatewayFailure(response, value);
+          if (gatewayFailure) throw gatewayFailure.failure;
+          validateCandidateResponse(receiver, operation, "get", response.status, value);
+          return { response, value };
+        }
+        const { response, value } = await readExport(path);
+        if (receiver === "community" && response.status === 404) {
+          // A predecessor may still have the snapshot while its Academy route
+          // is absent. Preserve the pending export until the full view returns.
+          const legacy = await readExport(accountExportPath);
+          if (legacy.response.status !== 404) throw new IntegrationServiceError("service_unavailable", 503, response.headers.get("x-request-id"));
+        }
         if (response.status === 401) throw new IntegrationServiceError("service_unavailable", 503, response.headers.get("x-request-id"));
         if (response.status !== 200) throw upstreamIntegrationError(response.status, "", response.headers.get("x-request-id"), response.headers.get("retry-after"));
         const result = value as ReceiverExport<"course"> | ReceiverExport<"community">;

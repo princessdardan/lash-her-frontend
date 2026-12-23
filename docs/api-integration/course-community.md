@@ -27,7 +27,9 @@ For the Academy release, keep signed-in reads independent of Course enrollment a
 
 The Academy uses the Community Academy routes for Global replies, thread mutes, inbox preferences, and author announcements. Pin the matching Community OpenAPI source in the [Phase 2 bundle](../../contracts/api-integration/p2-candidate/README.md), refresh its compatibility inventory, and run `npm run contracts:generate` and `npm run contracts:check`.
 
-Release the frontend, gateway routes, Community API, and Community migration `0017_academy_notifications` as a coordinated set. The migration adds the reply preference, thread mutes, and notification kinds to existing Community data. Its down migration refuses to discard populated Academy notification history or mute settings.
+Release the frontend, gateway routes, Community API, and Community migration `0017_academy_notifications` as a coordinated set. The migration adds nullable, default-free columns for Academy preferences, notification kinds and account-export snapshots. An unset reply preference allows notifications and an unset mute list is empty.
+
+The original notification kind and account-export schema stay readable by the predecessor. A course update is stored as a post and a Global chat reply as a reply, with the Academy kind stored separately. The protected Academy export endpoint returns the full notification preferences and kinds from the same immutable snapshot. The existing account-export endpoint reads the legacy snapshot. Application rollback retains the migration and both snapshots. The development down migration refuses to discard populated Academy notifications, export snapshots or mute settings.
 
 ## December 18 staging release
 

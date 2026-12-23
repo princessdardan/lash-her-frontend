@@ -5,6 +5,7 @@ import { manageAcademy } from "@/lib/learning/academy-paths";
 import { requireAcademyStaff } from "@/lib/learning/academy-staff";
 
 export const metadata = { title: "Manage Academy | Lash Her", robots: { index: false, follow: false } };
+export const dynamic = "force-dynamic";
 
 export default async function ManageAcademyLayout({ children }: { children: ReactNode }) {
   const actor = await requireAcademyStaff();

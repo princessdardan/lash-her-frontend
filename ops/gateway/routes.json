@@ -186,6 +186,12 @@
     "auth": "application"
   },
   {
+    "service": "community",
+    "method": "GET",
+    "path": "/v1/internal/accounts/academy-exports/{commandId}",
+    "auth": "application"
+  },
+  {
     "method": "GET",
     "path": "/v1/admin/lessons/{lessonId}/quiz",
     "auth": "application"
