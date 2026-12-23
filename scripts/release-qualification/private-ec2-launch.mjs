@@ -5,6 +5,7 @@ import { createReadStream, mkdirSync, readFileSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { configureEphemeralHost, createEphemeralStack, templateHash, verifyAwsAccount,
   verifyPrivateExpiryAdmission } from "../../ops/platform/ephemeral-staging/cloud.mjs";
+import { checkAcademyHostReceipt } from "../../ops/platform/ephemeral-staging/academy-browser.mjs";
 import { privateEc2Template } from "../../ops/platform/ephemeral-staging/ec2-toolchain.mjs";
 import { RELEASE_LIFETIME, creationPlan } from "../../ops/platform/ephemeral-staging/policy.mjs";
 import { SOURCE_REPOSITORIES } from "../../ops/platform/source-policy.mjs";
@@ -105,7 +106,7 @@ async function uploadToolchain({ aws, settings, plan, local }) {
 // staging alias changes can be performed by this module.
 export async function launchPrivateEc2Staging({
   aws, api, evidence, automatic, preparedBytes, expectedUploadManifestSha256, preparedDirectory, baseTemplate, installer, localToolchain, settings, expiryCodeSha256,
-  approvedOperatorRoot, approvedOperatorRevision, approvedNonce, approvedLaunchBy, directory, now = Date.now, control,
+  approvedOperatorRoot, approvedOperatorRevision, approvedNonce, approvedLaunchBy, directory, now = Date.now, control, academy,
   checkpoint = () => {},
 }) {
   if (automatic) {
@@ -115,6 +116,7 @@ export async function launchPrivateEc2Staging({
       "Manual launch targeting refused");
   } else {
     assert.equal(control, undefined, "Manual qualification cannot retarget automatic staging");
+    assert.equal(academy, undefined, "Academy acceptance requires automatic private staging custody");
   }
   mkdirSync(directory,{mode:0o700});
   const candidateBytes=readFileSync(evidence.current.file);
@@ -174,10 +176,12 @@ export async function launchPrivateEc2Staging({
   execFileSync("openssl",["req","-new","-newkey","rsa:2048","-nodes","-subj",`/CN=${plan.launchNonce}`,
     "-keyout",key,"-out",csr],{timeout:15_000,stdio:"ignore"});
   const bootstrap=createPrivateEc2BootstrapPacket({approvedOperatorRoot,approvedOperatorRevision,settings,plan,host,receipt,
-    candidateBytes,clientRequest:readFileSync(csr,"utf8"),directory:join(directory,"bootstrap"),now:now()});
+    candidateBytes,clientRequest:readFileSync(csr,"utf8"),directory:join(directory,"bootstrap"),academy,now:now()});
   const hosted=await configureEphemeralHost({aws,settings,plan,host,packet:bootstrap.packet,toolchain,directory});
   verifyPrivateEc2HostProof(hosted,plan,receipt);
+  if (academy) checkAcademyHostReceipt(hosted.academyBrowser, academy.pin);
+  else assert.equal(hosted.academyBrowser, undefined);
   assert.deepEqual(await requireEvidence(),checked);
   return {state:"owned-private-ec2-host-verified",host,plan,hosted,clientKeyFile:key,
-    acceptanceSigning:bootstrap.input.acceptanceSigning,liveProductionAuthorized:false};
+    acceptanceSigning:bootstrap.input.acceptanceSigning, ...(academy ? { academyBrowserPin: academy.pin } : {}), liveProductionAuthorized:false};
 }

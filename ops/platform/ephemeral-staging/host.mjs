@@ -401,7 +401,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       nativeRecipient(input.operatorDelivery.recipient, input.operatorDelivery.recipientSha256);
       nativeOperatorStorage(input.operatorDelivery, "write");
     }
+    let academyBrowser;
+    if (input.academyBrowser !== undefined) {
+      if (!input.privateOci || input.releaseId !== process.env.SSM_ReleaseId ||
+          !/^[a-f0-9]{64}$/u.test(process.env.SSM_PacketSha256 ?? "")) throw new Error("Owned private Academy bootstrap required");
+      const { runOwnedAcademyBrowser } = await import("./academy-browser.mjs");
+      academyBrowser = await runOwnedAcademyBrowser({ base, input });
+    }
     const value = startHost(base, input);
+    if (academyBrowser) value.academyBrowser = academyBrowser;
     if (input.nativeOperators === true) value.acceptance.operatorEvidence = await retainNativeOperatorEvidence(base, input, value);
     const carrier = JSON.stringify(value) + "\n";
     if (input.privateOci && Buffer.byteLength(carrier) >= 24_000) throw new Error("SSM host receipt exceeds carrier bounds");

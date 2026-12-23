@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { dirname, join } from "node:path";
 import { ARTIFACT_COMPONENTS } from "../../ops/platform/artifact-build-inputs.mjs";
 import { validatePrivateImagePins } from "../../ops/platform/ephemeral-staging/private-oci-intake.mjs";
+import { academyArchive, academySourcePins, checkAcademyArchivePin } from "../../ops/platform/ephemeral-staging/academy-browser.mjs";
 
 const hostFiles = [
   "ops/gateway/routes.json",
@@ -27,7 +28,7 @@ function git(root, args) {
 }
 
 export function createPrivateEc2BootstrapPacket({
-  approvedOperatorRoot, approvedOperatorRevision, candidateBytes, settings, plan, host, receipt, clientRequest, directory, now = Date.now(),
+  approvedOperatorRoot, approvedOperatorRevision, candidateBytes, settings, plan, host, receipt, clientRequest, directory, academy, now = Date.now(),
 }) {
   assert.match(approvedOperatorRevision,/^[a-f0-9]{40}$/u);
   assert.equal(git(approvedOperatorRoot,["rev-parse","HEAD"]).toString().trim(),approvedOperatorRevision);
@@ -62,7 +63,14 @@ export function createPrivateEc2BootstrapPacket({
     settings:Object.fromEntries(["vercelTeamSlug","vercelProjectSlug","vercelTeamId","vercelProjectId"].map(name=>[name,settings[name]]))};
   const root=join(directory,"source");
   mkdirSync(directory,{mode:0o700});
-  for (const file of hostFiles) {
+  const files = [...hostFiles];
+  if (academy) {
+    checkAcademyArchivePin(academy.pin, plan.candidateSha256, academySourcePins(candidate));
+    files.push("ops/platform/ephemeral-staging/academy-browser.mjs");
+    copyFileSync(academy.path, join(directory, academyArchive), constants.COPYFILE_EXCL);
+    input.academyBrowser = academy.pin;
+  }
+  for (const file of files) {
     const path=join(root,file);
     mkdirSync(dirname(path),{recursive:true,mode:0o700});
     writeFileSync(path,git(approvedOperatorRoot,["show",`${approvedOperatorRevision}:${file}`]),{flag:"wx",mode:0o644});
@@ -71,7 +79,7 @@ export function createPrivateEc2BootstrapPacket({
   const packet=join(directory,"bootstrap.tar");
   writeFileSync(packet,"",{flag:"wx",mode:0o600});
   const mac=process.platform==="darwin" ? ["--no-mac-metadata","--no-xattrs"] : [];
-  execFileSync("tar",["--format=ustar",...mac,"-cf",packet,"-C",directory,"source","host-input.json"],
-    {env:{PATH:process.env.PATH,COPYFILE_DISABLE:"1"},stdio:"ignore",timeout:20_000});
+  execFileSync("tar",["--format=ustar",...mac,"-cf",packet,"-C",directory,"source","host-input.json", ...(academy ? [academyArchive] : [])],
+    {env:{PATH:process.env.PATH,COPYFILE_DISABLE:"1"},stdio:"ignore",timeout:academy ? 180_000 : 20_000});
   return {packet,input};
 }

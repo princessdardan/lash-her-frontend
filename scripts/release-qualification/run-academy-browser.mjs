@@ -74,6 +74,7 @@ export function runAcademyBrowser({ sourceRoot, pinsFile, receiptFile }) {
         COMMUNITY_E2E_COURSE_ROOT: sources.course,
         COMMUNITY_E2E_COMMUNITY_ROOT: sources.community,
         COMMUNITY_E2E_PINNED_CHROMIUM: process.env.COMMUNITY_E2E_PINNED_CHROMIUM,
+        COMMUNITY_E2E_ACADEMY_PROFILE: "1",
         PLAYWRIGHT_JSON_OUTPUT_FILE: reportFile,
         NEXT_TELEMETRY_DISABLED: "1",
       },

@@ -1,0 +1,37 @@
+FROM postgres:18@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl git openssl xz-utils \
+  && rm -rf /var/lib/apt/lists/*
+COPY node.tar.xz /tmp/academy-node.tar.xz
+RUN tar -xJf /tmp/academy-node.tar.xz --strip-components=1 -C /usr/local \
+  && rm /tmp/academy-node.tar.xz \
+  && test "$(node --version)" = v24.18.0
+
+ENV HOME=/var/lib/postgresql
+COPY --chown=postgres:postgres sources/ /opt/academy/sources/
+COPY --chown=postgres:postgres pins.json /opt/academy/pins.json
+WORKDIR /opt/academy/sources
+
+USER postgres
+RUN for repo in lash-her-frontend lash-her-course-api lash-her-community-api; do \
+      (cd "$repo" && npm ci --ignore-scripts --no-audit --no-fund) || exit 1; \
+    done \
+  && cd lash-her-frontend/tools/api-contract-toolchain \
+  && npm ci --ignore-scripts --no-audit --no-fund \
+  && rm -rf "$HOME/.npm"
+
+USER root
+RUN cd lash-her-frontend \
+  && node node_modules/@playwright/test/cli.js install-deps chromium \
+  && rm -rf /var/lib/apt/lists/*
+
+USER postgres
+RUN cd lash-her-frontend \
+  && node node_modules/@playwright/test/cli.js install chromium \
+  && rm -rf "$HOME/.npm"
+
+ENV COMMUNITY_E2E_PINNED_CHROMIUM=1
+WORKDIR /opt/academy/sources/lash-her-frontend
+ENTRYPOINT ["sh", "-ec", "node scripts/release-qualification/run-academy-browser.mjs /opt/academy/sources /opt/academy/pins.json /tmp/academy-receipt.json >/tmp/academy-browser.log 2>&1 && cat /tmp/academy-receipt.json"]
+CMD []

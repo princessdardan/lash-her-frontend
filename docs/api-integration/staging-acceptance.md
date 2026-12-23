@@ -11,7 +11,11 @@ The [ephemeral staging workflow](ephemeral-staging.md) can run acceptance agains
 
 ## Full Academy browser profile
 
-Use a dedicated disposable EC2 runner with Node 24, PostgreSQL, the lockfile-installed Playwright Chromium and three clean checkouts under one source directory. Run as an unprivileged user. Supply the exact frontend, Course and Community commit SHAs selected by private release qualification. Install dependencies from the three lockfiles before starting the browser run. Each fixture service and database binds to loopback with synthetic identities and data.
+The Course repository’s private ephemeral staging workflow selects this profile when `PRIVATE_EC2_ACADEMY_PROFILE_SOURCES` contains the exact qualified `frontend`, `course` and `community` commit SHAs. Configure the tuple while the staging slot is idle. An unset variable uses the baseline workflow. A mismatched tuple stops before provisioning, and the publish job checks the same tuple again.
+
+The provision job verifies the signed candidate and builds a Linux AMD64 fixture with the pinned Node toolchain, PostgreSQL and lockfile-installed Playwright Chromium. It includes the fixture in the digest-bound bootstrap packet for the same disposable EC2 launch. The browser runs as an unprivileged user with only container loopback, using the three pinned source trees and synthetic identities and databases.
+
+To rehearse the fixture locally from three clean checkouts with their locked dependencies installed, run
 
 ```sh
 COMMUNITY_E2E_PINNED_CHROMIUM=1 node scripts/release-qualification/run-academy-browser.mjs SOURCE_ROOT SOURCE_PINS_JSON NEW_RECEIPT_JSON
@@ -19,7 +23,7 @@ COMMUNITY_E2E_PINNED_CHROMIUM=1 node scripts/release-qualification/run-academy-b
 
 The pins JSON contains only `frontend`, `course` and `community` with their full Git commit SHAs. The runner verifies the reviewed contract bytes, checks the 0017 SQL hash in the Community migration journal, and runs learner enrollment and chat, a saved course edit with learner preview, report moderation, and owner access grant and revocation. The receipt records exact source, gateway route and migration hashes and requires all checks in one passing browser run.
 
-The receipt covers the full Academy browser fixture from source. Hosted Academy acceptance must also verify the signed release, the owned EC2 identity and expiry, exact image and provider deployment evidence, and the application rollback. The storefront-only staging proxy stays scoped to its existing probes. CI must bind this additional browser receipt to the same exact release before requesting production review.
+After the pinned release images pass native migrations and rollback and the protected Vercel deployment passes its storefront probes, the publish job uploads `academy-staging-receipt-<run-id>-<attempt>` to the private Course workflow. It binds the source-browser results to the same signed release, EC2 launch, image digests and deployment. The Vercel portion covers storefront probes. The browser portion covers Academy and Manage Academy on EC2. The receipt is staging evidence. Production activation requires its separate target, compatibility, recovery and operator review evidence.
 
 ## Setup for a later enablement
 
