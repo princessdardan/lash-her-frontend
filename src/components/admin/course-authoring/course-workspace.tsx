@@ -13,6 +13,7 @@ import { buttonClass, CourseFields, secondaryClass } from "./course-fields";
 import { LessonForm, ModuleForm, type SaveAuthoring } from "./curriculum-forms";
 import { QuizEditor } from "./quiz-editor";
 import { MediaEditor } from "./media-editor";
+import { manageAcademy } from "@/lib/learning/academy-paths";
 
 type View =
   | { kind: "details" }
@@ -28,8 +29,14 @@ interface Readiness {
 }
 export function CourseWorkspace({
   initialCourse,
+  base = "/admin/courses",
+  academy = false,
+  showCommunity = false,
 }: {
   initialCourse: AuthoringCourse;
+  base?: string;
+  academy?: boolean;
+  showCommunity?: boolean;
 }) {
   const [course, setCourse] = useState(initialCourse),
     [view, setView] = useState<View>({ kind: "details" }),
@@ -42,6 +49,7 @@ export function CourseWorkspace({
   const editable = course.status === "draft";
   const [dirty, setDirty] = useState(false);
   const [reviewPaidArchive, setReviewPaidArchive] = useState(false);
+  const [learnerPreview, setLearnerPreview] = useState(false);
   useEffect(() => {
     if (!dirty) return;
     const preventLoss = (event: BeforeUnloadEvent) => {
@@ -171,10 +179,32 @@ export function CourseWorkspace({
       ? lessonModule?.lessons.find((item) => item.id === view.id)
       : undefined;
   return (
-    <div className="space-y-7">
+    <>
+    {academy && <div className="mb-6 flex flex-wrap items-center gap-4">
+      <button className={secondaryClass} type="button" onClick={() => setLearnerPreview(!learnerPreview)}>
+        {learnerPreview ? "Back to authoring" : "Learner preview"}
+      </button>
+      {showCommunity && !learnerPreview && <Link href={`${manageAcademy}/community?courseId=${course.id}`}
+        onClick={(event) => { if (!discardDraft()) event.preventDefault(); }}
+        className="text-sm underline underline-offset-4">Manage course posts and chat</Link>}
+    </div>}
+    {learnerPreview && <article aria-label="Learner preview" className="space-y-6 rounded-xl border border-lh-line bg-white p-5 sm:p-8">
+      <p className="text-sm text-lh-muted">Learner preview of saved course content</p>
+      <h1 className="font-heading text-5xl">{course.title}</h1>
+      {(course.introduction || course.description) && <p>{course.introduction || course.description}</p>}
+      {course.modules.filter((module) => !module.archivedAt).map((module) => <section key={module.id} className="space-y-3 border-t border-lh-line pt-4">
+        <h2 className="font-heading text-3xl">{module.title}</h2>
+        {module.description && <p>{module.description}</p>}
+        {module.lessons.filter((lesson) => !lesson.archivedAt).map((lesson) => <details key={lesson.id} className="border-b border-lh-line px-2 py-3">
+          <summary className="cursor-pointer">{lesson.title}</summary>
+          <LessonContent lesson={lesson} />
+        </details>)}
+      </section>)}
+    </article>}
+    <div className="space-y-7" hidden={learnerPreview}>
       <header>
         <Link
-          href="/admin/courses"
+          href={base}
           onClick={(event) => {
             if (!discardDraft()) event.preventDefault();
           }}
@@ -198,7 +228,7 @@ export function CourseWorkspace({
           {feedback.failed && (
             <p className="mt-2">
               <a
-                href={`/admin/courses/${course.id}`}
+                href={`${base}/${course.id}`}
                 className="text-lh-primary underline"
               >
                 Reload current course
@@ -700,5 +730,6 @@ export function CourseWorkspace({
         </section>
       </div>
     </div>
+    </>
   );
 }

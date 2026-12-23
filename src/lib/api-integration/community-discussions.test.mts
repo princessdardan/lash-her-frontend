@@ -252,19 +252,19 @@ beforeEach(() => {
 const { createGatewayTransport, GatewayTransportError } =
   await import("@/lib/api-integration/gateway-transport");
 
-function sample(schema: Schema): Json {
+function sample(schema: Schema, source = document): Json {
   if (schema.$ref) {
-    let resolved: unknown = document;
+    let resolved: unknown = source;
     for (const key of schema.$ref.slice(2).split("/")) {
       assert(resolved && typeof resolved === "object");
       resolved = (resolved as Record<string, unknown>)[key];
     }
     assert(resolved && typeof resolved === "object");
-    return sample(resolved as Schema);
+    return sample(resolved as Schema, source);
   }
   if (schema.enum) return schema.enum[0];
   if (schema.anyOf || schema.oneOf)
-    return sample((schema.anyOf ?? schema.oneOf ?? [])[0]);
+    return sample((schema.anyOf ?? schema.oneOf ?? [])[0], source);
   if (schema.type === "null") return null;
   if (schema.type === "boolean") return true;
   if (schema.type === "number" || schema.type === "integer")
@@ -274,7 +274,7 @@ function sample(schema: Schema): Json {
     return Object.fromEntries(
       (schema.required ?? []).map((key) => [
         key,
-        sample(schema.properties![key]),
+        sample(schema.properties![key], source),
       ]),
     );
   }
@@ -286,8 +286,8 @@ function sample(schema: Schema): Json {
   return "Synthetic community fixture";
 }
 
-function sampleObject(schema: Schema): JsonObject {
-  const value = sample(schema);
+function sampleObject(schema: Schema, source = document): JsonObject {
+  const value = sample(schema, source);
   assert(value && typeof value === "object" && !Array.isArray(value));
   return value;
 }
@@ -321,7 +321,7 @@ for (const filename of [
   for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"] as const) {
     if (!exported[method]) continue;
     const specification =
-      document.paths[contract][method.toLowerCase() as Lowercase<HttpMethod>];
+      document.paths[contract]?.[method.toLowerCase() as Lowercase<HttpMethod>];
     assert(specification, method + " " + path + " has a pinned contract");
     const success = Number(
       Object.keys(specification.responses).find((code) =>
@@ -342,10 +342,12 @@ for (const filename of [
             : specification.requestBody
               ? sampleObject(
                   specification.requestBody.content["application/json"].schema,
+                  document,
                 )
               : undefined,
       response: sampleObject(
         specification.responses[success].content["application/json"].schema,
+        document,
       ),
       admin: path.startsWith("/api/admin/"),
     });
@@ -458,7 +460,7 @@ function signedClaims(call: FetchCall, secret: string) {
 }
 
 test("every explicit Community route forwards its contract and correct actor profile", async (t) => {
-  assert.equal(operations.length, 42);
+  assert.equal(operations.length, 49);
   for (const op of operations) {
     await t.test(op.method + " " + op.path, async () => {
       state.calls.length = 0;

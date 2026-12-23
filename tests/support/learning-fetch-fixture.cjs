@@ -19,6 +19,7 @@ if (process.env.LEARNING_E2E_FIXTURE === "1") {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.hostname.endsWith(".api.sanity.io") || url.hostname.endsWith(".apicdn.sanity.io")) {
       const query = url.searchParams.get("query") || "";
+      if (query.includes('"landingPage" && defined(slug.current)')) return json({ result: [], query, ms: 1 });
       return json({ result: query.includes('"globalSettings"') ? { title: "LASH HER", header: { logoText: { label: "LASH HER", href: "/" }, ctaButton: [{ _key: "book", label: "Book now", href: "/contact" }] }, footer: { logoText: { label: "LASH HER", href: "/" }, navigationMenus: [], socialLink: [] }, contactPopup: { enabled: false } } : query.includes('"mainMenu"') ? { items: [] } : null, query, ms: 1 });
     }
     if (url.hostname === "api.resend.com" || url.hostname.includes("google")) throw new Error("Learning fixture must not call providers");

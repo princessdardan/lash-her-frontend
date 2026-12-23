@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -226,7 +226,11 @@ export async function configureEphemeralHost({ aws, settings, plan, host, packet
     if (!/^(?!0{64}$)[a-f0-9]{64}$/u.test(documentHash ?? "")) throw new Error("Exact private SSM document hash required");
     await verifyEphemeralToolchainReady({ aws, settings, plan, host, toolchain, directory, pause });
   }
-  const digest = hash(readFileSync(packet));
+  const digest = await (async () => {
+    const checksum = createHash("sha256");
+    for await (const chunk of createReadStream(packet)) checksum.update(chunk);
+    return checksum.digest("hex");
+  })();
   const key = privateV4 ? `bootstrap/${plan.releaseId}/${plan.launchNonce}/${digest}.tar` : packetKey(plan.releaseId,digest);
   await aws("s3api", "put-object", ["--bucket", settings.bucket, "--key", key, "--body", packet,
     "--if-none-match", "*", "--server-side-encryption", "AES256", "--expected-bucket-owner", settings.account]);

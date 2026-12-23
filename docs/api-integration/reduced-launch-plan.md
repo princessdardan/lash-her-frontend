@@ -2,6 +2,8 @@
 
 **Decision · December 7, 2026.** Deliver one launch scope covering Academy, Community and paid recorded courses. Paid checkout serves all ten Canadian provinces in CAD through Square, with card and eligible Course Afterpay. Provider-backed dispute testing is part of delivery. The territories and international sales are outside this release. Production activation is a separate operator action.
 
+The [Academy product design](academy-design.md) defines the first release's learner experience and Manage Academy sections. Verify that they work together before Academy activation.
+
 ## What is finished
 
 Carry forward the recorded passes for the Free Mini Course migration (G3), Ontario card purchase through refund and revocation (G4), Community including moderation and account lifecycle (G5), build selection (P6-01) and protected staging acceptance (P6-02). The learning runs covered sign-in, enrollment, playback, progress, graded attempts, owner publication and manual revocation. Close already demonstrated flows. Reopen one only for a named missing launch behavior or a regression caused by the new work. [Accepted staging revision](https://github.com/princessdardan/lash-her-frontend/blob/5f969086/API-INTEGRATION-EXECUTION.md#phase-6--launch-certification-and-production-rollout)

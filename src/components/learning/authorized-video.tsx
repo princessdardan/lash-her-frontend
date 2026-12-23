@@ -37,7 +37,7 @@ export function AuthorizedVideo({
   resume: number;
   playbackPath?: string;
   onPosition: (resume: number, watched?: number, keepalive?: boolean) => void;
-  flushPositionRef?: MutableRefObject<(() => void) | null>;
+  flushPositionRef?: MutableRefObject<((pause?: boolean) => void) | null>;
 }) {
   const [authorization, setAuthorization] =
     useState<PlaybackAuthorization | null>(null);
@@ -165,7 +165,7 @@ export function AuthorizedVideo({
   }, [playbackPath, attempt]);
 
   useEffect(() => {
-    const save = () => {
+    const save = (pause = false) => {
       const media = player.current;
       if (media?.readyState) {
         position.current = Math.floor(media.currentTime);
@@ -179,17 +179,19 @@ export function AuthorizedVideo({
           Math.floor(watched.current),
           true,
         );
+      if (pause) media?.pause();
     };
     if (flushPositionRef) flushPositionRef.current = save;
     const visibility = () => {
       if (document.visibilityState === "hidden") save();
     };
-    window.addEventListener("pagehide", save);
+    const pagehide = () => save();
+    window.addEventListener("pagehide", pagehide);
     document.addEventListener("visibilitychange", visibility);
     return () => {
       save();
       if (flushPositionRef?.current === save) flushPositionRef.current = null;
-      window.removeEventListener("pagehide", save);
+      window.removeEventListener("pagehide", pagehide);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [flushPositionRef]);

@@ -11,7 +11,7 @@ The important architectural split is deliberate:
 
 This README explains what the codebase does, where the major pieces live, how to run and change it, and why the boundaries exist.
 
-The [integration index](docs/api-integration/README.md) links the [production checkpoint](docs/api-integration/current-state.md), [product scope](API-INTEGRATION-PLAN.md) and [execution tracker](API-INTEGRATION-EXECUTION.md). The storefront uses Lightsail PostgreSQL. The legacy free course remains Sanity-backed while public Academy, Community and paid Course checkout are held. See the [migration policy](docs/api-integration/migration-policy.md) before cross-repository database work.
+The [Academy product design](docs/api-integration/academy-design.md) records the agreed learner and owner experience at `/academy`. Use the [integration index](docs/api-integration/README.md) for product scope, the production checkpoint and the execution tracker. The storefront uses Lightsail PostgreSQL. The legacy free course remains Sanity-backed while public Academy, Community and paid Course checkout are held. See the [migration policy](docs/api-integration/migration-policy.md) before cross-repository database work.
 
 ## Table of contents
 

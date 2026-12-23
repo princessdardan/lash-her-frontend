@@ -171,10 +171,17 @@ function enroll(request: APIRequestContext, courseId: string) {
 }
 
 async function setupPage(page: Page) {
-  // Keep the dev-server connection open through Playwright. Next also uses
-  // this socket for the initial server component payload in development.
+  // Keep the initial dev payload and ignore refresh messages generated as
+  // Next compiles routes for the other browsers sharing this fixture.
   await page.routeWebSocket(/\/_next\/hmr(?:\?|$)/u, (socket) => {
-    socket.connectToServer();
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      if (typeof message === "string") {
+        const { type } = JSON.parse(message) as { type?: string };
+        if (type === "reloadPage" || type === "serverComponentChanges" || type === "staticParamsChanged") return;
+      }
+      socket.send(message);
+    });
   });
   await page.addInitScript(() =>
     localStorage.setItem(
@@ -293,10 +300,8 @@ test("editor posts and shared chat enforce enrollment, moderation, outage and re
       (await (await page.request.get("/api/community/spaces")).json()).spaces,
     ).toEqual([]);
     await page.goto(`/academy/courses/${mini}`);
-    await page.getByRole("link", { name: "Course community" }).click();
-    await expect(
-      page.getByRole("heading", { name: "Free Mini Course discussions" }),
-    ).toBeVisible();
+    await page.getByRole("navigation", { name: "Course workspace" }).getByRole("link", { name: "Posts" }).click();
+    await expect(page.getByText("No posts found.")).toBeVisible();
     await deliverEnrollmentEvents();
     await page.goto("/community");
     await expect(
@@ -1437,18 +1442,33 @@ test("Community member profiles are visible only in a shared course and disappea
   }
 });
 
-test("Global chat reaches accounts with no courses and confines replies to the selected thread", async ({
+test("Academy launches the course and owner workspaces with enrollment-gated Global chat and notifications", async ({
   page,
   context,
   browser,
   request,
 }) => {
   const db = new Pool({ connectionString: databaseUrl("frontend") });
+  const courseDb = new Pool({ connectionString: databaseUrl("course") });
+  const communityDb = new Pool({ connectionString: databaseUrl("community") });
   const staff = await browser.newContext({ baseURL: origin });
   const path = "/api/community/global/threads";
   const editor = editorApi + "/global/threads";
   try {
-    await customer(db, context);
+    await test.step("Community migration 0017", async () => {
+      const communityRoot = process.env.COMMUNITY_E2E_COMMUNITY_ROOT;
+      if (!communityRoot) throw new Error("Exact Community checkout required");
+      const migration = await readFile(resolve(communityRoot, "drizzle/0017_academy_notifications.sql"));
+      const hash = createHash("sha256").update(migration).digest("hex");
+      const applied = await communityDb.query("select hash from drizzle.__drizzle_migrations where hash = $1", [hash]);
+      expect(applied.rowCount).toBe(1);
+    });
+    const learnerId = await customer(db, context);
+    const paidCourse = "00000000-0000-4000-8000-000000000006";
+    await courseDb.query(
+      "insert into courses (id, slug, title, status, access_mode, price_cents) values ($1, $2, $3, 'published', 'paid', 10000)",
+      [paidCourse, "academy-paid-support-fixture", "Academy paid support fixture"],
+    );
     await administrator(db, staff, "owner");
     const author = await staff.newPage();
     await Promise.all([setupPage(page), setupPage(author)]);
@@ -1456,8 +1476,10 @@ test("Global chat reaches accounts with no courses and confines replies to the s
     expect(
       (await (await page.request.get("/api/community/spaces")).json()).spaces,
     ).toEqual([]);
-    await page.goto("/community");
-    await page.getByRole("link", { name: "Global chat", exact: true }).click();
+    await page.goto("/academy");
+    await expect(page).toHaveURL(/\/academy\/catalog$/);
+    await expect(page.getByRole("complementary", { name: "Global chat" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("navigation", { name: "Academy", exact: true }).getByRole("link", { name: "Global chat", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Global chat", exact: true }),
     ).toBeVisible();
@@ -1478,7 +1500,31 @@ test("Global chat reaches accounts with no courses and confines replies to the s
         })
       ).status(),
     );
-    await author.goto("/admin/community?global=1");
+    await author.goto("/academy");
+    await expect(author).toHaveURL(/\/academy\/manage$/);
+    const management = author.getByRole("navigation", { name: "Manage Academy" });
+    await test.step("Course authoring", async () => {
+      await management.getByRole("link", { name: "Course authoring" }).click();
+      await expect(author.getByRole("heading", { name: "Course catalog" })).toBeVisible();
+      await author.getByRole("link", { name: "Draft Course", exact: true }).click();
+      const introduction = "Saved Academy authoring fixture";
+      await author.getByRole("button", { name: "Course details", exact: true }).click();
+      await author.getByLabel("Introduction", { exact: true }).fill(introduction);
+      await author.getByRole("button", { name: "Save course details" }).click();
+      await expect(author.getByText("Course details saved.")).toBeVisible();
+      await author.getByRole("button", { name: "Learner preview" }).click();
+      await expect(author.getByRole("article", { name: "Learner preview" })).toContainText(introduction);
+      await author.getByRole("button", { name: "Back to authoring" }).click();
+      await expect(author.getByRole("button", { name: "Learner preview" })).toBeVisible();
+    });
+    await management.getByRole("link", { name: "Community moderation" }).click();
+    await expect(author.getByRole("heading", { name: "Community moderation" })).toBeVisible();
+    await management.getByRole("link", { name: "Enrollment support" }).click();
+    await expect(author.getByRole("heading", { name: "Enrollment support" })).toBeVisible();
+    const supportCatalog = author.getByRole("region", { name: "Course catalog" });
+    await expect(supportCatalog).toContainText("Academy paid support fixture");
+    await staff.request.put(adminApi + "/spaces/" + mini, { headers: csrf, data: { title: "Free Mini Course", enabled: true } });
+    await author.goto("/academy/manage/community?global=1");
     const text = "Question for everyone " + randomUUID();
     await author.getByLabel("Message to everyone").fill(text);
     const sent = author.waitForResponse(
@@ -1498,41 +1544,131 @@ test("Global chat reaches accounts with no courses and confines replies to the s
       page.getByRole("heading", { name: "Thread replies" }),
     ).toBeVisible();
     await expect(page.getByRole("link", { name: "Members" })).toHaveCount(0);
-    await page.getByLabel("Reply to thread").fill("No enrollment needed");
-    await page.getByRole("button", { name: "Send reply" }).click();
-    await expect(page.getByText("No enrollment needed")).toBeVisible();
-    const reply = (
-      await (await page.request.get("/api/community/discussions/" + id)).json()
-    ).comments[0];
-    expect(
-      (
-        await page.request.post(
-          "/api/community/discussions/" + reply.id + "/comments",
-          { headers: csrf, data: { body: "Nested" } },
-        )
-      ).status(),
-    ).toBe(404);
-    const another = await staff.request.post(editor, {
-      headers: csrf,
-      data: { body: "Second announcement" },
-    });
-    expect(
-      (
-        await (
-          await page.request.get(
-            "/api/community/discussions/" + (await another.json()).id,
+    await expect(page.getByText("An active course enrollment is required to reply.")).toBeVisible();
+    await expect(page.getByLabel("Reply to thread")).toHaveCount(0);
+    const replyPath = "/api/community/academy/global/threads/" + id + "/replies";
+    expect((await page.request.post(replyPath, {
+      headers: csrf, data: { body: "Enrollment required", enrollmentCourseId: mini },
+    })).status()).toBe(403);
+
+    await test.step("Learner Academy", async () => {
+      await page.goto("/academy/catalog/free-mini-course");
+      await page.getByRole("button", { name: "Enroll for free" }).click();
+      await expect(page).toHaveURL(new RegExp(`/academy/courses/${mini}$`));
+      const courseNav = page.getByRole("navigation", { name: "Course workspace" });
+      await expect(courseNav.getByRole("link")).toHaveText(["Lessons", "Posts", "Course chat", "Members"]);
+      await page.getByRole("link", { name: /How to Elevate Your Lash Sets/ }).click();
+      await expect(page).toHaveURL(new RegExp(`/academy/courses/${mini}/lessons/[^/]+$`));
+      const lessonUrl = new URL(page.url()).pathname;
+      await page.getByRole("link", { name: "Ask about this lesson" }).click();
+      await page.getByLabel("Question about this lesson").fill("Can you explain this lesson?");
+      await page.getByRole("button", { name: "Send question" }).click();
+      await expect(page.getByRole("link", { name: "Open lesson", exact: true })).toHaveAttribute("href", lessonUrl);
+      await courseNav.getByRole("link", { name: "Lessons" }).click();
+      await expect(page).toHaveURL(origin + lessonUrl);
+      await page.goto("/academy");
+      await expect(page.getByRole("heading", { name: "Continue learning" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Other courses" })).toHaveCount(0);
+
+      await page.goto(`/academy/global/${id}`);
+      await page.getByLabel("Reply to thread").fill("An enrolled learner reply");
+      await page.getByRole("button", { name: "Send reply" }).click();
+      await expect(page.getByText("An enrolled learner reply")).toBeVisible();
+      const reply = (
+        await (await page.request.get("/api/community/discussions/" + id)).json()
+      ).comments[0];
+      expect(
+        (
+          await page.request.post(
+            "/api/community/discussions/" + reply.id + "/comments",
+            { headers: csrf, data: { body: "Nested" } },
           )
-        ).json()
-      ).comments,
-    ).toEqual([]);
-    await author.goto("/admin/community?postId=" + id);
-    await expect(author.getByText("No enrollment needed")).toBeVisible();
-    await author.getByLabel("Reply to thread").fill("Hello from staff");
-    await author.getByRole("button", { name: "Send reply" }).click();
-    await expect(page.getByText("Hello from staff")).toBeVisible({
-      timeout: 12000,
+        ).status(),
+      ).toBe(404);
+      const another = await staff.request.post(editor, {
+        headers: csrf,
+        data: { body: "Second announcement" },
+      });
+      expect(
+        (
+          await (
+            await page.request.get(
+              "/api/community/discussions/" + (await another.json()).id,
+            )
+          ).json()
+        ).comments,
+      ).toEqual([]);
+      await author.goto("/academy/manage/community?postId=" + id);
+      await expect(author.getByText("An enrolled learner reply")).toBeVisible();
+      await author.getByLabel("Reply to thread").fill("Hello from staff");
+      await author.getByRole("button", { name: "Send reply" }).click();
+      await expect(page.getByText("Hello from staff")).toBeVisible({
+        timeout: 12000,
+      });
+      const inbox = "/api/community/academy/notifications";
+      const notifications = async () => (await (await page.request.get(inbox)).json()).notifications;
+      expect((await notifications()).map((entry: { kind: string }) => entry.kind)).toContain("global_reply");
+      await page.getByRole("button", { name: "Mute thread" }).click();
+      await expect(page.getByRole("button", { name: "Unmute thread" })).toBeVisible();
+      const staffReply = editorApi + `/discussions/${id}/comments`;
+      expect((await staff.request.post(staffReply, { headers: csrf, data: { body: "Muted reply" } })).status()).toBe(201);
+      expect((await notifications()).filter((entry: { kind: string }) => entry.kind === "global_reply")).toHaveLength(1);
+      await page.getByRole("button", { name: "Unmute thread" }).click();
+      await expect(page.getByRole("button", { name: "Mute thread" })).toBeVisible();
+      await page.goto("/academy/notifications");
+      await page.getByLabel("Replies to Global chat threads I joined").uncheck();
+      await page.getByRole("button", { name: "Save preferences" }).click();
+      await expect(page.getByText("Preferences saved.")).toBeVisible();
+      expect((await staff.request.post(staffReply, { headers: csrf, data: { body: "Account-muted reply" } })).status()).toBe(201);
+      expect((await notifications()).filter((entry: { kind: string }) => entry.kind === "global_reply")).toHaveLength(1);
+      await deliverEnrollmentEvents();
+      expect((await staff.request.post(editorFeed(mini), { headers: csrf, data: { body: "Ordinary post" } })).status()).toBe(201);
+      const announcePath = editorApi + `/academy/spaces/${mini}/announcements`;
+      const announcement = { headers: csrf, data: { body: "Explicit update", announcementId: randomUUID() } };
+      const announced = await staff.request.post(announcePath, announcement);
+      expect(announced.status()).toBe(201);
+      expect(await (await staff.request.post(announcePath, announcement)).json()).toEqual(await announced.json());
+      expect((await notifications()).filter((entry: { kind: string }) => entry.kind === "update")).toHaveLength(1);
+      expect((await notifications()).map((entry: { kind: string }) => entry.kind))
+        .toEqual(expect.arrayContaining(["update", "post", "global_reply"]));
+    });
+    await test.step("Community moderation", async () => {
+      const messageId = randomUUID();
+      expect((await staff.request.post(editorApi + `/spaces/${mini}/chat`, {
+        headers: csrf, data: { messageId, body: "Moderation fixture message" },
+      })).status()).toBe(201);
+      expect((await page.request.post(`/api/community/content/${messageId}/reports`, {
+        headers: csrf, data: { reason: "Academy moderation fixture" },
+      })).status()).toBe(201);
+      await management.getByRole("link", { name: "Community moderation" }).click();
+      const report = author.getByRole("article").filter({ hasText: "Academy moderation fixture" });
+      await report.getByLabel("Action").selectOption("hide");
+      await report.getByLabel("Moderation reason").fill("Reviewed in Manage Academy");
+      await report.getByRole("button", { name: "Apply action" }).click();
+      await expect(author.getByText("Moderation action recorded.")).toBeVisible();
+      await expect(report.getByText("hidden · open")).toBeVisible();
+    });
+    await test.step("Enrollment support", async () => {
+      await author.goto("/academy/manage/enrollment");
+      await expect(supportCatalog).toContainText("Academy paid support fixture");
+      await supportCatalog.getByRole("link", { name: "Academy paid support fixture" }).click();
+      await author.getByLabel("Customer UUID").fill(learnerId);
+      await author.getByLabel("Grant reason").fill("Academy enrollment support fixture");
+      const grantResponse = author.waitForResponse(response =>
+        response.url().endsWith(`/api/admin/courses/${paidCourse}/manual-grants`) && response.request().method() === "POST");
+      await author.getByRole("button", { name: "Grant manual access" }).click();
+      const grant = await (await grantResponse).json();
+      expect(grant.state).toBe("confirmed");
+      await expect(author.getByText(/Manual grant and audit confirmed/)).toBeVisible();
+      await author.getByRole("link", { name: "Revoke a manual grant" }).click();
+      await author.getByLabel("Customer UUID").fill(learnerId);
+      await author.getByLabel("Grant UUID").fill(grant.command.effects[0].grantId);
+      await author.getByLabel("Revocation reason").fill("Academy enrollment support fixture completed");
+      await author.getByLabel("Confirm grant revocation").check();
+      await author.getByRole("button", { name: "Revoke manual access" }).click();
+      await expect(author.getByText(/Manual revocation and audit confirmed/)).toBeVisible();
     });
   } finally {
-    await Promise.all([staff.close(), db.end()]);
+    await Promise.all([staff.close(), db.end(), courseDb.end(), communityDb.end()]);
   }
 });

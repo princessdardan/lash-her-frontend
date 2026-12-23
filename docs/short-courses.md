@@ -1,4 +1,6 @@
-# Email-gated short courses
+# Legacy email-gated short courses
+
+This guide covers the Sanity short-course flow during the compatibility period. See the [Academy product design](api-integration/academy-design.md) for course discovery, enrollment and authoring in the first Academy release.
 
 Short courses live at `/courses/<slug>`. Editors manage them in Studio → Content → Short Courses. This is a marketing page gate: published Sanity content and asset URLs are public. Do not upload confidential material.
 

@@ -57,6 +57,7 @@ async function main() {
       const consumed = readFileSync(join(sources.frontend.root, `contracts/api-integration/p2-candidate/${name}-api.json`));
       const sourceDocument = JSON.parse(actual), consumerDocument = JSON.parse(consumed);
       const subset = ["/v1/internal/accounts/commands", "/v1/internal/accounts/exports/{commandId}"];
+      if (name === "community") subset.push("/v1/internal/accounts/academy-exports/{commandId}");
       for (const endpoint of subset) assert.deepEqual(consumerDocument.paths[endpoint], sourceDocument.paths[endpoint], "Lifecycle operations must match reviewed source and consumed artifacts");
       apiArtifacts[name] = { sourceSha256: hash(actual), frontendCandidateSha256: hash(consumed), lifecycleOperationsSha256: hash(JSON.stringify(subset.map(endpoint => sourceDocument.paths[endpoint]))) };
     }

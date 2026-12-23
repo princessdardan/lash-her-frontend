@@ -10,6 +10,8 @@ The release includes Academy, Community, Square card and eligible Course Afterpa
 
 Build one account-based learning platform in `lash-her-frontend`, backed by the Course API for education and access, and the Community API for course-linked discussion.
 
+The [Academy product design](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/academy-design.md) defines the same-domain Academy at `/academy`, including learner navigation, course workspaces, Global chat, notifications and the owner workspace. The learner experience and all three Manage Academy sections launch together.
+
 Current operator decision (October 29, 2026): **Dardan is the sole operator; releases follow the single-operator policy and current checkpoint. Operational monitoring and alerting are deferred until after this integration plan is complete and do not gate the current release.** P1-08 is DEFERRED. Existing readiness, safe diagnostics/audit, capacity tests, recovery and protected release requirements remain. See the [scope decision](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/decisions/2026-10-29-sole-operator-and-monitoring-deferral.md).
 
 Current affordability decision (November 1, 2026): **Billing access, private cost/spend reports, headroom calculations and verified spending-cap/forecast controls are not prerequisites anywhere in this plan.** Use the lowest practical operating overhead consistent with security, reliability and measured capacity. Dardan manages the US$50 monthly target; it is not a release gate or invoice guarantee. See the [scope decision](https://github.com/princessdardan/lash-her-frontend/blob/staging/docs/api-integration/decisions/2026-11-01-affordability-without-billing-gates.md).
@@ -27,7 +29,7 @@ The agreed launch scope is:
 - A versioned tax rate table for approved course markets and classifications, with tax recorded in the purchase ledger.
 - Practice and graded quizzes.
 - Course communities with profiles, posts, comments, reactions, images, reporting, moderation, and in-app notifications.
-- Course authoring and operational tools within the existing frontend `/admin` area.
+- Course authoring, Community moderation and manual enrollment support within Manage Academy.
 - Vercel frontend hosting with OIDC-authenticated HTTPS ingress to one AWS Lightsail VPS running the APIs and required workers as separate containers; no Vercel Static IP requirement.
 - Self-managed PostgreSQL on the Lightsail instance for each environment, with separate Course, Community, and frontend private databases. Retire Neon after the database cutovers and recovery verification.
 
@@ -60,7 +62,7 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 ### Community domain, access enforcement, media, and notifications
 
 - Add profiles, one enabled space per course, posts, comments, reactions, reports, moderation actions, notifications, and media-processing jobs.
-- Global chat is available to all signed-in customers regardless of enrollment. Only course editors may start threads. Replies are text-only and belong to exactly one global message. There is no global member directory or unthreaded message composer.
+- Any signed-in customer can read Global chat. A learner needs at least one active course enrollment to reply. Authorized staff start threads. Replies are text-only and belong to exactly one global thread.
 - Each enabled space has one persistent flat course chat and a separate feed of course editor posts with flat comments. Enrolled members may send text messages and comments, never create posts or upload files. Poll changes every five seconds while chat is visible. Keep history, search, reactions, reporting, moderation, unread status and post notification preferences.
 - Staff with courses:edit across all courses may publish, attach images, manage posts, comment and chat without customer enrollment. Community verifies the dedicated community-editor capability separately from community-moderator. Derive authorship from verified principals only.
 - Restrict profiles and member discovery to appropriate shared course spaces. Never expose login email, phone, payment information, or private enrollment history.
@@ -70,7 +72,7 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 - Apply community suspensions independently of course enrollment. Moderators can hide/restore content, resolve reports, lock threads, and suspend participation, with required reasons and audit records.
 - Use text plus JPEG/PNG/WebP images at launch: maximum five images per post and 10 MB per original image.
 - Store originals in a private S3 quarantine area. Verify content, re-encode approved images, strip metadata, and expose only processed assets through short-lived authorized URLs. Run orphan cleanup and deletion asynchronously.
-- Provide in-app notifications for replies and moderation outcomes, unread counts, preferences, and read-state updates. Use bounded polling initially.
+- Provide an Academy-wide inbox for explicit course announcements, new course posts and new replies in Global chat threads the learner has participated in. Support per-thread mute and a setting to turn off all Global chat reply notifications. Regular chat messages stay in chat. Use bounded polling initially.
 - Introduce per-principal distributed quotas. Existing IP-based limits must not treat every learner behind the Vercel server as one person.
 
 ### Dependencies
@@ -161,9 +163,9 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 
 ### Frontend pages and service adapters
 
-- Preserve `/courses/[slug]` as the canonical public course URL and add a unified `/courses` catalog.
-- Add `/academy` for enrolled courses and continuation, lesson/player routes, `/community` and course discussion routes, and `/account` for identity and preferences.
-- Add course, enrollment-support, and community-moderation screens under `/admin`.
+- Put course discovery, previews, enrollment and learning inside `/academy`. Link there from the storefront and provide a clear way back.
+- Use the learner landing and four-tab course workspace from the Academy product design. Put Global chat in Academy navigation and on the signed-in landing page as a sidebar. Provide one Academy Notifications inbox.
+- Take the owner directly to Manage Academy within `/academy`, with a clear link to the learner-facing Academy. Provide dedicated course authoring with learner preview, owner-only Community moderation and owner-only enrollment support.
 - Create server-only Course and Community adapters using generated OpenAPI types and runtime response validation.
 - Add explicit same-origin `/api/academy/**` and `/api/community/**` handlers. Do not create an unrestricted proxy to arbitrary upstream paths.
 - Authenticate every protected operation, validate input, apply CSRF protection to cookie-authenticated mutations, propagate safe request IDs, and translate API errors into stable UI states.
@@ -200,7 +202,7 @@ The frontend owns the shared tracker. Keep these three copies of the product sco
 
 ### Free-course frontend migration and compatibility
 
-- Preserve `/courses/[slug]` URLs and update navigation, metadata, sitemap, and course links.
+- Preserve access from existing course links during the compatibility transition. Point Academy navigation, metadata, sitemap, and course links to the Academy course pages.
 - Provide a signed-in “import progress from this browser” flow. Validate mappings and bound input; import only practice progress. Never infer a customer identity from a browser grant or unverified signup email.
 - Allow free re-enrollment when the old cookie or local storage is unavailable.
 - Preserve historical marketing consent without generating new consent or subscription changes.

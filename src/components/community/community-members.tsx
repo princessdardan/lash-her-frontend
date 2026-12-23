@@ -10,6 +10,7 @@ import {
   communityMembersHref,
 } from "@/lib/community/client";
 import { customerSignInHref } from "@/lib/learning/presentation";
+import { courseTabHref } from "@/lib/learning/academy-paths";
 import { useCommunityResource } from "./use-community-resource";
 
 type Directory =
@@ -21,18 +22,26 @@ const linkClass = "underline underline-offset-4";
 export function CommunityMembers({
   courseId,
   memberId,
+  academyLesson,
 }: {
   courseId: string;
   memberId?: string;
+  academyLesson?: string | null;
 }) {
   const [search, setSearch] = useState("");
   const [after, setAfter] = useState<string>();
   const query = new URLSearchParams();
   if (search) query.set("search", search);
   if (after) query.set("after", after);
-  const directoryHref = communityMembersHref(courseId);
+  const academy = academyLesson !== undefined;
+  const memberHref = (id: string) => academy
+    ? courseTabHref(courseId, "members", { lesson: academyLesson ?? undefined, member: id })
+    : communityMemberHref(courseId, id);
+  const directoryHref = academy
+    ? courseTabHref(courseId, "members", { lesson: academyLesson ?? undefined })
+    : communityMembersHref(courseId);
   const currentHref = memberId
-    ? communityMemberHref(courseId, memberId)
+    ? memberHref(memberId)
     : directoryHref;
   const path = `/api/community/spaces/${courseId}/members`;
   const suffix = memberId
@@ -48,16 +57,17 @@ export function CommunityMembers({
 
   return (
     <section className="space-y-6">
-      <nav aria-label="Community navigation" className="flex flex-wrap gap-4">
+      {(!academy || memberId) && <nav aria-label="Community navigation" className="flex flex-wrap gap-4">
+        {!academy &&
         <Link className={linkClass} href={communityHref(courseId)}>
           Discussions
-        </Link>
+        </Link>}
         {memberId && (
           <Link className={linkClass} href={directoryHref}>
             Members
           </Link>
         )}
-      </nav>
+      </nav>}
       <header className="space-y-2">
         <h1 className="font-heading text-4xl">
           {memberId ? (profile?.displayName ?? "Member profile") : "Members"}
@@ -116,7 +126,7 @@ export function CommunityMembers({
                     <Link
                       prefetch={false}
                       className={linkClass}
-                      href={communityMemberHref(courseId, entry.id)}
+                      href={memberHref(entry.id)}
                     >
                       {entry.displayName}
                     </Link>

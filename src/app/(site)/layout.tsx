@@ -9,6 +9,7 @@ import { CookieConsentBanner } from "@/components/legal/cookie-consent-banner";
 import { ConsentedAnalytics } from "@/components/analytics/consented-analytics";
 
 import { highLevelTrackingStatus } from "@/lib/highlevel/tracking-policy";
+import { learningRoutesEnabled } from "@/lib/learning/rollout";
 
 export default async function SiteLayout({
   children,
@@ -20,6 +21,10 @@ export default async function SiteLayout({
     loaders.getMainMenuData(),
     loaders.getAllLandingPageSlugs(),
   ]);
+  const menuItems = mainMenuData?.items ?? [];
+  const academyMenu = learningRoutesEnabled() && !menuItems.some(
+    (item) => item._type === "menuDirectLink" && item.url === "/academy",
+  );
 
   return (
     <>
@@ -31,12 +36,14 @@ export default async function SiteLayout({
         Skip to main content
       </a>
       <ProductCartProvider>
-        <Header data={globalData?.header} menuItems={mainMenuData?.items} />
+        <Header data={globalData?.header} menuItems={academyMenu
+          ? [...menuItems, { _type: "menuDirectLink", _key: "lash-her-academy", title: "Academy", url: "/academy" }]
+          : menuItems} />
         <MainWrapper>{children}</MainWrapper>
         <Footer data={globalData?.footer} />
         <ContactPopup
           settings={globalData?.contactPopup}
-          excludedPaths={landingPages.map(({ slug }) => `/${slug}`)}
+          excludedPaths={(landingPages ?? []).map(({ slug }) => `/${slug}`)}
         />
         <CartSheet />
         <CookieConsentBanner

@@ -216,7 +216,7 @@ async function enroll(page: Page, value: Scenario) {
   const start = readOwnedGatewayJournal().length;
   const catalog = `/course/v1/courses/${value.slug}`;
   const student = `/course/v1/student/courses/${value.courseId}`;
-  await page.goto(`/courses/${value.slug}`);
+  await page.goto(`/academy/catalog/${value.slug}`);
   const button = page.getByRole("button", { name: "Enroll for free", exact: true });
   await expect(button).toBeVisible();
   expect(readOwnedGatewayJournal().slice(start).filter(row => row.target === catalog || row.target === student)).toEqual([
@@ -231,7 +231,7 @@ async function enroll(page: Page, value: Scenario) {
   expect(await response.headerValue("cache-control")).toBe("private, no-store");
   const first = await response.json();
   expect(first).toMatchObject({ courseId: value.courseId, source: "free", status: "active", idempotentReplay: false });
-  await expect(page.getByRole("link", { name: "Course overview", exact: true })).toHaveAttribute("href", `/courses/${value.slug}`);
+  await expect(page.getByRole("link", { name: "Course overview", exact: true })).toHaveAttribute("href", `/academy/catalog/${value.slug}`);
   expect(readOwnedGatewayJournal().slice(start)).toEqual(expect.arrayContaining([
     { method: "POST", target: student + "/enrollments", status: 201 },
     { method: "GET", target: student, status: 200 },
@@ -1242,7 +1242,7 @@ test("production Academy lesson Flight and first progress write", async ({ brows
     [value.users.learner.id, lessonId],
   )).rows;
   try {
-    await page.goto(`/courses/${value.slug}`);
+    await page.goto(`/academy/catalog/${value.slug}`);
     const enrollPath = `/api/academy/courses/${value.courseId}/enrollments`;
     const [enrollment] = await Promise.all([
       page.waitForResponse(response => requestPath(response.request()) === enrollPath && response.request().method() === "POST"),

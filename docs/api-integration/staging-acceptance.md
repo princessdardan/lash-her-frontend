@@ -9,6 +9,22 @@ The [ephemeral staging workflow](ephemeral-staging.md) can run acceptance agains
 - The separate Square check requires an active Canadian Sandbox merchant and location. It uses the application's Square Course payment adapter and a Sandbox test nonce to authorize CAD $1, reads the authorization back, cancels it by the launch's idempotency key through the same payments module, and verifies cancellation. Requests use the Sandbox host with redirects disabled. Customer checkout and order creation, Square Web Payments SDK, Afterpay, live subscriptions, and webhooks are outside this acceptance profile.
 - Acceptance must finish before the host expires. Skipped checks, missing credentials, existing enrollments, wrong receipts, replaced deployments, superseding candidates or launches, and stale sources block the review request. The workflow paginates run history and checks recent reruns of older workflow numbers. If GitHub returns incomplete or changing history or the bounded scan exceeds 5,000 runs, the request fails closed. Evidence is retained for three days. Review is available for 24 hours after acceptance, including after staging expires, while the exact candidate and CI still qualify. For a fresh run after a failed or expired rehearsal, use the existing main-only operator candidate dispatch with the exact current source tuple. Its successful qualification starts a new staging run with a fresh launch nonce after any active predecessor's expiry.
 
+## Full Academy browser profile
+
+The Course repository’s private ephemeral staging workflow selects this profile when `PRIVATE_EC2_ACADEMY_PROFILE_SOURCES` contains the exact qualified `frontend`, `course` and `community` commit SHAs. Configure the tuple while the staging slot is idle. An unset variable uses the baseline workflow. A mismatched tuple stops before provisioning, and the publish job checks the same tuple again.
+
+The provision job verifies the signed candidate and builds a Linux AMD64 fixture with the pinned Node toolchain, PostgreSQL and lockfile-installed Playwright Chromium. It includes the fixture in the digest-bound bootstrap packet for the same disposable EC2 launch. The browser runs as an unprivileged user with only container loopback, using the three pinned source trees and synthetic identities and databases.
+
+To rehearse the fixture locally from three clean checkouts with their locked dependencies installed, run
+
+```sh
+COMMUNITY_E2E_PINNED_CHROMIUM=1 node scripts/release-qualification/run-academy-browser.mjs SOURCE_ROOT SOURCE_PINS_JSON NEW_RECEIPT_JSON
+```
+
+The pins JSON contains only `frontend`, `course` and `community` with their full Git commit SHAs. The runner verifies the reviewed contract bytes, checks the 0017 SQL hash in the Community migration journal, and runs learner enrollment and chat, a saved course edit with learner preview, report moderation, and owner access grant and revocation. The receipt records exact source, gateway route and migration hashes and requires all checks in one passing browser run.
+
+After the pinned release images pass native migrations and rollback and the protected Vercel deployment passes its storefront probes, the publish job uploads `academy-staging-receipt-<run-id>-<attempt>` to the private Course workflow. It binds the source-browser results to the same signed release, EC2 launch, image digests and deployment. The Vercel portion covers storefront probes. The browser portion covers Academy and Manage Academy on EC2. The receipt is staging evidence. Production activation requires its separate target, compatibility, recovery and operator review evidence.
+
 ## Setup for a later enablement
 
 1. Verify the Phase 3 prerequisites and keep all flags off while provisioning settings. Create the GitHub environment `ephemeral-staging-acceptance` for the canonical main workflow. Scope its credentials to their respective services. Use the same `EPHEMERAL_HANDOFF_KEY` as the host and Vercel jobs to open the exact attempt's encrypted handoff. Use a separate read-only Vercel CLI OIDC policy on the exact synthetic project for the `ephemeral-staging-acceptance` environment. The workflow exchanges its identity immediately before each provider read. Provide `EPHEMERAL_VERCEL_PROBE_BYPASS` for the protected deployment. [Vercel CLI workload identity](https://vercel.com/docs/cli/oidc) The staging settings come from `EPHEMERAL_STAGING_SETTINGS`.

@@ -19,7 +19,6 @@ export function FreeEnrollment({ courseId, reviewedIdempotencyKey }: { courseId:
       const receipt = await learningRequest<{ status: "active" | "revoked" | "expired" }>(`/api/academy/courses/${courseId}/enrollments`, { method: "POST", body: { idempotencyKey: key.current } });
       if (receipt.status !== "active") { setError("This enrollment is no longer active. Open your academy to check access or contact support."); return; }
       router.push(`/academy/courses/${courseId}`);
-      if (!reviewedIdempotencyKey) router.refresh();
     } catch (failure) { setError(learningErrorText(failure)); }
     finally { inFlight.current = false; setBusy(false); }
   }

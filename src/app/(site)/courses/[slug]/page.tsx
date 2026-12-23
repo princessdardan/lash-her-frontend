@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
 
 import { LegacyCoursePage, generateLegacyCourseMetadata } from "@/components/courses/legacy-course-page";
 import { ApiCourseDetail, readCourseCatalogDetail } from "@/components/learning/course-detail";
 import { loaders } from "@/data/loaders";
 import { IntegrationServiceError } from "@/lib/api-integration/service-errors";
+import { ephemeralFrontend } from "@/lib/env/ephemeral-frontend.mjs";
 import { validCourseSlug } from "@/lib/learning/presentation";
 import { learningRoutesEnabled, legacyCourseFallbackEnabled } from "@/lib/learning/rollout";
+import { academyOffer } from "@/lib/learning/academy-paths";
 
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ cookies?: string }> };
 
@@ -40,7 +42,7 @@ export async function generateMetadata(props: Props): Promise<Metadata> {
     metadataBase,
     title: course.seo?.title || course.title,
     description: course.seo?.description || course.introduction || course.description || undefined,
-    alternates: { canonical: `/courses/${course.slug}` },
+    alternates: { canonical: academyOffer(course.slug) },
     robots: { index: !course.seo?.noIndex },
   };
 }
@@ -50,5 +52,7 @@ export default async function CoursePage(props: Props) {
   const selected = await resolveCourse(slug);
   if (selected.kind === "legacy") return LegacyCoursePage(props);
   if (selected.kind === "missing") notFound();
+  // The isolated release proxy admits only its pinned legacy-shaped URL.
+  if (selected.kind === "course" && ephemeralFrontend?.slug !== slug) redirect(academyOffer(slug));
   return <ApiCourseDetail slug={slug} />;
 }

@@ -7,7 +7,7 @@
     "manifestSha256": "da0288b3897d36fbffd7b1557bf2d5d68a0130a3de27147d29b84c481dcb8488"
   },
   "candidate": {
-    "manifestSha256": "46951190eb812aa03a1899a17068e85fa5d330d1457774cb3cd2423aaa62086f"
+    "manifestSha256": "79fb2bfa94e5c1137da790cc27d6b5c39d9af26f7219792b4b1cb3b4cd41bbf6"
   },
   "changes": [
     {
@@ -65,6 +65,30 @@
       "change": "added",
       "beforeSha256": null,
       "afterSha256": "1f7694a88bebcad9ff71355b354b533814441f89c980eca4b5f906e0086594c7"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/academy/global/threads/{postId}/mute",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "e524deba7973917b7eaeaa3921fb3dd108a1c3dcfc4e173bb55e90d7d16fb479"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/academy/notifications",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "84bc5b3aec4ba30b1120d918100e1aa1238c6d9bc0b01662a20f1bb59b2ae709"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/academy/notifications/preferences",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "25b6cd0c7135ecf25406257c54ed6dd2cb4811d56b357044233cc9882f56bbc3"
     },
     {
       "document": "community",
@@ -145,6 +169,18 @@
       "change": "added",
       "beforeSha256": null,
       "afterSha256": "e310846fea7cd05b8ba331c00f3a7125c7301c197d057db491b897f3d64fd9be"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "get /v1/internal/accounts/academy-exports/{commandId}",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "1b00a2f12e45b9e8e2412c41f95268c63e650e1f3e2b58aea7e7632723ad7a31",
+      "requirementIds": [
+        "academy-notifications"
+      ],
+      "reason": "Account exports include Academy notification kinds and the associated reply and thread-mute preferences."
     },
     {
       "document": "community",
@@ -269,6 +305,22 @@
     {
       "document": "community",
       "kind": "operation",
+      "location": "post /v1/academy/global/threads/{postId}/replies",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "cd6b05a6a46fa65a6ff7b3db254cb132046d8cb2d1df119a6478259d9c6c8d3a"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "post /v1/admin/academy/spaces/{courseId}/announcements",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "74428c8db2f0a26fe46988cc5dcab337d43f7a21a3182b78940ddfc86308ee4f"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
       "location": "post /v1/admin/discussions/{postId}/comments",
       "change": "added",
       "beforeSha256": null,
@@ -353,6 +405,22 @@
       "change": "added",
       "beforeSha256": null,
       "afterSha256": "1144a8889a788ac2123b7c6e98ee604bb5075c042d7ba1925464b41234bff95a"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "put /v1/academy/global/threads/{postId}/mute",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "4b4a8715c72472fdf4151686dec512480aefcfc97a8f5b09887bc4e7da0e2812"
+    },
+    {
+      "document": "community",
+      "kind": "operation",
+      "location": "put /v1/academy/notifications/preferences",
+      "change": "added",
+      "beforeSha256": null,
+      "afterSha256": "bcdc8a4a0f6b3f5050a22b614e30b096a3a025163ae51424a93c398e55c5c309"
     },
     {
       "document": "community",
@@ -918,10 +986,10 @@
       "beforeSha256": "aac517ca2612d5610c2ec26772c547305f23bc488bcbe9e5adaa748c7c85c480",
       "afterSha256": "3a2c75cafceb92f48bb3a2aaaa69edc687d341d9a5bb015e3b11a17e2013ae8d",
       "classification": "info-title-only",
+      "reason": "Rename only info.title to identify the separately pinned Phase 2 bundle; all published identity/lifecycle boundary semantics are byte-equivalent after removal of this informational title.",
       "requirementIds": [
         "P2-04"
-      ],
-      "reason": "Rename only info.title to identify the separately pinned Phase 2 bundle; all published identity/lifecycle boundary semantics are byte-equivalent after removal of this informational title."
+      ]
     }
   }
 }

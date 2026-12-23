@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertOwnedResources, assertOwnedStack, readSettings } from "../../ops/platform/ephemeral-staging/policy.mjs";
+import { assertOwnedResources, assertOwnedStack, hash, readSettings } from "../../ops/platform/ephemeral-staging/policy.mjs";
+import { checkAcademyArchivePin, checkAcademyHostReceipt, selectAcademySources } from "../../ops/platform/ephemeral-staging/academy-browser.mjs";
 import { describeStack } from "../../ops/platform/ephemeral-staging/cloud.mjs";
 import { privateEc2ResourceTypes } from "../../ops/platform/ephemeral-staging/ec2-toolchain.mjs";
 import { checkTarget } from "../../ops/platform/ephemeral-staging/vercel-package.mjs";
@@ -14,7 +15,7 @@ import { stageIdentity } from "./private-ec2-vercel.mjs";
 import { requirePrivatePackage } from "./private-registry-evidence.mjs";
 import { verifyRegisteredStagingCompletion } from "./private-staging-delivery.mjs";
 import { prepareHostedAutomaticStagingIntake, privateStagingReaders } from "./private-staging-intake.mjs";
-import { readStagingHandoff, stagingRead, stagingRunContext, writeStagingHandoff } from "./private-staging-handoff.mjs";
+import { readStagingHandoff, stagingRead, stagingRunContext, stagingSha, writeStagingHandoff } from "./private-staging-handoff.mjs";
 import { isArtifactDigest } from "../../ops/platform/artifact-build-inputs.mjs";
 
 const frontend = fileURLToPath(new URL("../..", import.meta.url));
@@ -59,6 +60,17 @@ async function provision(env, context, settings, settingsBytes, checkpoint) {
   const temp = env.RUNNER_TEMP;
   checkpoint("verify-toolchain");
   const toolchain = await localToolchain(temp, env);
+  let academy;
+  if (selectAcademySources(env.PRIVATE_EC2_ACADEMY_PROFILE_SOURCES, candidate)) {
+    checkpoint("prepare-pinned-academy-browser");
+    const { preparePrivateAcademyBrowser } = await import("./private-ec2-academy.mjs");
+    academy = await preparePrivateAcademyBrowser({
+      config: env.PRIVATE_EC2_ACADEMY_PROFILE_SOURCES, candidate, candidateSha256: hash(candidateBytes),
+      sourceRoot: resolve(frontend, ".."), directory: join(temp, "private-staging-academy"),
+      nodeArchive: join(temp, "private-staging-tools/node-v24.18.0-linux-x64.tar.xz"),
+      nodeSha256: JSON.parse(env.PRIVATE_EC2_STAGING_TOOLCHAIN_PINS).node,
+    });
+  }
   const providerDirectory = join(temp, "private-staging-control");
   mkdirSync(providerDirectory, { mode: 0o700 });
   const { privateEc2Provider } = await import("./private-ec2-provider.mjs");
@@ -69,7 +81,7 @@ async function provision(env, context, settings, settingsBytes, checkpoint) {
     baseTemplate: JSON.parse(stagingRead(join(frontend, "ops/platform/ephemeral-staging/stack.cfn.json"), 262_144)),
     installer: stagingRead(join(frontend, "infra/ephemeral-staging/private-ec2-toolchain.sh"), 12_000).toString("utf8"),
     localToolchain: toolchain, approvedOperatorRoot: frontend, approvedOperatorRevision: env.STAGING_FRONTEND_REVISION,
-    directory: join(temp, "private-staging-launch"), checkpoint });
+    directory: join(temp, "private-staging-launch"), academy, checkpoint });
   checkpoint("seal-staging-handoff");
   const identity = stageIdentity(hostResult, candidateBytes);
   const custody = await verifyRegisteredStagingCompletion(candidate, intake.automatic);
@@ -111,6 +123,15 @@ async function publish(env, context, settings, settingsBytes, checkpoint) {
     pins: { buildSha: env.STAGING_BUILD_INPUT_SHA, sealedSha: env.STAGING_SEALED_SHA,
       candidateSha: env.STAGING_CANDIDATE_SHA, settingsSha: env.STAGING_SETTINGS_SHA } });
   const { qualificationWorkflow, buildWorkflow: frontendWorkflow } = candidate;
+  const academySources = selectAcademySources(env.PRIVATE_EC2_ACADEMY_PROFILE_SOURCES, candidate);
+  assert.equal(Boolean(hostResult.academyBrowserPin), Boolean(academySources), "Academy profile changed after provisioning");
+  const academyBrowser = hostResult.hosted.academyBrowser;
+  if (academySources) {
+    checkAcademyArchivePin(hostResult.academyBrowserPin, hostResult.plan.candidateSha256, academySources);
+    checkAcademyHostReceipt(academyBrowser, hostResult.academyBrowserPin);
+  } else {
+    assert.equal(academyBrowser, undefined);
+  }
   const { api, run, packageMetadata } = privateStagingReaders(env);
   const resolveTag = async tag => run(["resolve", tag]).toString("utf8").trim();
   const automatic = { runId: context.qualificationRunId, commit: context.qualificationRevision, event: qualificationWorkflow.event,
@@ -136,10 +157,28 @@ async function publish(env, context, settings, settingsBytes, checkpoint) {
     return verifyStagingHost({ aws: control.aws, settings, hostResult });
   };
   const { publishPrivateVercel } = await import("./private-staging-vercel.mjs");
-  await publishPrivateVercel({ identity, settings, host: hostResult.host, clientKey, acceptanceKey,
+  const deployment = await publishPrivateVercel({ identity, settings, host: hostResult.host, clientKey, acceptanceKey,
     acceptanceSigning: hostResult.acceptanceSigning, directory, cli: env.STAGING_VERCEL_CLI, aws: control.aws,
     verifyCurrent, env, bypass: env.PRIVATE_EC2_STAGING_VERCEL_BYPASS, archive: join(root, "private-staging-prebuilt/prebuilt.tar"),
     archiveSha256: env.STAGING_ARCHIVE_SHA, receiptSha256: env.STAGING_BUILD_RECEIPT_SHA, checkpoint });
+  if (academySources) {
+    checkpoint("bind-hosted-academy-evidence");
+    const ownedHost = await verifyCurrent();
+    const { hosted } = hostResult;
+    const receipt = {
+      version: 1, status: "ACADEMY_STAGING_VERIFIED", context, releaseId: candidate.releaseId,
+      candidateSha256: ownedHost.candidateSha256, qualificationSealedDigest: custody.sealedDigest,
+      launchNonce: ownedHost.launchNonce, expiresAt: hostResult.plan.expiresAt,
+      stackId: ownedHost.stackId, instanceId: ownedHost.instanceId, deployment, revisions,
+      images: Object.fromEntries(Object.entries(candidate.artifacts).map(([name, artifact]) => [name, artifact.image])),
+      migrationsSha256: stagingSha(Buffer.from(JSON.stringify(hosted.acceptance.migrations))),
+      rollbackSha256: stagingSha(Buffer.from(JSON.stringify(hosted.privateRollback))),
+      academyBrowserArchive: hostResult.academyBrowserPin.archive, academyBrowser,
+    };
+    const bytes = Buffer.from(JSON.stringify(receipt, null, 2) + "\n");
+    writeFileSync(join(root, "academy-staging-receipt.json"), bytes, { mode: 0o600, flag: "wx" });
+    output(env, { academyReceiptSha: stagingSha(bytes) });
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
