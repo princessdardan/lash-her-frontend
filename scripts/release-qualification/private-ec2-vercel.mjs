@@ -53,7 +53,9 @@ export function prepareEc2VercelSource({ identity, settings, checkout, source, a
   mkdirSync(source,{mode:0o700});
   const fd=openSync(archive,"wx",0o600);
   try {
-    execFileSync("git",["-C",checkout,"archive","--format=tar",identity.frontendCommit],
+    // The adapter can trace the developer environment example into functions.
+    execFileSync("git",["-C",checkout,"archive","--format=tar",identity.frontendCommit,
+      "--",".",":(top,exclude,literal).env.local.example"],
       {env,stdio:["ignore",fd,"ignore"],timeout:60_000});
   } finally { closeSync(fd); }
   execFileSync("tar",["-xf",archive,"-C",source],{env,stdio:"ignore",timeout:60_000});
