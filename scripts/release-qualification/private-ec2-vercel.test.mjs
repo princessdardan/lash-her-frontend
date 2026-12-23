@@ -10,7 +10,7 @@ import { exchangePrivateVercelToken, exchangeVercelToken } from "../../ops/platf
 import { runtimeNames, buildNames } from "../../ops/platform/ephemeral-staging/vercel-system-names.mjs";
 import { assertAnonymousDenied, deployStagedPrebuilt } from "../../ops/platform/ephemeral-staging/vercel.mjs";
 import { buildStagingFrontend, frontendProfile } from "../../ops/platform/ephemeral-staging/frontend-build.mjs";
-import { deployVerifiedEc2Prebuilt, materializePrivateEc2Build, prebuiltEc2Digest, stageIdentity } from "./private-ec2-vercel.mjs";
+import { deployVerifiedEc2Prebuilt, materializePrivateEc2Build, prebuiltEc2Digest, prepareEc2VercelSource, stageIdentity } from "./private-ec2-vercel.mjs";
 
 const settings={vercelTarget:"dedicated-synthetic",vercelTeamId:"team_2Hrn5eMZyZxfAWdmYvyKi9t3",
   vercelProjectId:"prj_g0158c5rJJcTIkzxLefwE4oXBp6z",vercelTeamSlug:"dardan-demiris-projects",
@@ -112,6 +112,32 @@ test("EC2 prebuilt upload requires the reviewed CLI and passes launch secrets on
   assert.ok(readFileSync(join(root, "vercel-intent-" + identity.releaseId + "-" + identity.launchNonce + ".json")).length>0);
 });
 
+test("the EC2 compiler source archive omits only the root environment example", async t => {
+  const { root, identity } = await fixture(t);
+  const checkout = join(root, "checkout");
+  mkdirSync(join(checkout, "src/lib/env"), { recursive: true });
+  mkdirSync(join(checkout, "ops/platform/ephemeral-staging"), { recursive: true });
+  writeFileSync(join(checkout, "ops/platform/ephemeral-staging/next-proxy.ts"), "export {};\n");
+  writeFileSync(join(checkout, "src/lib/env/.env.local.example"), "nested example\n");
+  writeFileSync(join(checkout, ".env.local.example"), "developer example\n");
+  writeFileSync(join(checkout, ".env.local"), "unexpected environment file\n");
+  const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const git = (...args) => execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8" });
+  git("init", "--quiet");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "Reviewed source");
+  const frontendCommit = git("rev-parse", "HEAD").trim();
+  const source = join(root, "compiler-source");
+  const archive = join(root, "compiler-source.tar");
+  prepareEc2VercelSource({ identity: { ...identity, frontendCommit }, settings, checkout, source, archive });
+
+  assert.equal(existsSync(join(source, ".env.local.example")), false);
+  assert.equal(readFileSync(join(checkout, ".env.local.example"), "utf8"), "developer example\n");
+  assert.equal(readFileSync(join(source, "src/lib/env/.env.local.example"), "utf8"), "nested example\n");
+  assert.equal(readFileSync(join(source, ".env.local"), "utf8"), "unexpected environment file\n");
+  assert.equal(git("rev-parse", "HEAD").trim(), frontendCommit);
+});
+
 test("only function trace dependencies are copied, with digest and path confinement", async t => {
   const options = await fixture(t);
   const { compiler, directory, buildReceipt } = options;
@@ -125,7 +151,7 @@ test("only function trace dependencies are copied, with digest and path confinem
   assert.throws(() => prebuiltEc2Digest(directory, settings), /Unexpected upload/u);
   const inspect = () => prebuiltEc2Digest(compiler, settings, { compiler: true });
   for (const filePathMap of [[], null, {}, { file: 123 }, { "../escape": trace }, ...[
-    "../client.key", "/tmp/file", "a\\b", ".git/config", ".env.local", "a/../b", ".vercel/project.json",
+    "../client.key", "/tmp/file", "a\\b", ".git/config", ".env.local", ".env.local.example", "a/../b", ".vercel/project.json",
     "missing", "node_modules/pkg", "C:/Users/user",
   ].map(path => ({ file: path }))]) {
     writeFileSync(join(compiler, config), JSON.stringify({ filePathMap }));
