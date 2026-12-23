@@ -102,7 +102,8 @@ export async function verifyStagingHost({ aws, settings, hostResult }) {
     instanceId: host.instanceId, launchNonce: plan.launchNonce };
 }
 
-async function publish(env, context, settings, settingsBytes) {
+async function publish(env, context, settings, settingsBytes, checkpoint) {
+  checkpoint("verify-sealed-publish-handoff");
   const root = env.RUNNER_TEMP;
   const { hostResult, identity, candidate, custody, clientKey, acceptanceKey } = readStagingHandoff({ context, settingsBytes,
     sealed: stagingRead(join(root, "private-staging-sealed/host.enc"), 512 * 1024),
@@ -138,7 +139,7 @@ async function publish(env, context, settings, settingsBytes) {
   await publishPrivateVercel({ identity, settings, host: hostResult.host, clientKey, acceptanceKey,
     acceptanceSigning: hostResult.acceptanceSigning, directory, cli: env.STAGING_VERCEL_CLI, aws: control.aws,
     verifyCurrent, env, bypass: env.PRIVATE_EC2_STAGING_VERCEL_BYPASS, archive: join(root, "private-staging-prebuilt/prebuilt.tar"),
-    archiveSha256: env.STAGING_ARCHIVE_SHA, receiptSha256: env.STAGING_BUILD_RECEIPT_SHA });
+    archiveSha256: env.STAGING_ARCHIVE_SHA, receiptSha256: env.STAGING_BUILD_RECEIPT_SHA, checkpoint });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

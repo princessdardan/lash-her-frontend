@@ -306,7 +306,8 @@ test("lost upload response recovers exactly once with a durable intent and indep
 test("missing intent proof, uncertain ownership, stale source, and mismatched output fail closed", async t => {
   const input = await fixture(t);
   const { state, options } = provider(input);
-  const run = overrides => deployStagedPrebuilt({ ...input, ...options, ...overrides });
+  const checkpoints = [];
+  const run = overrides => deployStagedPrebuilt({ ...input, ...options, checkpoint: step => checkpoints.push(step), ...overrides });
   await assert.rejects(run({ intentStore: undefined }), /durable/u);
   await assert.rejects(run({ fresh: async () => { throw new Error("stale"); } }), /stale/u);
   await assert.rejects(run({ execute: async () => ({ stdout: "v20.0.0" }) }), /Node version/u);
@@ -317,6 +318,7 @@ test("missing intent proof, uncertain ownership, stale source, and mismatched ou
     throw new Error("lost create acknowledgement");
   } } }), /reconciliation/u);
   await assert.rejects(run({}), /reconciliation/u);
+  assert.equal(checkpoints.at(-1), "reconcile-vercel-upload");
   assert.equal(state.uploads, 0);
   const other = provider(input);
   other.state.reported = "https://other.vercel.app";
@@ -485,6 +487,10 @@ test("isolated build and protected Course publish verify a transferable prebuild
   assert.equal(fake.state.uploads, 1);
   assert.equal(store.puts, 1);
   assert.equal(fake.state.env.VERCEL_TOKEN, "fixture-token");
+  assert.equal(fake.state.env.VERCEL_ORG_ID, settings.vercelTeamId);
+  assert.equal(fake.state.env.VERCEL_PROJECT_ID, settings.vercelProjectId);
+  assert.equal(fake.state.args.includes("--scope"), false);
+  assert.equal(fake.state.args.includes("--project"), false);
   assert.equal(fake.state.env.EPHEMERAL_TLS_CLIENT_KEY, clientKey);
   for (const value of [clientKey, acceptanceKey, acceptanceSigning.learner, "fixture-token"]) assert.ok(!store.data.includes(value));
   assert.deepEqual(readdirSync(directory), ["prebuilt.tar"]);
