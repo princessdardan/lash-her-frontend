@@ -274,7 +274,8 @@ function deadline(identity) {
 }
 
 async function stage(options, operator) {
-  const { settings, identity, fresh, bypass, accessToken, intentStore, fetch = globalThis.fetch } = options;
+  const { settings, identity, fresh, bypass, accessToken, intentStore, fetch = globalThis.fetch,
+    scopeWithTeamSlug = true, checkpoint = () => {} } = options;
   if (!approvedVercelTarget(settings) || typeof fresh !== "function" ||
     typeof intentStore?.read !== "function" || typeof intentStore.create !== "function" ||
     (!operator && (typeof accessToken !== "function" || typeof bypass !== "string" || !bypass))) {
@@ -294,27 +295,32 @@ async function stage(options, operator) {
     return { token, api: await verifyVercelProject({ settings, token, fetch }) };
   };
   return withStagingCli(options, async execute => {
+    checkpoint("verify-vercel-project");
     const initial = await connect();
     const prior = await matchingDeployments(initial.api, settings, identity);
     if (operator?.expectedId && (prior.length !== 1 || prior[0]?.uid !== operator.expectedId)) {
       throw new Error("Manual acceptance deployment changed");
     }
     await isolatedTarget(initial.api, settings);
+    checkpoint("claim-vercel-upload");
     const { created, startedAt, uploadId } = await claimUpload(intentStore, binding, prior.length);
     const meta = { ephemeralRelease: identity.releaseId, ephemeralLaunch: identity.launchNonce,
       candidateSha256: identity.candidateSha256, frontendCommit: identity.frontendCommit,
       prebuiltSha256: outputSha256, traceSha256, ephemeralUpload: uploadId };
     let reported;
     if (created) {
+      checkpoint("recheck-vercel-upload-authority");
       const { api, token } = await connect();
       if ((await matchingDeployments(api, settings, identity)).length) throw new Error("Unexpected pre-existing deployment");
       await isolatedTarget(api, settings);
       verifyPackage(options);
       deadline(identity);
-      const args = ["deploy", "--prebuilt", "--prod", "--skip-domain", "--yes", "--scope", settings.vercelTeamSlug,
+      const teamScope = scopeWithTeamSlug ? ["--scope", settings.vercelTeamSlug] : [];
+      const args = ["deploy", "--prebuilt", "--prod", "--skip-domain", "--yes", ...teamScope,
         "--regions", settings.vercelFunctionRegion, ...Object.keys(runtime).flatMap(name => ["--env", name]),
         ...Object.entries(meta).flatMap(([key, value]) => ["--meta", key + "=" + value])];
       let result;
+      checkpoint("submit-vercel-deployment");
       try {
         result = await execute(args, { timeout: 300_000, maxBuffer: 1_000_000,
           env: { ...runtime, ...(operator ? { HOME: process.env.HOME } : { VERCEL_TOKEN: token }) } });
@@ -328,10 +334,12 @@ async function stage(options, operator) {
       }
     }
     const verify = async expected => verifyRemote((await connect()).api, settings, identity, meta, startedAt, expected);
+    checkpoint(reported ? "verify-vercel-deployment" : "reconcile-vercel-upload");
     const deployment = await verify();
     const url = new URL("https://" + deployment.url);
     if (reported && new URL(reported).origin !== url.origin) throw new Error("Vercel upload URL differs from inventory");
     const probeBypass = operator ? await operator.bypass() : bypass;
+    checkpoint("verify-protected-application");
     await assertApplication({ fetch, url, bypass: probeBypass, identity, deployment });
     await verify(deployment);
     await fresh();

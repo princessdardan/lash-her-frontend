@@ -63,7 +63,7 @@ export async function buildPrivateVercel({ identity, settings, checkout, directo
 // Only the protected publisher receives the opened handoff. AWS is scoped to
 // a single conditional intent. No fallback to the operator or frontend login.
 export async function publishPrivateVercel({ identity, settings, host, clientKey, acceptanceKey, acceptanceSigning,
-  directory, cli, aws, verifyCurrent, env, bypass, archive, archiveSha256, receiptSha256, execute, fetch, mask }) {
+  directory, cli, aws, verifyCurrent, env, bypass, archive, archiveSha256, receiptSha256, execute, fetch, mask, checkpoint }) {
   launchProfile(identity, settings);
   assert.ok(typeof aws === "function" && typeof verifyCurrent === "function" && env?.GITHUB_JOB === "publish" &&
     typeof bypass === "string" && /^[a-zA-Z0-9_./+=-]{8,512}$/u.test(bypass));
@@ -90,6 +90,8 @@ export async function publishPrivateVercel({ identity, settings, host, clientKey
     return await deployStagedPrebuilt({
       identity, settings, directory: join(root, "upload"), cli, fresh, bypass, clientKey, acceptanceKey, acceptanceSigning,
       buildReceipt: readFileSync(receipt), expectedBuildReceiptSha256: receiptSha256, intentStore, execute, fetch,
+      // An explicit scope forces a native CLI user lookup. Use the exact project and team IDs supplied to the CLI.
+      scopeWithTeamSlug: false, checkpoint,
       accessToken: () => exchangePrivateVercelToken({ settings, env, fetch, mask }),
     });
   } catch {
