@@ -20,12 +20,14 @@ export function TextForm({
   button,
   max,
   initial,
+  focus = false,
   onSubmit,
 }: {
   label: string;
   button: string;
   max: number;
   initial?: string;
+  focus?: boolean;
   onSubmit: (value: string) => Promise<boolean>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -46,6 +48,7 @@ export function TextForm({
       <label className="block space-y-2">
         <span>{label}</span>
         <textarea
+          ref={focus ? (element) => element?.focus() : undefined}
           className={inputClass}
           name="text"
           rows={3}
@@ -69,6 +72,8 @@ export function DiscussionMessage({
   globalThread = false,
   editor = false,
   chat = false,
+  threadHref,
+  courseId,
 }: {
   message: Message;
   writes: boolean;
@@ -76,6 +81,8 @@ export function DiscussionMessage({
   globalThread?: boolean;
   editor?: boolean;
   chat?: boolean;
+  threadHref?: string;
+  courseId?: string;
   mutate: (
     suffix: string,
     method: "POST" | "PUT" | "PATCH" | "DELETE",
@@ -86,6 +93,10 @@ export function DiscussionMessage({
   const [reporting, setReporting] = useState(false);
   const post = "reactionCount" in message ? message : undefined;
   const resource = `/content/${message.id}`;
+  const lesson = chat && courseId
+    ? message.body.match(/\n\n(\/academy\/courses\/([0-9a-f-]{36})\/lessons\/[0-9a-f-]{36})$/u)
+    : null;
+  const lessonLink = lesson?.[2] === courseId ? lesson?.[1] : undefined;
   return (
     <article
       className={chat ? "space-y-1 border-b border-lh-line py-3" : panelClass}
@@ -103,16 +114,19 @@ export function DiscussionMessage({
         {post?.locked && <span>Locked</span>}
       </div>
       {post?.title && <h2 className="font-heading text-2xl">{post.title}</h2>}
-      <p className="whitespace-pre-wrap break-words">{message.body}</p>
+      <p className="whitespace-pre-wrap break-words">
+        {lessonLink ? message.body.slice(0, -lessonLink.length - 2) : message.body}
+      </p>
+      {lessonLink && <Link href={lessonLink} className={linkClass}>Open lesson</Link>}
       <div className="flex flex-wrap items-center gap-3">
         {inFeed && (
           <Link
             prefetch={false}
             className={linkClass}
             href={
-              editor
+              threadHref ?? (editor
                 ? `/admin/community?postId=${message.id}`
-                : discussionHref(message.id)
+                : discussionHref(message.id))
             }
           >
             {globalThread
@@ -271,9 +285,11 @@ export function DiscussionMessage({
 export function PostForm({
   post,
   save,
+  announce,
 }: {
   post?: CommunityFeed["posts"][number];
   save: (fields: { title?: string | null; body: string }) => Promise<boolean>;
+  announce?: (fields: { title?: string | null; body: string }) => Promise<boolean>;
 }) {
   const [pending, setPending] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -283,10 +299,12 @@ export function PostForm({
     const title = String(fields.get("title") ?? "").trim();
     const body = String(fields.get("body") ?? "").trim();
     if (!body || pending) return;
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const action = announce && submitter?.getAttribute("value") === "announce" ? announce : save;
     setPending(true);
     try {
       if (
-        await save({
+        await action({
           body,
           ...(title ? { title } : post ? { title: null } : {}),
         })
@@ -318,9 +336,12 @@ export function PostForm({
           defaultValue={post?.body}
         />
       </label>
-      <Button type="submit" disabled={pending}>
-        {post ? "Save post" : "Publish post"}
-      </Button>
+      <div className="flex flex-wrap gap-3">
+        <Button type="submit" disabled={pending}>{post ? "Save post" : "Publish post"}</Button>
+        {announce && <Button type="submit" value="announce" variant="outline" disabled={pending}>
+          Announce course update
+        </Button>}
+      </div>
     </form>
   );
 }

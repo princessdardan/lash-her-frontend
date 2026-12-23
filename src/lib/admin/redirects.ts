@@ -4,6 +4,7 @@ export function getSafeAdminReturnTo(value: unknown): string {
   if (typeof value !== "string") {
     return DEFAULT_ADMIN_RETURN_TO;
   }
+  if (value === "/academy/manage") return value;
 
   if (
     !value.startsWith("/admin")

@@ -1,6 +1,6 @@
 # Learning, authoring and legacy migration brief
 
-Owners: Course for curriculum/quizzes/access/media/imports; FE for admin/learner UI, routes, optional consent and browser progress. Tasks: P2-05–P2-10, P3-01–P3-05, P6-06 and POST-02. Source fields and legacy module/question `_key` values come from the approved Sanity export, not guessed fixtures. Existing launch scope is unchanged.
+Course owns curriculum, quizzes, access, media and imports. The frontend owns Academy learner and authoring workspaces, routes, optional consent and browser progress. Tasks include P2-05–P2-10, P3-01–P3-05, P6-06 and POST-02. Use the approved Sanity export for source fields and legacy module and question `_key` values. Follow the [Academy product design](../academy-design.md) for the launch experience.
 
 ## Decisions and artifacts before implementation
 
@@ -14,6 +14,6 @@ Owners: Course for curriculum/quizzes/access/media/imports; FE for admin/learner
 
 Test conflicting edits/reorders, publication/archive transitions, quiz revisions and immutable attempts, stale progress, cross-learner access and signed-token renewal/revocation windows. Exercise actual author-to-learner behavior with loading/pending/revoked/processing/unavailable states, mobile/keyboard/captions/transcripts and current design tokens.
 
-Repeat import/dry run without duplicate identities or unintended edits; reconcile complete selected counts/hashes/mappings. Validate signed-in browser progress against mappings and bounds; missing cookies permit free re-enrollment. Browser state never establishes identity/enrollment or graded completion. Preserve canonical course URLs, links/SEO and historical consent without creating new subscription changes.
+Repeat the import and dry run without duplicate identities or unintended edits. Reconcile selected counts, hashes and mappings. Validate signed-in browser progress against mappings and bounds. Missing cookies permit free re-enrollment. Browser state never establishes identity, enrollment or graded completion. Keep existing course links working during the transition to Academy course pages and preserve historical consent without creating new subscription changes.
 
 P3-05 rehearses freeze/final sync/read-authoring switch and compatible rollback. P6-06 records actual production cutover and the minimum 90-day transition due date. POST-02 checks elapsed time, acceptance, exports/mappings and dependencies before removing obsolete paths or public media. Calendar dates are not invented during planning; unsafe cleanup remains blocked while compatibility stays available.

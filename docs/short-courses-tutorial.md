@@ -1,4 +1,6 @@
-# How to create and publish a free course
+# How to create and publish a legacy Sanity short course
+
+This tutorial covers the legacy course flow. Course authoring for the first Academy release belongs in [Manage Academy](api-integration/academy-design.md#manage-academy).
 
 You can use Sanity Studio to add your course videos, written lessons, and quizzes. Visitors sign up for Lash Her marketing emails to open the course. The signup form is already included on each course page.
 

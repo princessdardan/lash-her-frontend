@@ -80,7 +80,7 @@ test.beforeEach(async ({ context }) => {
   await media(context);
 });
 async function enroll(page: import("@playwright/test").Page) {
-  await page.goto("/courses/learning-fixture");
+  await page.goto("/academy/catalog/learning-fixture");
   await page.getByRole("button", { name: "Enroll for free" }).click();
   await expect(
     page.getByRole("heading", { name: "Lash foundations", exact: true }),
@@ -97,23 +97,23 @@ test("anonymous catalog/detail reveal public metadata, keep canonical URL and di
 }) => {
   await page.goto("/courses");
   await expect(
-    page.getByRole("heading", { name: "Learn with intention" }),
+    page.getByRole("heading", { name: "Course catalog" }),
   ).toBeVisible();
   await page.getByRole("link", { name: /Lash foundations/ }).click();
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
     "href",
-    /\/courses\/learning-fixture$/,
+    /\/academy\/catalog\/learning-fixture$/,
   );
   await expect(
     page.getByRole("link", { name: "Sign in to enroll" }),
-  ).toHaveAttribute("href", /callbackUrl=%2Fcourses%2Flearning-fixture/);
+  ).toHaveAttribute("href", /callbackUrl=%2Facademy%2Fcatalog%2Flearning-fixture/);
   const response = await request.get("/api/academy/courses");
   expect(response.status()).toBe(401);
   expect(response.headers()["cache-control"]).toBe("private, no-store");
   expect(await page.content()).not.toContain("PRIVATE_LEARNING_CONTENT");
   await page.goto("/academy");
   await expect(
-    page.getByRole("heading", { name: "Sign in to continue" }),
+    page.getByRole("heading", { name: "Course catalog" }),
   ).toBeVisible();
 });
 
@@ -638,11 +638,11 @@ test("SPA navigation flushes the latest played position before its player ref is
     )
     .toBeGreaterThanOrEqual(2);
   await page
-    .getByRole("navigation", { name: "Learning", exact: true })
-    .getByRole("link", { name: "My academy", exact: true })
+    .getByRole("navigation", { name: "Academy", exact: true })
+    .getByRole("link", { name: "Home", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "My academy", exact: true }),
+    page.getByRole("heading", { name: "My Academy", exact: true }),
   ).toBeVisible();
   await expect
     .poll(
@@ -654,6 +654,34 @@ test("SPA navigation flushes the latest played position before its player ref is
         ).progress[0]?.resumePositionSeconds,
     )
     .toBeGreaterThanOrEqual(1);
+});
+
+test("Academy course tabs pause playback and resume from the position saved on departure", async ({ page, context }) => {
+  await page.route(`**/api/community/spaces/${courseId}/posts`, (route) => route.fulfill({
+    json: { space: { courseId, title: "Lash foundations" }, posts: [], latestChat: 0, next: null },
+  }));
+  await login(context);
+  await enroll(page);
+  const player = page.locator("mux-player");
+  await expect.poll(() => player.evaluate((element: HTMLElement & { readyState: number }) => element.readyState)).toBeGreaterThan(0);
+  await player.evaluate((element: HTMLElement & { play: () => Promise<void> }) => element.play());
+  const position = () => player.evaluate((element: HTMLElement & { currentTime: number }) => element.currentTime);
+  await expect.poll(position).toBeGreaterThanOrEqual(2);
+
+  const tabs = page.getByRole("navigation", { name: "Course workspace" });
+  const before = await position();
+  await tabs.getByRole("link", { name: "Posts" }).click();
+  await expect(page.getByText("No posts found.")).toBeVisible();
+  await expect(player).toHaveCount(0);
+  const response = await page.request.get(`/api/academy/progress?lessonId=${lessonId}`);
+  expect(response.ok()).toBeTruthy();
+  const saved = (await response.json()).progress[0].resumePositionSeconds;
+  expect(saved).toBeGreaterThanOrEqual(Math.floor(before));
+
+  await tabs.getByRole("link", { name: "Lessons" }).click();
+  await expect(page).toHaveURL(origin + lessonPath);
+  await expect.poll(position).toBeCloseTo(saved, 0);
+  expect(await player.evaluate((element: HTMLElement & { paused: boolean }) => element.paused)).toBe(true);
 });
 
 test("another account cannot reuse learning state and a suspended session cannot renew playback", async ({

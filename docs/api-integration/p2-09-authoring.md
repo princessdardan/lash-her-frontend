@@ -1,6 +1,6 @@
 # P2-09 authoring candidate
 
-The `/admin/courses` workspace uses the existing protected admin shell and `courses:edit` permission. Its navigation remains hidden until the server-only Course rollout flag is enabled. Customer lifecycle navigation is a separate owner-only flag. No production capability is activated by this source package.
+This qualification records the earlier `/admin/courses` candidate in the protected admin shell. The [Academy product design](academy-design.md) locates the first release's authoring workspace in Manage Academy. The candidate uses `courses:edit` and hides its navigation until the server-only Course rollout flag is enabled. Customer lifecycle navigation has a separate owner-only flag.
 
 The workspace supports catalog pagination, draft creation, CAD/access/tax metadata, covers and SEO, module/lesson creation and editing, atomic full-sibling ordering, archival/restoration, structured version-1 lesson content, transcripts, revisioned quiz authoring, media upload/replacement/status and captions, publication diagnostics, and explicit publication under the reviewed Course revision. Published courses must return to draft before authoring. Media status/reconciliation remains available without authoring permission changes.
 

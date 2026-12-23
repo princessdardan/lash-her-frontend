@@ -375,5 +375,12 @@
   {"method": "POST", "path": "/v1/admin/media/{mediaId}/complete", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "POST", "path": "/v1/admin/spaces/{courseId}/chat", "auth": "application", "service": "community", "communityApplication": true},
   {"method": "POST", "path": "/v1/admin/spaces/{courseId}/posts", "auth": "application", "service": "community", "communityApplication": true},
-  {"method": "POST", "path": "/v1/spaces/{courseId}/chat", "auth": "application", "service": "community", "communityApplication": true}
+  {"method": "POST", "path": "/v1/spaces/{courseId}/chat", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/academy/notifications", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/academy/notifications/preferences", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "PUT", "path": "/v1/academy/notifications/preferences", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "GET", "path": "/v1/academy/global/threads/{postId}/mute", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "PUT", "path": "/v1/academy/global/threads/{postId}/mute", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/academy/global/threads/{postId}/replies", "auth": "application", "service": "community", "communityApplication": true},
+  {"method": "POST", "path": "/v1/admin/academy/spaces/{courseId}/announcements", "auth": "application", "service": "community", "communityApplication": true}
 ]

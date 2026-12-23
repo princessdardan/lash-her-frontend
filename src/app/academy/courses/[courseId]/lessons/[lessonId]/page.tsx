@@ -2,8 +2,10 @@ import Link from "next/link";
 import { readLearningPage } from "@/lib/learning/page-result";
 import { notFound } from "next/navigation";
 import { getCourseClient } from "@/lib/api-integration/course-client";
-import { communityHref } from "@/lib/community/client";
 import { communityPagesEnabled } from "@/lib/community/session";
+import { communityWritesEnabled } from "@/lib/api-integration/community-discussions";
+import { CourseTabs, LessonWorkspace, LessonWorkspaceLink } from "@/components/academy/course-tabs";
+import { academyOffer, courseTabHref } from "@/lib/learning/academy-paths";
 import { IntegrationServiceError } from "@/lib/api-integration/service-errors";
 import { learningRoutesEnabled } from "@/lib/learning/rollout";
 import {
@@ -18,7 +20,6 @@ import type {
 } from "@/lib/learning/types";
 import {
   LearningFailure,
-  LearningNavigation,
   LearningShell,
 } from "@/components/learning/shared";
 import { LessonExperience } from "@/components/learning/lesson-experience";
@@ -157,7 +158,6 @@ export default async function LessonPage({
   if (result.error)
     return (
       <LearningShell>
-        <LearningNavigation />
         <LearningFailure
           error={result.error}
           returnTo={path}
@@ -180,27 +180,19 @@ export default async function LessonPage({
     lessonHref(courseId, id) + (preview ? `?course=${course.slug}` : "");
   return (
     <LearningShell>
-      <LearningNavigation />
+      <LessonWorkspace>
       <div className="flex flex-wrap gap-4 text-sm">
         <Link
           href={
-            preview ? `/courses/${course.slug}` : `/academy/courses/${courseId}`
+            preview ? academyOffer(course.slug) : `/academy/courses/${courseId}`
           }
           prefetch={prefetch}
           className="underline underline-offset-4"
         >
           {course.title}
         </Link>
-        {!preview && communityPagesEnabled() && (
-          <Link
-            href={communityHref(courseId)}
-            prefetch={prefetch}
-            className="underline underline-offset-4"
-          >
-            Course community
-          </Link>
-        )}
       </div>
+      {!preview && communityPagesEnabled() && <CourseTabs courseId={courseId} selected="lessons" lessonId={lessonId} />}
       <div className="mt-7 grid gap-10 xl:grid-cols-[minmax(0,1fr)_18rem]">
         <article className="min-w-0">
           <p className="eyebrow-label text-lh-primary">
@@ -217,6 +209,12 @@ export default async function LessonPage({
             preview={preview}
             playbackObservation={stalledPlaybackRenewal !== undefined}
           />
+          {!preview && communityPagesEnabled() && communityWritesEnabled() && (
+            <LessonWorkspaceLink className="mt-5 inline-block text-sm underline underline-offset-4"
+              href={courseTabHref(courseId, "chat", { lesson: lessonId, ask: true })}>
+              Ask about this lesson
+            </LessonWorkspaceLink>
+          )}
           <nav
             aria-label="Lesson navigation"
             className="mt-10 flex flex-wrap justify-between gap-5 border-t border-lh-primary/20 pt-6 text-sm"
@@ -242,7 +240,7 @@ export default async function LessonPage({
               </Link>
             ) : (
               <Link
-                href={preview ? `/courses/${course.slug}` : "/academy"}
+                href={preview ? academyOffer(course.slug) : "/academy"}
                 prefetch={prefetch}
                 className="underline underline-offset-4"
               >
@@ -285,6 +283,7 @@ export default async function LessonPage({
           </nav>
         </aside>
       </div>
+      </LessonWorkspace>
     </LearningShell>
   );
 }

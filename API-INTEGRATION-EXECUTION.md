@@ -4,6 +4,8 @@
 
 [Production checkpoint](docs/api-integration/current-state.md) · [Scope](API-INTEGRATION-PLAN.md) · [Launch requirements](docs/api-integration/reduced-launch-plan.md) · [Operating references](docs/api-integration/README.md)
 
+The [Academy product design](docs/api-integration/academy-design.md) records the agreed learner and owner experience at `/academy` for the implementation phase.
+
 ## Active staging work
 
 **December 20, 2026 · Staging access.** The database relay and API access used for the December 18 review expired at 01:11 UTC on December 20 (8:11 p.m. Toronto time on December 19). The review results below apply to that deployment window. Preserve the existing Lightsail services, routes and data. Use the [temporary EC2 workflow](docs/api-integration/ephemeral-staging.md) and [private release handoff](docs/api-integration/private-release-qualification.md) for new synthetic qualification. Production admission remains closed.

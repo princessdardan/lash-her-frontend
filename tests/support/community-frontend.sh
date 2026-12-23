@@ -31,6 +31,7 @@ exec env -i PATH="$PATH" USER="$(id -un)" NODE_ENV=development APP_ENV=staging \
   NEXT_PUBLIC_SANITY_PROJECT_ID="$sanity_project" NEXT_PUBLIC_SANITY_DATASET=staging-2026-05-10 \
   DATABASE_URL="$COMMUNITY_E2E_FRONTEND_DATABASE_URL" \
   COURSE_LEARNER_JWT_CURRENT_SECRET=synthetic-academy-learner-and-fastify-fixture-shared-key \
+  COURSE_ADMIN_JWT_CURRENT_SECRET=synthetic-community-course-support-signer-for-revocation-fixture \
   COMMUNITY_MEMBER_JWT_CURRENT_SECRET=synthetic-community-member-signer-and-api-session-fixture \
   COMMUNITY_ADMIN_JWT_CURRENT_SECRET=synthetic-community-moderator-signer-and-api-session-fixture \
   CUSTOMER_AUTH_URL=http://127.0.0.1:3120 CUSTOMER_AUTH_ENABLED=true \

@@ -142,6 +142,13 @@ test("private policies isolate workload, publisher, authority and operational pe
     { method: "POST", path: "/v1/admin/spaces/{courseId}/chat" },
     { method: "POST", path: "/v1/admin/spaces/{courseId}/posts" },
     { method: "POST", path: "/v1/spaces/{courseId}/chat" },
+    { method: "GET", path: "/v1/academy/notifications" },
+    { method: "GET", path: "/v1/academy/notifications/preferences" },
+    { method: "PUT", path: "/v1/academy/notifications/preferences" },
+    { method: "GET", path: "/v1/academy/global/threads/{postId}/mute" },
+    { method: "PUT", path: "/v1/academy/global/threads/{postId}/mute" },
+    { method: "POST", path: "/v1/academy/global/threads/{postId}/replies" },
+    { method: "POST", path: "/v1/admin/academy/spaces/{courseId}/announcements" },
   ]);
   assert.equal(course.peers.find((peer) => peer.address === "172.29.10.31").routes.length, 1);
   for (const budget of Object.values(databaseConnectionBudgets)) {

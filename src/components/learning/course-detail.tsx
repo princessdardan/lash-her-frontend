@@ -14,11 +14,13 @@ import { LegacyProgressImport } from "./legacy-progress-import";
 import { FreeEnrollment } from "./free-enrollment";
 import { courseCheckoutEnabled } from "@/lib/course-purchases/policy";
 import { LearningFailure, LearningNavigation, LearningShell, learningAction } from "./shared";
+import { academyOffer } from "@/lib/learning/academy-paths";
+import { AcademyLanding } from "@/components/academy/landing";
 
 export const readCourseCatalogDetail = cache((slug: string) => getCourseClient().getCatalogCourse(slug));
 
-export async function ApiCourseDetail({ slug }: { slug: string }) {
-  const path = `/courses/${slug}`;
+export async function ApiCourseDetail({ slug, academy = false }: { slug: string; academy?: boolean }) {
+  const path = academy ? academyOffer(slug) : `/courses/${slug}`;
   const result = await readLearningPage(async () => {
     const client = getCourseClient();
     const [{ course }, customer, scoped] = await Promise.all([
@@ -39,14 +41,14 @@ export async function ApiCourseDetail({ slug }: { slug: string }) {
     const reviewedIdempotencyKey = enrollment && customer?.id === enrollment.actorId ? enrollment.idempotencyKey : undefined;
     return { course, customer, enrolled, accessFailure, reviewedIdempotencyKey };
   });
-  if (result.error) return <LearningShell><LearningNavigation /><LearningFailure error={result.error} returnTo={path} retryHref={path} /></LearningShell>;
+  if (result.error) return <LearningShell>{!academy && <LearningNavigation />}<LearningFailure error={result.error} returnTo={path} retryHref={path} /></LearningShell>;
   const { course, customer, enrolled, accessFailure, reviewedIdempotencyKey } = result.data;
   let legacyGrant = null;
   if (enrolled && course.accessMode === "free" && legacyProgressImportEnabled()) {
     const legacy = await loaders.getShortCourseSummary(course.slug).catch(() => null);
     if (legacy) legacyGrant = await readCourseAccess(legacy._id).catch(() => null);
   }
-  return <LearningShell><LearningNavigation />
+  const content = <>
       <header className="border-b border-lh-primary/20 pb-10"><p className="eyebrow-label text-lh-primary">{coursePrice(course)} course</p><h1 className="mt-4 max-w-4xl font-heading text-5xl sm:text-6xl">{course.title}</h1>
         {course.introduction || course.description ? <p className="mt-6 max-w-3xl whitespace-pre-line leading-relaxed">{course.introduction || course.description}</p> : null}</header>
       <div className="grid gap-10 py-10 lg:grid-cols-2 lg:gap-16"><div><CourseCover cover={course.cover} title={course.title} />
@@ -63,9 +65,10 @@ export async function ApiCourseDetail({ slug }: { slug: string }) {
           <p className="my-5 leading-relaxed text-lh-muted">Learn at your own pace. Resume your lessons on any device when you sign in.</p>
           {accessFailure ? <LearningFailure error={accessFailure} returnTo={path} retryHref={path} headingLevel={2} /> : enrolled ? <Link className={learningAction} href={`/academy/courses/${course.id}`}>Open course</Link> : !customer ?
             <Link className={learningAction} href={customerSignInHref(path)}>Sign in to {course.accessMode === "free" ? "enroll" : "continue"}</Link> : course.accessMode === "free" && course.priceCents === 0 && course.currency === "CAD" ? <FreeEnrollment courseId={course.id} reviewedIdempotencyKey={reviewedIdempotencyKey} /> :
-              course.accessMode === "paid" && courseCheckoutEnabled() ? <Link className={learningAction} href={`/courses/${course.slug}/checkout`}>Enroll in course</Link> : <p role="status" className="leading-relaxed">Enrollment for this course is not open yet.</p>}
+              course.accessMode === "paid" && courseCheckoutEnabled() ? <Link className={learningAction} href={`${path}/checkout`}>Enroll in course</Link> : <p role="status" className="leading-relaxed">Enrollment for this course is not open yet.</p>}
           {legacyGrant && <LegacyProgressImport courseId={course.id} grant={legacyGrant} />}
         </section>
       </div>
-    </LearningShell>;
+    </>;
+  return <LearningShell>{academy ? <AcademyLanding>{content}</AcademyLanding> : <><LearningNavigation />{content}</>}</LearningShell>;
 }

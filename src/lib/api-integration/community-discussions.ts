@@ -15,7 +15,7 @@ import { issueLockedCustomerToken } from "@/lib/customer-auth/session-issuance";
 import { canonicalUuid } from "@/lib/customer-lifecycle/policy";
 import { markWriterOperationUncertain } from "@/lib/writer-admission/context";
 import { runWriterAdmission } from "@/lib/writer-admission/runtime";
-import type { paths } from "./generated/community-discussions";
+import type { paths } from "./candidate-generated/community";
 import { mintApplicationToken } from "./application-jwt";
 import {
   canPublishCommunity,
@@ -99,6 +99,13 @@ const operations = {
   notificationPreferences: ["get", "/v1/notifications/preferences"],
   saveNotificationPreferences: ["put", "/v1/notifications/preferences"],
   setNotificationRead: ["put", "/v1/notifications/{notificationId}/read"],
+  academyNotifications: ["get", "/v1/academy/notifications", ["after"]],
+  academyNotificationPreferences: ["get", "/v1/academy/notifications/preferences"],
+  saveAcademyNotificationPreferences: ["put", "/v1/academy/notifications/preferences"],
+  globalThreadMute: ["get", "/v1/academy/global/threads/{postId}/mute"],
+  setGlobalThreadMute: ["put", "/v1/academy/global/threads/{postId}/mute"],
+  academyGlobalReply: ["post", "/v1/academy/global/threads/{postId}/replies", [], 201],
+  announceCourseUpdate: ["post", "/v1/admin/academy/spaces/{courseId}/announcements", [], 201],
   reports: ["get", "/v1/moderation/reports", ["after", "status"]],
   moderate: ["post", "/v1/moderation/actions"],
   space: ["put", "/v1/moderation/spaces/{courseId}"],

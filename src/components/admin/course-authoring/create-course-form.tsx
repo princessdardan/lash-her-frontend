@@ -9,7 +9,7 @@ import { courseFormInput } from "@/lib/course-authoring/forms";
 import type { AuthoringCourse } from "@/lib/course-authoring/types";
 import { buttonClass, CourseFields } from "./course-fields";
 
-export function CreateCourseForm() {
+export function CreateCourseForm({ base = "/admin/courses" }: { base?: string }) {
   const router = useRouter(),
     [pending, setPending] = useState(false),
     [message, setMessage] = useState<string | null>(null);
@@ -25,7 +25,7 @@ export function CreateCourseForm() {
         "POST",
         { ...courseFormInput(form), status: "draft" },
       );
-      router.push(`/admin/courses/${encodeURIComponent(result.course.id)}`);
+      router.push(`${base}/${encodeURIComponent(result.course.id)}`);
       router.refresh();
     } catch (error) {
       setMessage(

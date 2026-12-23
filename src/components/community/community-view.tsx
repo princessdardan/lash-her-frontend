@@ -21,6 +21,8 @@ import { useCommunityResource } from "./use-community-resource";
 
 import { DiscussionMessage, TextForm, PostForm } from "./course-message";
 import { CourseChat } from "./course-chat";
+import { academyGlobal, courseTabHref } from "@/lib/learning/academy-paths";
+import { GlobalThreadMute } from "./global-thread-mute";
 const api = "/api/community";
 const linkClass = "underline underline-offset-4";
 const panelClass =
@@ -28,7 +30,6 @@ const panelClass =
 const inputClass =
   "w-full rounded-md border border-lh-shadow/25 bg-background p-3";
 
-const editorHome = "/admin/community";
 type Scope =
   | { courseId: string; postId?: never }
   | { postId: string; courseId?: never }
@@ -80,6 +81,12 @@ export function CommunityView({
   editor = false,
   globalChat = false,
   readKey,
+  academy,
+  editorHome = "/admin/community",
+  canReply = true,
+  expectedGlobal = false,
+  enrollmentCourseId,
+  announcements = false,
 }: {
   scope: Scope;
   writes: boolean;
@@ -88,12 +95,19 @@ export function CommunityView({
   editor?: boolean;
   globalChat?: boolean;
   readKey?: string;
+  academy?: { courseId?: string; lesson?: string; tab?: "posts" | "chat"; ask?: boolean };
+  editorHome?: string;
+  canReply?: boolean;
+  expectedGlobal?: boolean;
+  enrollmentCourseId?: string;
+  announcements?: boolean;
 }) {
   const { courseId, postId } = scope;
   const api = editor ? "/api/admin/community/editor" : "/api/community";
   const courseLink = (id: string) =>
-    editor ? `${editorHome}?courseId=${id}` : communityHref(id);
-  const [chat, setChat] = useState(false);
+    editor ? `${editorHome}?courseId=${id}` : academy ? courseTabHref(id, "posts", { lesson: academy.lesson }) : communityHref(id);
+  const [communityChat, setChat] = useState(false);
+  const chat = academy?.tab ? academy.tab === "chat" : communityChat;
   const [seen, setSeen] = useState(0);
   useEffect(() => {
     if (!readKey) return;
@@ -121,7 +135,7 @@ export function CommunityView({
     },
     [readKey],
   );
-  const globalLink = editor ? editorHome + "?global=1" : "/community/global";
+  const globalLink = editor ? editorHome + "?global=1" : academy ? academyGlobal : "/community/global";
   const suffix = globalChat
     ? "/global/threads"
     : courseId
@@ -129,7 +143,11 @@ export function CommunityView({
       : postId
         ? `/discussions/${postId}`
         : "/spaces";
-  const returnTo = globalChat
+  const returnTo = academy
+    ? academy.courseId
+      ? courseTabHref(academy.courseId, academy.tab ?? "posts", { lesson: academy.lesson, post: postId })
+      : postId ? `${academyGlobal}/${postId}` : academyGlobal
+    : globalChat
     ? "/community/global"
     : courseId
       ? communityHref(courseId)
@@ -145,6 +163,7 @@ export function CommunityView({
   const pendingReply = useRef<{ body: string; replyId: string } | undefined>(
     undefined,
   );
+  const pendingAnnouncement = useRef<{ body: string; title?: string | null; announcementId: string } | null>(null);
   const query = new URLSearchParams();
   if (after) query.set("after", after);
   if (search) query.set("search", search);
@@ -156,6 +175,15 @@ export function CommunityView({
   );
   const isGlobal =
     globalChat || Boolean(data && "space" in data && data.space.global);
+  const discussionWrites = writes && (!isGlobal || editor || canReply);
+  const wrongSpace = data && "space" in data &&
+    ((academy?.courseId && data.space.courseId !== academy.courseId) || (expectedGlobal && !isGlobal));
+  const threadHref = (id: string) => editor
+    ? `${editorHome}?postId=${id}`
+    : academy?.courseId
+      ? courseTabHref(academy.courseId, "posts", { lesson: academy.lesson, post: id })
+      : academy ? `${academyGlobal}/${id}` : discussionHref(id);
+  const Heading = academy ? "h2" : "h1";
 
   function changePage(nextCursors: string[]) {
     setCursors(nextCursors);
@@ -180,7 +208,7 @@ export function CommunityView({
         data &&
         "space" in data
       ) {
-        window.location.assign(courseLink(data.space.courseId));
+        window.location.assign(isGlobal ? globalLink : courseLink(data.space.courseId));
         return true;
       }
       setNotice(path.endsWith("/reports") ? "Report sent." : "Changes saved.");
@@ -201,7 +229,7 @@ export function CommunityView({
 
   return (
     <div className="space-y-6">
-      <nav
+      {!academy && <nav
         aria-label="Community navigation"
         className="flex flex-wrap gap-x-5 gap-y-2 border-b border-lh-line pb-4"
       >
@@ -239,15 +267,18 @@ export function CommunityView({
             Back to course community
           </Link>
         )}
-      </nav>
-      <h1
+      </nav>}
+      {academy && postId && (isGlobal || expectedGlobal
+        ? <Link className={linkClass} href={globalLink}>Back to Global chat</Link>
+        : academy.courseId && <Link className={linkClass} href={courseLink(academy.courseId)}>Back to posts</Link>)}
+      <Heading
         ref={heading}
         tabIndex={-1}
         className="break-words font-heading text-4xl sm:text-5xl"
       >
-        {data && "space" in data ? data.space.title : "Community"}
-      </h1>
-      {error ? (
+        {academy?.tab ? academy.tab === "chat" ? "Course chat" : "Posts" : isGlobal || expectedGlobal ? "Global chat" : data && "space" in data ? data.space.title : "Community"}
+      </Heading>
+      {wrongSpace ? <p role="alert">This post is unavailable in this space.</p> : error ? (
         <div className="space-y-3" role="alert">
           <p>{error.message}</p>
           {error.status === 401 ? (
@@ -271,7 +302,7 @@ export function CommunityView({
             <>
               {!editor && (
                 <DisplayNameForm
-                  writes={writes}
+                  writes={discussionWrites}
                   save={(displayName) =>
                     mutate("/profile", "PUT", { displayName })
                   }
@@ -299,8 +330,8 @@ export function CommunityView({
           {"posts" in data && globalChat && (
             <section aria-label="Global messages" className="space-y-4">
               <p>
-                Course authors start conversations here. Everyone signed in can
-                read and reply, even without a course.
+                Course authors start conversations here. Signed-in customers can read
+                and learners with an active enrollment can reply.
               </p>
               {editor && writes && (
                 <TextForm
@@ -319,6 +350,7 @@ export function CommunityView({
                   message={post}
                   inFeed
                   globalThread
+                  threadHref={threadHref(post.id)}
                   editor={editor}
                   writes={writes}
                   mutate={mutate}
@@ -328,7 +360,7 @@ export function CommunityView({
           )}
           {"posts" in data && !globalChat && (
             <>
-              <div className="flex gap-3 border-b border-lh-line pb-4">
+              {!academy?.tab && <div className="flex gap-3 border-b border-lh-line pb-4">
                 <Button
                   variant={chat ? "outline" : "default"}
                   aria-pressed={!chat}
@@ -343,7 +375,7 @@ export function CommunityView({
                 >
                   Course chat{!chat && data.latestChat > seen ? " · New" : ""}
                 </Button>
-              </div>
+              </div>}
               {chat ? (
                 <CourseChat
                   api={api}
@@ -351,12 +383,24 @@ export function CommunityView({
                   writes={writes}
                   editor={editor}
                   onSeen={markSeen}
+                  questionLesson={academy?.ask ? academy.lesson : undefined}
                 />
               ) : (
                 <>
                   {editor && writes && (
                     <>
                       <PostForm
+                        announce={announcements && courseId ? async (fields) => {
+                          if (pendingAnnouncement.current?.body !== fields.body || pendingAnnouncement.current.title !== fields.title) {
+                            pendingAnnouncement.current = { ...fields, announcementId: crypto.randomUUID() };
+                          }
+                          const saved = await mutate<{ id: string }>(
+                            `/academy/spaces/${courseId}/announcements`, "POST", pendingAnnouncement.current,
+                            ({ id }) => { setPostedId(id); setSearch(""); setCursors([]); },
+                          );
+                          if (saved) pendingAnnouncement.current = null;
+                          return saved;
+                        } : undefined}
                         save={(fields) =>
                           mutate<{ id: string }>(
                             suffix,
@@ -413,6 +457,7 @@ export function CommunityView({
                         key={post.id}
                         message={post}
                         inFeed
+                        threadHref={threadHref(post.id)}
                         writes={writes}
                         mutate={mutate}
                       />
@@ -431,16 +476,17 @@ export function CommunityView({
                 globalThread={isGlobal}
                 key={data.post.id}
                 message={data.post}
-                writes={writes}
+                writes={discussionWrites}
                 mutate={mutate}
               />
+              {expectedGlobal && postId && writes && !editor && <GlobalThreadMute postId={postId} />}
               {mediaEnabled && !isGlobal && (
                 <DiscussionMedia
                   key={`media:${data.post.id}`}
                   postId={data.post.id}
                   apiBase={api}
                   own={editor && data.post.mine}
-                  writes={writes}
+                  writes={discussionWrites}
                   locked={data.post.locked}
                 />
               )}
@@ -459,7 +505,8 @@ export function CommunityView({
                   mutate={mutate}
                 />
               ))}
-              {writes && !data.post.locked && (
+              {isGlobal && !editor && !canReply && <p className="text-sm text-lh-muted">An active course enrollment is required to reply.</p>}
+              {writes && !data.post.locked && (!isGlobal || editor || canReply) && (
                 <TextForm
                   label={isGlobal ? "Reply to thread" : "Comment"}
                   button={isGlobal ? "Send reply" : "Post comment"}
@@ -470,10 +517,11 @@ export function CommunityView({
                         body,
                         replyId: crypto.randomUUID(),
                       };
+                    const globalReply = isGlobal && !editor && enrollmentCourseId;
                     const saved = await mutate(
-                      `${suffix}/comments`,
+                      globalReply ? `/academy/global/threads/${postId}/replies` : `${suffix}/comments`,
                       "POST",
-                      pendingReply.current,
+                      globalReply ? { ...pendingReply.current, enrollmentCourseId } : pendingReply.current,
                     );
                     if (saved) {
                       pendingReply.current = undefined;

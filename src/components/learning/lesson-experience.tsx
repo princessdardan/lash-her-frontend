@@ -19,6 +19,7 @@ import { AuthorizedVideo } from "./authorized-video";
 import { LessonContent } from "./lesson-content";
 import { LessonQuiz } from "./lesson-quiz";
 import { learningAction, learningSecondaryAction } from "./shared";
+import { useLessonDeparture } from "@/components/academy/course-tabs";
 
 export function LessonExperience({
   lesson,
@@ -42,7 +43,8 @@ export function LessonExperience({
   const [status, setStatus] = useState<ProgressSyncStatus>("ready");
   const [failure, setFailure] = useState<unknown>(null);
   const assessmentPending = useRef(false);
-  const flushPositionRef = useRef<(() => void) | null>(null);
+  const flushPositionRef = useRef<((pause?: boolean) => void) | null>(null);
+  const beforeDeparture = useLessonDeparture();
   const [sync] = useState(() =>
     createProgressSync({
       initial: initialProgress,
@@ -73,6 +75,13 @@ export function LessonExperience({
       void sync.flush(true);
     };
   }, [sync, preview, playbackObservation]);
+  useEffect(() => {
+    if (!beforeDeparture || !writesEnabled) return;
+    return beforeDeparture.register(() => {
+      flushPositionRef.current?.(true);
+      return sync.prepareRefresh();
+    });
+  }, [beforeDeparture, sync, writesEnabled]);
   const completed = Boolean(progress?.completedAt);
   return (
     <>

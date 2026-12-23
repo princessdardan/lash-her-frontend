@@ -34,7 +34,9 @@ async function loadManualGrantCourse(courseId: string) {
   }
 }
 
-export async function ManualAccessWorkspace({ courseId, revoke = false }: { courseId: string; revoke?: boolean }) {
+export async function ManualAccessWorkspace({ courseId, revoke = false, academyBase }: {
+  courseId: string; revoke?: boolean; academyBase?: string;
+}) {
   if (!isIntegrationFeatureEnabled("courseReads")) notFound();
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(courseId)) notFound();
   const loaded = await loadManualGrantCourse(courseId);
@@ -43,7 +45,7 @@ export async function ManualAccessWorkspace({ courseId, revoke = false }: { cour
     <h1 className="font-heading text-3xl">Manual access unavailable</h1>
     <p role="alert">{loaded.error.message}</p>
     <p className="text-xs text-lh-muted">Reference: {loaded.error.requestId}</p>
-    <Link className="underline" href="/admin/courses">All courses</Link>
+    <Link className="underline" href={academyBase ?? "/admin/courses"}>All courses</Link>
   </main>;
   const { course } = loaded;
   const interactive = await readInteractiveBrowserRequest();
@@ -51,11 +53,13 @@ export async function ManualAccessWorkspace({ courseId, revoke = false }: { cour
   const reviewedIdempotencyKey = selection?.actorId === loaded.actorId ? selection.idempotencyKey : undefined;
   const eligible = course.accessMode === "paid" && course.currency === "CAD" && course.priceCents > 0 &&
     (course.status === "published" || revoke && course.status === "archived" && !selection);
-  const base = `/admin/courses/${courseId}/manual-grants`;
+  const base = academyBase ? `${academyBase}/${courseId}` : `/admin/courses/${courseId}/manual-grants`;
   return <main className="space-y-6 p-6">
     <h1 className="font-heading text-3xl">{revoke ? "Revoke manual access" : "Manual access"}: {course.title}</h1>
     <nav aria-label="Course access" className="flex flex-wrap gap-4">
-      <Link className="underline" href={`/admin/courses/${courseId}`}>Back to course</Link>
+      <Link className="underline" href={academyBase ?? `/admin/courses/${courseId}`}>
+        {academyBase ? "Back to enrollment support" : "Back to course"}
+      </Link>
       <Link className="underline" prefetch={false} href={revoke ? base : `${base}/revoke`}>
         {revoke ? "Grant manual access" : "Revoke a manual grant"}
       </Link>

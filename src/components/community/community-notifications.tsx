@@ -4,18 +4,19 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import type { paths } from "@/lib/api-integration/generated/community-discussions";
+import type { paths as AcademyPaths } from "@/lib/api-integration/candidate-generated/community";
 import { communityFetch, discussionHref } from "@/lib/community/client";
 import { customerSignInHref } from "@/lib/learning/presentation";
+import { academyDiscussion, academyNotifications } from "@/lib/learning/academy-paths";
 import { useCommunityResource } from "./use-community-resource";
 
 const notificationsHref = "/community/notifications";
 const inboxPath = "/api/community/notifications";
-const preferencesPath = inboxPath + "/preferences";
 const linkClass = "underline underline-offset-4";
 type Inbox =
-  paths["/v1/notifications"]["get"]["responses"][200]["content"]["application/json"];
+  AcademyPaths["/v1/academy/notifications"]["get"]["responses"][200]["content"]["application/json"];
 type Preferences =
-  paths["/v1/notifications/preferences"]["get"]["responses"][200]["content"]["application/json"];
+  paths["/v1/notifications/preferences"]["get"]["responses"][200]["content"]["application/json"] & { globalReplies?: boolean };
 type Unread =
   paths["/v1/notifications/unread"]["get"]["responses"][200]["content"]["application/json"];
 type Entry = Inbox["notifications"][number];
@@ -32,6 +33,16 @@ const moderationMessages: Record<ModerationAction, string> = {
   unsuspend: "A moderator restored your participation in this course space.",
   resolve: "A moderator resolved your report.",
 };
+
+function notificationMessage(entry: Entry): string {
+  switch (entry.kind) {
+    case "post": return "A new course post is available.";
+    case "reply": return "A course administrator added a comment.";
+    case "update": return "An author announced a course update.";
+    case "global_reply": return "A thread you joined has a new reply.";
+    case "moderation": return moderationMessages[entry.action];
+  }
+}
 
 export function CommunityNotificationsLink() {
   const { data } = useCommunityResource<Unread>(inboxPath + "/unread", true);
@@ -61,6 +72,7 @@ function PreferenceForm({
         posts: fields.has("posts"),
         replies: fields.has("replies"),
         moderation: fields.has("moderation"),
+        ...(settings.globalReplies === undefined ? {} : { globalReplies: fields.has("globalReplies") }),
       });
     } finally {
       setBusy(false);
@@ -92,6 +104,10 @@ function PreferenceForm({
           />
           Moderation updates
         </label>
+        {settings.globalReplies !== undefined && <label className="flex items-center gap-2">
+          <input type="checkbox" name="globalReplies" defaultChecked={settings.globalReplies} />
+          Replies to Global chat threads I joined
+        </label>}
         {writes && (
           <Button type="submit" size="sm">
             Save preferences
@@ -102,12 +118,14 @@ function PreferenceForm({
   );
 }
 
-export function CommunityNotifications({ writes }: { writes: boolean }) {
+export function CommunityNotifications({ writes, academy = false }: { writes: boolean; academy?: boolean }) {
   const [cursor, setCursor] = useState<string>();
   const [busy, setBusy] = useState<string>();
   const [notice, setNotice] = useState<{ text: string; failed?: boolean }>();
+  const listPath = academy ? "/api/community/academy/notifications" : inboxPath;
+  const preferencesPath = listPath + "/preferences";
   const inbox = useCommunityResource<Inbox>(
-    inboxPath + (cursor ? `?after=${encodeURIComponent(cursor)}` : ""),
+    listPath + (cursor ? `?after=${encodeURIComponent(cursor)}` : ""),
     true,
   );
   const prefs = useCommunityResource<Preferences>(preferencesPath);
@@ -154,11 +172,11 @@ export function CommunityNotifications({ writes }: { writes: boolean }) {
 
   return (
     <section className="space-y-8">
-      <nav aria-label="Community navigation">
+      {!academy && <nav aria-label="Community navigation">
         <Link className={linkClass} href="/community">
           Community
         </Link>
-      </nav>
+      </nav>}
       <h1 className="font-heading text-4xl">Notifications</h1>
       {notice && <p role={notice.failed ? "alert" : "status"}>{notice.text}</p>}
       {prefs.error ? (
@@ -186,7 +204,7 @@ export function CommunityNotifications({ writes }: { writes: boolean }) {
           {inbox.error.status === 401 ? (
             <Link
               className={linkClass}
-              href={customerSignInHref(notificationsHref)}
+              href={customerSignInHref(academy ? academyNotifications : notificationsHref)}
             >
               Sign in
             </Link>
@@ -205,11 +223,7 @@ export function CommunityNotifications({ writes }: { writes: boolean }) {
                 <li key={entry.id} className="space-y-2 rounded-lg border p-4">
                   <p className="font-semibold">{entry.courseTitle}</p>
                   <p>
-                    {entry.kind === "post"
-                      ? "A new course post is available."
-                      : entry.kind === "reply"
-                        ? "A course administrator added a comment."
-                        : moderationMessages[entry.action]}
+                    {notificationMessage(entry)}
                   </p>
                   <p className="text-sm">
                     {entry.read ? "Read" : "Unread"} ·{" "}
@@ -222,9 +236,9 @@ export function CommunityNotifications({ writes }: { writes: boolean }) {
                       <Link
                         className={linkClass}
                         prefetch={false}
-                        href={discussionHref(entry.postId)}
+                        href={academy ? academyDiscussion(entry.postId) : discussionHref(entry.postId)}
                       >
-                        Open post
+                        {entry.kind === "global_reply" ? "Open thread" : "Open post"}
                       </Link>
                     )}
                     {writes && (

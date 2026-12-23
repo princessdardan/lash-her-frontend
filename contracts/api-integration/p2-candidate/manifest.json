@@ -12,19 +12,19 @@
     },
     "community": {
       "repository": "lash-her-community-api",
-      "revision": "ea2c9c717538a4bb22118fee9731cbd0608769d2",
+      "revision": "d42f0a99387324973b2b15cd8720bb3dfa1c5fec",
       "sourcePath": "openapi/community-api.json",
       "file": "community-api.json",
-      "sha256": "85a28cf708b7e659096d5aac4667f324f86dd1bf5ac993b3306200fcfc72a7eb"
+      "sha256": "d9c25009ea0b85bba03ed8a6db0cd371c507dbeee7372496256300ef2e0695fb"
     },
     "enrollmentEvent": {
       "repository": "lash-her-community-api",
-      "revision": "ea2c9c717538a4bb22118fee9731cbd0608769d2",
+      "revision": "d42f0a99387324973b2b15cd8720bb3dfa1c5fec",
       "sourcePath": "contracts/course-enrollment/v1/enrollment-event.schema.json",
       "file": "enrollment-event.schema.json",
       "sha256": "a1635b7725a8331cf4885da6b2c596f07c7272ef1bbd5d66a855b10ece95b01e"
     }
   },
   "boundarySha256": "3a2c75cafceb92f48bb3a2aaaa69edc687d341d9a5bb015e3b11a17e2013ae8d",
-  "readmeSha256": "213f79733acfa2d1354f1e034fb8225c3689c71afdfd07741f8aae068a31f501"
+  "readmeSha256": "c19c7993c64054f9c51e2a4f993141d51313664067f9b778bddf1796a13542ec"
 }

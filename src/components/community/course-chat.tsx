@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { communityFetch, CommunityRequestError } from "@/lib/community/client";
 import type { paths } from "@/lib/api-integration/generated/community-discussions";
 import { DiscussionMessage, TextForm } from "./course-message";
+import { lessonHref } from "@/lib/learning/presentation";
 
 type Chat =
   paths["/v1/spaces/{courseId}/chat"]["get"]["responses"][200]["content"]["application/json"];
@@ -16,14 +17,18 @@ export function CourseChat({
   writes,
   editor,
   onSeen,
+  questionLesson,
 }: {
   api: string;
   courseId: string;
   writes: boolean;
   editor: boolean;
   onSeen: (position: number) => void;
+  questionLesson?: string;
 }) {
   const url = api + "/spaces/" + courseId + "/chat";
+  const [includeLesson, setIncludeLesson] = useState(Boolean(questionLesson));
+  const lessonContext = questionLesson && includeLesson ? `\n\n${lessonHref(courseId, questionLesson)}` : "";
   const [messages, setMessages] = useState<Message[]>();
   const [before, setBefore] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -207,6 +212,7 @@ export function CourseChat({
         {messages.map((message) => (
           <DiscussionMessage
             chat
+            courseId={courseId}
             key={message.id}
             message={message}
             editor={editor}
@@ -229,10 +235,12 @@ export function CourseChat({
       <p role="status">{notice}</p>
       {writes && (
         <TextForm
-          label="Message"
-          button="Send message"
-          max={4000}
-          onSubmit={async (body) => {
+          label={lessonContext ? "Question about this lesson" : "Message"}
+          button={lessonContext ? "Send question" : "Send message"}
+          max={4000 - lessonContext.length}
+          focus={Boolean(lessonContext)}
+          onSubmit={async (text) => {
+            const body = text + lessonContext;
             if (attempt.current?.body !== body)
               attempt.current = { body, messageId: crypto.randomUUID() };
             const saved = await mutate(
@@ -240,7 +248,10 @@ export function CourseChat({
               "POST",
               attempt.current,
             );
-            if (saved) attempt.current = null;
+            if (saved) {
+              attempt.current = null;
+              setIncludeLesson(false);
+            }
             return saved;
           }}
         />
