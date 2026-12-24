@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { privateQualificationSourceApi, privateSourceFailureCategory } from "./release-source-authority.mjs";
+import { privateQualificationSourceApi, privateSourceFailureCategory, privateSourceFailureDiagnostic } from "./release-source-authority.mjs";
 
 const base = "/repos/princessdardan/lash-her-frontend";
 const main = base + "/branches/main";
@@ -35,7 +35,7 @@ test("private source GET retries recognized transport errors and explicit transi
   assert.deepEqual(pauses,[500,1000]);
   const exhausted = transport([status(502),status(504),status(500)]);
   await assert.rejects(exhausted.api(main), error => privateSourceFailureCategory(error)==="service-unavailable" &&
-    !error.message.includes("example server response"));
+    privateSourceFailureDiagnostic(error)==="service-unavailable, HTTP 500" && !error.message.includes("example server response"));
   assert.equal(exhausted.calls.length,3);
 });
 
@@ -57,7 +57,8 @@ test("rate waits use bounded provider timing and ordinary permission failures ne
   }
   for (const code of [301,401,403,404]) {
     const denied = transport([status(code)]);
-    await assert.rejects(denied.api(main),error=>privateSourceFailureCategory(error)==="http-status");
+    await assert.rejects(denied.api(main),error=>privateSourceFailureCategory(error)==="http-status" &&
+      privateSourceFailureDiagnostic(error)===`http-status, HTTP ${code}`);
     assert.equal(denied.calls.length,1);
   }
 });
@@ -72,6 +73,7 @@ test("invalid response, validation and TLS evidence failures are never retried",
   await assert.rejects(tls.api(main),error=>privateSourceFailureCategory(error)==="transport");
   assert.equal(tls.calls.length,1);
   assert.equal(privateSourceFailureCategory(new Error("private validation failure")),"validation");
+  assert.equal(privateSourceFailureDiagnostic(new Error("private validation failure")),"validation");
 });
 
 test("qualified immutable reads are shared, while main, run and approval reads stay fresh", async () => {
