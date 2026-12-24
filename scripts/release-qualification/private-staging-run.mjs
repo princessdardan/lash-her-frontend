@@ -68,9 +68,10 @@ async function provision(env, context, settings, settingsBytes, checkpoint) {
       config: env.PRIVATE_EC2_ACADEMY_PROFILE_SOURCES, candidate, candidateSha256: hash(candidateBytes),
       sourceRoot: resolve(frontend, ".."), directory: join(temp, "private-staging-academy"),
       nodeArchive: join(temp, "private-staging-tools/node-v24.18.0-linux-x64.tar.xz"),
-      nodeSha256: JSON.parse(env.PRIVATE_EC2_STAGING_TOOLCHAIN_PINS).node,
+      nodeSha256: JSON.parse(env.PRIVATE_EC2_STAGING_TOOLCHAIN_PINS).node, checkpoint,
     });
   }
+  checkpoint("prepare-controller");
   const providerDirectory = join(temp, "private-staging-control");
   mkdirSync(providerDirectory, { mode: 0o700 });
   const { privateEc2Provider } = await import("./private-ec2-provider.mjs");
