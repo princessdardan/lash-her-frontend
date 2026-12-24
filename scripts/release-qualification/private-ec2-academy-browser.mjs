@@ -81,7 +81,7 @@ export async function runOwnedAcademyBrowser({ base, input, run = execFileSync, 
   checkAcademyArchivePin(pin, input.candidateSha256);
   assert.equal(pin.revisions.frontend, input.frontendCommit);
   assert.equal(input.launchNonce, process.env.SSM_LaunchNonce, "Academy browser requires the owned bootstrap");
-  assert.ok(Date.parse(input.expiresAt) > Date.now() + 18 * 60_000, "Academy fixture cannot outlast its launch");
+  assert.ok(Date.parse(input.expiresAt) > Date.now() + 25 * 60_000, "Academy fixture cannot outlast its launch");
   checkpoint("academy-archive");
   const archive = join(base, academyArchive);
   assert.deepEqual(await academyFilePin(archive), pin.archive);
@@ -100,20 +100,27 @@ export async function runOwnedAcademyBrowser({ base, input, run = execFileSync, 
   assert.deepEqual([os, architecture, extra], ["linux", "amd64", undefined]);
   const name = `lash-academy-${input.launchNonce}`;
   let receipt;
+  let receiptVerified = false;
   checkpoint("academy-browser");
   try {
-    receipt = JSON.parse(run("docker", ["run", "--rm", "--pull", "never", "--name", name,
+    const output = run("docker", ["run", "--rm", "--pull", "never", "--name", name,
       "--network", "none", "--user", "postgres", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
       "--memory", "5g", "--cpus", "2", "--pids-limit", "512", "--shm-size", "512m", id],
-    { ...options, timeout: 540_000 }));
+    { ...options, timeout: 900_000 });
+    checkpoint("academy-receipt");
+    receipt = JSON.parse(output);
+    checkAcademyHostReceipt(receipt, pin);
+    receiptVerified = true;
+  } catch (error) {
+    if (error?.code === "ETIMEDOUT") checkpoint("academy-browser-timeout");
+    throw error;
   } finally {
+    if (receiptVerified) checkpoint("academy-browser-cleanup");
     // A timed-out Docker client does not necessarily stop its container.
     const containers = run("docker", ["ps", "-a", "--filter", `name=^/${name}$`, "--format", "{{.Names}}"], { ...options, timeout: 15_000 });
     if (containers.trim() === name) run("docker", ["rm", "--force", name], { ...options, timeout: 30_000 });
     else assert.equal(containers.trim(), "");
     run("docker", ["image", "rm", tag], { ...options, timeout: 60_000 });
   }
-  checkpoint("academy-receipt");
-  checkAcademyHostReceipt(receipt, pin);
   return receipt;
 }

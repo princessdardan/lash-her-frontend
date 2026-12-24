@@ -78,7 +78,7 @@ export function runAcademyBrowser({ sourceRoot, pinsFile, receiptFile }) {
         PLAYWRIGHT_JSON_OUTPUT_FILE: reportFile,
         NEXT_TELEMETRY_DISABLED: "1",
       },
-      timeout: 540_000,
+      timeout: 860_000,
       stdio: "inherit",
     });
     assert.ok(statSync(reportFile).size <= 1_048_576);

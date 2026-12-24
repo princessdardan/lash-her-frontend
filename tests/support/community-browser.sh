@@ -21,6 +21,25 @@ for dotenv in "$root/.env" "$root/.env.local" "$root/.env.development" "$root/.e
 done
 node -e 'if (process.versions.node.split(".")[0] !== "24") throw new Error("Use Node 24.")'
 
+# Match the disposable host's two CPUs without widening the inherited affinity.
+if [ "${COMMUNITY_E2E_ACADEMY_PROFILE:-}" = 1 ] && [ "$(uname -s)" = Linux ]; then
+  command -v taskset >/dev/null
+  [ -r /proc/self/status ]
+  fixture_cpus=$(awk '/^Cpus_allowed_list:/ {
+    count = split($2, ranges, ",")
+    selected = 0
+    for (i = 1; i <= count && selected < 2; i++) {
+      count_ends = split(ranges[i], ends, "-")
+      last = count_ends == 2 ? ends[2] : ends[1]
+      for (cpu = ends[1]; cpu <= last && selected < 2; cpu++) {
+        printf "%s%d", selected == 0 ? "" : ",", cpu
+        selected++
+      }
+    }
+  }' /proc/self/status)
+  [ -n "$fixture_cpus" ]
+  taskset -cp "$fixture_cpus" "$$" >/dev/null
+fi
 fixture=$(mktemp -d /tmp/lash-p506-browser.XXXXXX)
 printf 'Community browser logs are in %s\n' "$fixture"
 export COMMUNITY_E2E_FIXTURE_DIRECTORY="$fixture"
@@ -75,6 +94,13 @@ if ! migrate "$root" CI=true PRIVATE_DB_MIGRATION_TARGET=local PRIVATE_DB_MIGRAT
   tail -15 "$fixture/"*-migrate.log
   exit 1
 fi
+run_fixture_ui() {
+  if [ "${COMMUNITY_E2E_ACADEMY_PROFILE:-}" = 1 ]; then
+    exec nice -n 10 "$@"
+  fi
+  exec "$@"
+}
+
 cd "$root"
 psql -X "$COMMUNITY_E2E_COURSE_DATABASE_URL" -q -v ON_ERROR_STOP=1 -f tests/fixtures/public-course-catalog.sql
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$fixture/tls-key.pem" \
@@ -83,7 +109,7 @@ sh tests/support/community-apis.sh >"$fixture/apis.log" 2>&1 &
 api_pid=$!
 node tests/support/community-gateway-fixture.mjs >"$fixture/gateway.log" 2>&1 &
 gateway_pid=$!
-sh tests/support/community-frontend.sh >"$fixture/frontend.log" 2>&1 &
+run_fixture_ui sh tests/support/community-frontend.sh >"$fixture/frontend.log" 2>&1 &
 next_pid=$!
 
 wait_http() {
@@ -102,7 +128,11 @@ if ! wait_http http://127.0.0.1:4107/health "$api_pid" ||
   tail -35 "$fixture/apis.log" "$fixture/gateway.log" "$fixture/frontend.log"
   exit 1
 fi
-if ! node node_modules/@playwright/test/cli.js test -c tests/community.playwright.config.ts --global-timeout=480000 "$@" >"$fixture/browser.log" 2>&1; then
+global_timeout=480000
+if [ "${COMMUNITY_E2E_ACADEMY_PROFILE:-}" = 1 ]; then
+  global_timeout=775000
+fi
+if ! (run_fixture_ui node node_modules/@playwright/test/cli.js test -c tests/community.playwright.config.ts --global-timeout="$global_timeout" "$@") >"$fixture/browser.log" 2>&1; then
   tail -90 "$fixture/browser.log"
   exit 1
 fi

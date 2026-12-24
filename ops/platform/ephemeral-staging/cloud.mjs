@@ -251,7 +251,7 @@ export async function configureEphemeralHost({ aws, settings, plan, host, packet
     invocation.DocumentName !== documentName || invocation.DocumentVersion !== "1") throw new Error("Exact owned bootstrap result required");
   if (invocation.Status === "Failed" || invocation.ResponseCode !== 0) {
     if (privateV4 && invocation.Status === "Failed") {
-      const failure = /^Ephemeral host bootstrap failed \((academy-(?:host-admission|archive|image-load|image-check|browser|receipt|release-runtime))\)(?:\r?\nfailed to run commands: exit status 1)?\r?\n?$/u;
+      const failure = /^Ephemeral host bootstrap failed \((academy-(?:host-admission|archive|image-load|image-check|browser(?:-timeout|-cleanup)?|receipt|release-runtime))\)(?:\r?\nfailed to run commands: exit status 1)?\r?\n?$/u;
       const phase = failure.exec(invocation.StandardErrorContent ?? "")?.[1];
       if (phase) checkpoint(phase);
     }
