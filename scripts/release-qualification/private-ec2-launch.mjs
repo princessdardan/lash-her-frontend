@@ -177,7 +177,7 @@ export async function launchPrivateEc2Staging({
     "-keyout",key,"-out",csr],{timeout:15_000,stdio:"ignore"});
   const bootstrap=createPrivateEc2BootstrapPacket({approvedOperatorRoot,approvedOperatorRevision,settings,plan,host,receipt,
     candidateBytes,clientRequest:readFileSync(csr,"utf8"),directory:join(directory,"bootstrap"),academy,now:now()});
-  const hosted=await configureEphemeralHost({aws,settings,plan,host,packet:bootstrap.packet,toolchain,directory});
+  const hosted=await configureEphemeralHost({aws,settings,plan,host,packet:bootstrap.packet,toolchain,directory,checkpoint});
   verifyPrivateEc2HostProof(hosted,plan,receipt);
   if (academy) checkAcademyHostReceipt(hosted.academyBrowser, academy.pin);
   else assert.equal(hosted.academyBrowser, undefined);

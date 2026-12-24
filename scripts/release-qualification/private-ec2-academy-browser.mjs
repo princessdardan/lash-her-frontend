@@ -75,20 +75,24 @@ export function checkAcademyHostReceipt(receipt, pin) {
   assert.deepEqual(receipt.checks, academyChecks);
 }
 
-export async function runOwnedAcademyBrowser({ base, input, run = execFileSync }) {
+export async function runOwnedAcademyBrowser({ base, input, run = execFileSync, checkpoint = () => {} }) {
   const pin = input.academyBrowser;
   if (pin === undefined) return undefined;
   checkAcademyArchivePin(pin, input.candidateSha256);
   assert.equal(pin.revisions.frontend, input.frontendCommit);
   assert.equal(input.launchNonce, process.env.SSM_LaunchNonce, "Academy browser requires the owned bootstrap");
-  assert.ok(Date.parse(input.expiresAt) > Date.now() + 12 * 60_000, "Academy fixture cannot outlast its launch");
+  assert.ok(Date.parse(input.expiresAt) > Date.now() + 18 * 60_000, "Academy fixture cannot outlast its launch");
+  checkpoint("academy-archive");
   const archive = join(base, academyArchive);
   assert.deepEqual(await academyFilePin(archive), pin.archive);
   const options = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 32_768 };
   const tag = academyImageTag(input.releaseId);
   const existing = run("docker", ["image", "ls", "--quiet", "--filter", `reference=${tag}`], { ...options, timeout: 15_000 });
   assert.equal(existing.trim(), "", "The Academy fixture image already exists on the launch");
-  run("docker", ["load", "--input", archive], { ...options, timeout: 180_000 });
+  // The owned EC2 host has to decompress and write every fixture image layer.
+  checkpoint("academy-image-load");
+  run("docker", ["load", "--input", archive], { ...options, timeout: 360_000 });
+  checkpoint("academy-image-check");
   const image = run("docker", ["image", "inspect", "--format", "{{.Id}} {{.Os}} {{.Architecture}}", tag],
     { ...options, timeout: 15_000 });
   const [id, os, architecture, extra] = image.trim().split(" ");
@@ -96,6 +100,7 @@ export async function runOwnedAcademyBrowser({ base, input, run = execFileSync }
   assert.deepEqual([os, architecture, extra], ["linux", "amd64", undefined]);
   const name = `lash-academy-${input.launchNonce}`;
   let receipt;
+  checkpoint("academy-browser");
   try {
     receipt = JSON.parse(run("docker", ["run", "--rm", "--pull", "never", "--name", name,
       "--network", "none", "--user", "postgres", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -108,6 +113,7 @@ export async function runOwnedAcademyBrowser({ base, input, run = execFileSync }
     else assert.equal(containers.trim(), "");
     run("docker", ["image", "rm", tag], { ...options, timeout: 60_000 });
   }
+  checkpoint("academy-receipt");
   checkAcademyHostReceipt(receipt, pin);
   return receipt;
 }

@@ -392,6 +392,7 @@ commonName = supplied
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  let phase;
   try {
     const base = "/var/lib/lash-her-ephemeral";
     if (process.getuid() !== 0 || process.argv.length !== 2) throw new Error("Owned AWS bootstrap required");
@@ -403,10 +404,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
     let academyBrowser;
     if (input.academyBrowser !== undefined) {
+      phase = "academy-host-admission";
       if (!input.privateOci || input.releaseId !== process.env.SSM_ReleaseId ||
           !/^[a-f0-9]{64}$/u.test(process.env.SSM_PacketSha256 ?? "")) throw new Error("Owned private Academy bootstrap required");
       const { runOwnedAcademyBrowser } = await import("../../../scripts/release-qualification/private-ec2-academy-browser.mjs");
-      academyBrowser = await runOwnedAcademyBrowser({ base, input });
+      academyBrowser = await runOwnedAcademyBrowser({ base, input, checkpoint: value => { phase = value; } });
+      phase = "academy-release-runtime";
     }
     const value = startHost(base, input);
     if (academyBrowser) value.academyBrowser = academyBrowser;
@@ -415,7 +418,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (input.privateOci && Buffer.byteLength(carrier) >= 24_000) throw new Error("SSM host receipt exceeds carrier bounds");
     process.stdout.write(carrier);
   } catch {
-    process.stderr.write("Ephemeral host bootstrap failed\n");
+    process.stderr.write(`Ephemeral host bootstrap failed${phase ? ` (${phase})` : ""}\n`);
     process.exitCode = 1;
   }
 }

@@ -46,9 +46,11 @@ test("the owned host verifies the archive and isolates the browser even after a 
   const input = { launchNonce, releaseId: "p1-10-1", expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(), frontendCommit: revisions.frontend,
     candidateSha256: pin.candidateSha256, academyBrowser: { ...pin, archive: await academyFilePin(path) } };
   const calls = [];
-  const docker = (command, args) => {
+  const phases = [];
+  const docker = (command, args, options) => {
     assert.equal(command, "docker");
     calls.push(args);
+    if (args[0] === "load") assert.equal(options.timeout, 360_000);
     if (args[0] === "image" && args[1] === "inspect") return `${image} linux amd64\n`;
     if (args[0] === "run") {
       assert.equal(args[args.indexOf("--network") + 1], "none");
@@ -60,7 +62,8 @@ test("the owned host verifies the archive and isolates the browser even after a 
     if (args[0] === "ps") return `lash-academy-${launchNonce}\n`;
     return "";
   };
-  await assert.rejects(runOwnedAcademyBrowser({ base, input, run: docker }), /simulated Docker timeout/u);
+  await assert.rejects(runOwnedAcademyBrowser({ base, input, run: docker, checkpoint: phase => phases.push(phase) }), /simulated Docker timeout/u);
+  assert.deepEqual(phases, ["academy-archive", "academy-image-load", "academy-image-check", "academy-browser"]);
   assert.deepEqual(calls.slice(-2), [["rm", "--force", `lash-academy-${launchNonce}`], ["image", "rm", "lash-academy-browser:p1-10-1"]]);
   calls.length = 0;
   writeFileSync(path, "changed archive");
