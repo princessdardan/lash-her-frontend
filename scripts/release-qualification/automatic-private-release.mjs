@@ -28,6 +28,8 @@ export function assertAutomaticCompletionBinding(candidate, current, operation) 
   assert.equal(candidate.artifacts?.frontendMigration?.buildMode === "reused", current.migrationReused === true);
   if (operation === "duplicate") {
     assert.notEqual(candidate.qualificationWorkflow.runId, current.qualificationWorkflow.runId);
+    assert.equal(candidate.qualificationWorkflow.trigger?.delivery === "owner-redelivery",
+      current.qualificationWorkflow.trigger?.delivery === "owner-redelivery", "Signed candidate belongs to another delivery mode");
   } else {
     assert.deepEqual(candidate.qualificationWorkflow, current.qualificationWorkflow);
     assert.deepEqual(candidate.buildWorkflow, current.frontendWorkflow);

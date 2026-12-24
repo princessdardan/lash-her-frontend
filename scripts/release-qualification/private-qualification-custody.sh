@@ -51,7 +51,15 @@ missing() {
 
 if [[ "$operation" == find || "$operation" == record ]]; then
   [[ "$manual" == false && "$phase" == sealed ]] || exit 1
-  tuple_tag="qualification-auto-${PRIVATE_AUTO_TUPLE#sha256:}"
+  tuple_prefix=qualification-auto
+  if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+    case "$(jq -er '.inputs.hint_delivery' "${GITHUB_EVENT_PATH:?}")" in
+      automatic) ;;
+      owner-redelivery) tuple_prefix=qualification-owner-redelivery ;;
+      *) exit 1 ;;
+    esac
+  fi
+  tuple_tag="$tuple_prefix-${PRIVATE_AUTO_TUPLE#sha256:}"
   if [[ "$operation" == record ]]; then
     [[ $# == 4 && "$expected" =~ ^sha256:[a-f0-9]{64}$ && "$(oras resolve "$tag")" == "$expected" ]] || exit 1
     if oras resolve "$repo:$tuple_tag" >"$metadata/prior" 2>"$metadata/prior.error"; then exit 1; fi

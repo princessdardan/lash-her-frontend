@@ -311,6 +311,12 @@ test("automatic private evidence binds the exact tuple, trigger and independentl
   assertAutomaticCompletionBinding(current, duplicate, "duplicate");
   assert.throws(() => assertAutomaticCompletionBinding(current, duplicate, "recheck"));
   assert.throws(() => assertAutomaticCompletionBinding(current, recheck, "duplicate"));
+  const redelivered = structuredClone(current);
+  redelivered.qualificationWorkflow.trigger = { service: "frontend", delivery: "owner-redelivery" };
+  const redelivery = { ...duplicate, qualificationWorkflow: { ...redelivered.qualificationWorkflow, runId: "8364" } };
+  assertAutomaticCompletionBinding(redelivered, redelivery, "duplicate");
+  assert.throws(() => assertAutomaticCompletionBinding(redelivered, duplicate, "duplicate"), /another delivery mode/u);
+  assert.throws(() => assertAutomaticCompletionBinding(current, redelivery, "duplicate"), /another delivery mode/u);
   const reused = structuredClone(current);
   reused.imageEvidenceVersion = 3;
   reused.artifacts.gateway.buildMode = "reused";
