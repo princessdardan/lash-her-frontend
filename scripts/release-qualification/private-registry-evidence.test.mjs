@@ -404,16 +404,25 @@ test("the public automatic publisher checks the first successful upstream CI and
   const payload = { action: "completed", repository: f.mainRun.repository, workflow_run: structuredClone(f.mainRun) };
   f.producer.status = "in_progress";
   f.producer.conclusion = null;
-  const run = () => verifyAutomaticFrontendPublisher({ api: f.api, environment, payload });
+  let phase;
+  const run = () => verifyAutomaticFrontendPublisher({ api: f.api, environment, payload,
+    checkpoint: value => { phase = value; } });
   assert.equal((await run()).ciRunId, "351");
+  assert.equal(phase, "publisher-source-recheck");
   payload.workflow_run.id = 350;
   await assert.rejects(run());
   payload.workflow_run.id = 351;
   f.mainRun.conclusion = "failure";
   await assert.rejects(run());
+  assert.equal(phase, "main-ci-evidence");
   f.mainRun.conclusion = "success";
+  f.pr.state = "open";
+  await assert.rejects(run());
+  assert.equal(phase, "reviewed-merge");
+  f.pr.state = "closed";
   f.producer.run_attempt = 2;
   await assert.rejects(run());
+  assert.equal(phase, "publisher-run");
   const docs = "9".repeat(40);
   const projection = addDocumentationHead(f, "frontend", docs);
   f.producer.run_attempt = 1;

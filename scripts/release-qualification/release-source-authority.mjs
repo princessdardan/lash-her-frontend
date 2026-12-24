@@ -24,14 +24,21 @@ const maxRetryDelayMs = 5_000;
 const attempts = 3;
 
 class PrivateSourceReadError extends Error {
-  constructor(category) {
+  constructor(category, status) {
     super("Private GitHub source read refused");
     this.category = category;
+    this.status = status;
   }
 }
 
 export function privateSourceFailureCategory(error) {
   return error instanceof PrivateSourceReadError ? error.category : "validation";
+}
+
+export function privateSourceFailureDiagnostic(error) {
+  const category = privateSourceFailureCategory(error);
+  const status = error instanceof PrivateSourceReadError ? error.status : undefined;
+  return Number.isInteger(status) && status >= 300 && status <= 599 ? `${category}, HTTP ${status}` : category;
 }
 
 function responseRetry(response, attempt, now) {
@@ -89,7 +96,7 @@ export function privateQualificationSourceApi(token, request = globalThis.fetch,
         ({category, delay} = responseRetry(response, attempt, now()));
         await response.body?.cancel().catch(() => {});
       }
-      if (delay === undefined || attempt === attempts - 1) throw new PrivateSourceReadError(category);
+      if (delay === undefined || attempt === attempts - 1) throw new PrivateSourceReadError(category, response?.status);
       await pause(delay);
     }
     throw new PrivateSourceReadError("transport");
