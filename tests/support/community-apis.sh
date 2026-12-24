@@ -63,6 +63,7 @@ fi
 ) &
 community_pid=$!
 
-env -i PATH="$PATH" node "$support/community-authority-fixture.mjs" &
+env -i PATH="$PATH" COMMUNITY_E2E_ACADEMY_PROFILE="${COMMUNITY_E2E_ACADEMY_PROFILE:-}" \
+  node "$support/community-authority-fixture.mjs" &
 relay_pid=$!
 wait "$course_pid" "$community_pid" "$relay_pid"

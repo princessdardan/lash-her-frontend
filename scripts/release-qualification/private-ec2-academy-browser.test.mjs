@@ -47,6 +47,8 @@ test("the owned host verifies the archive and isolates the browser even after a 
     candidateSha256: pin.candidateSha256, academyBrowser: { ...pin, archive: await academyFilePin(path) } };
   const calls = [];
   const phases = [];
+  let browserOutput;
+  let cleanupError;
   const docker = (command, args, options) => {
     assert.equal(command, "docker");
     calls.push(args);
@@ -57,14 +59,23 @@ test("the owned host verifies the archive and isolates the browser even after a 
       assert.equal(args[args.indexOf("--pull") + 1], "never");
       assert.equal(args[args.indexOf("--user") + 1], "postgres");
       assert.ok(!["--env", "--volume", "--mount", "--privileged"].some(flag => args.includes(flag)));
-      throw new Error("simulated Docker timeout");
+      if (browserOutput !== undefined) return browserOutput;
+      throw Object.assign(new Error("simulated Docker timeout"), { code: "ETIMEDOUT" });
     }
     if (args[0] === "ps") return `lash-academy-${launchNonce}\n`;
+    if (args[0] === "image" && args[1] === "rm" && cleanupError) throw cleanupError;
     return "";
   };
   await assert.rejects(runOwnedAcademyBrowser({ base, input, run: docker, checkpoint: phase => phases.push(phase) }), /simulated Docker timeout/u);
-  assert.deepEqual(phases, ["academy-archive", "academy-image-load", "academy-image-check", "academy-browser"]);
+  assert.deepEqual(phases, ["academy-archive", "academy-image-load", "academy-image-check", "academy-browser", "academy-browser-timeout"]);
   assert.deepEqual(calls.slice(-2), [["rm", "--force", `lash-academy-${launchNonce}`], ["image", "rm", "lash-academy-browser:p1-10-1"]]);
+  browserOutput = "invalid JSON";
+  await assert.rejects(runOwnedAcademyBrowser({ base, input, run: docker, checkpoint: phase => phases.push(phase) }), SyntaxError);
+  assert.equal(phases.at(-1), "academy-receipt");
+  browserOutput = JSON.stringify(receipt);
+  cleanupError = new Error("simulated cleanup failure");
+  await assert.rejects(runOwnedAcademyBrowser({ base, input, run: docker, checkpoint: phase => phases.push(phase) }), cleanupError);
+  assert.equal(phases.at(-1), "academy-browser-cleanup");
   calls.length = 0;
   writeFileSync(path, "changed archive");
   await assert.rejects(runOwnedAcademyBrowser({ base, input, run: docker }));

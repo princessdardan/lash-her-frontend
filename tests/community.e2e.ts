@@ -1448,6 +1448,7 @@ test("Academy launches the course and owner workspaces with enrollment-gated Glo
   browser,
   request,
 }) => {
+  const isolatedAcademy = process.env.COMMUNITY_E2E_ACADEMY_PROFILE === "1";
   const db = new Pool({ connectionString: databaseUrl("frontend") });
   const courseDb = new Pool({ connectionString: databaseUrl("course") });
   const communityDb = new Pool({ connectionString: databaseUrl("community") });
@@ -1478,7 +1479,7 @@ test("Academy launches the course and owner workspaces with enrollment-gated Glo
     ).toEqual([]);
     await page.goto("/academy");
     await expect(page).toHaveURL(/\/academy\/catalog$/);
-    await expect(page.getByRole("complementary", { name: "Global chat" })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("complementary", { name: "Global chat" })).toBeVisible({ timeout: isolatedAcademy ? 60_000 : 15_000 });
     await page.getByRole("navigation", { name: "Academy", exact: true }).getByRole("link", { name: "Global chat", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Global chat", exact: true }),
@@ -1534,7 +1535,10 @@ test("Academy launches the course and owner workspaces with enrollment-gated Glo
     const root = await sent;
     expect(root.status()).toBe(201);
     const id = (await root.json()).id;
-    await expect(page.getByText(text)).toBeVisible({ timeout: 12000 });
+    // Park the staff tab until it participates again so its list polling does not
+    // contend with the learner's cold fixture routes and entitlement request.
+    await author.goto("about:blank");
+    await expect(page.getByText(text)).toBeVisible({ timeout: isolatedAcademy ? 60_000 : 12_000 });
     await page
       .getByRole("article")
       .filter({ hasText: text })
@@ -1547,9 +1551,31 @@ test("Academy launches the course and owner workspaces with enrollment-gated Glo
     await expect(page.getByText("An active course enrollment is required to reply.")).toBeVisible();
     await expect(page.getByLabel("Reply to thread")).toHaveCount(0);
     const replyPath = "/api/community/academy/global/threads/" + id + "/replies";
-    expect((await page.request.post(replyPath, {
+    if (isolatedAcademy) {
+      // Compile the cold Next route without making an enrollment decision or a write.
+      expect((await page.request.get(replyPath)).status()).toBe(405);
+    }
+    const expectNoPersistedReplies = async () => {
+      const rows = await communityDb.query("select id from community_content where parent_id = $1", [id]);
+      expect(rows.rowCount).toBe(0);
+    };
+    const denied = await page.request.post(replyPath, {
       headers: csrf, data: { body: "Enrollment required", enrollmentCourseId: mini },
-    })).status()).toBe(403);
+    });
+    expect(denied.status()).toBe(403);
+    await expectNoPersistedReplies();
+    expect((await (await page.request.get(`/api/community/discussions/${id}`)).json()).comments).toEqual([]);
+    expect((await request.put(authorityFixture + "/fixture/offline")).status()).toBe(204);
+    try {
+      const unavailable = await page.request.post(replyPath, {
+        headers: csrf, data: { body: "Authority unavailable", enrollmentCourseId: mini },
+      });
+      expect(unavailable.status()).toBe(503);
+    } finally {
+      expect((await request.put(authorityFixture + "/fixture/online")).status()).toBe(204);
+    }
+    await expectNoPersistedReplies();
+    expect((await (await page.request.get(`/api/community/discussions/${id}`)).json()).comments).toEqual([]);
 
     await test.step("Learner Academy", async () => {
       await page.goto("/academy/catalog/free-mini-course");
@@ -1603,7 +1629,7 @@ test("Academy launches the course and owner workspaces with enrollment-gated Glo
       await author.getByLabel("Reply to thread").fill("Hello from staff");
       await author.getByRole("button", { name: "Send reply" }).click();
       await expect(page.getByText("Hello from staff")).toBeVisible({
-        timeout: 12000,
+        timeout: isolatedAcademy ? 60_000 : 12_000,
       });
       const inbox = "/api/community/academy/notifications";
       const notifications = async () => (await (await page.request.get(inbox)).json()).notifications;
@@ -1632,6 +1658,7 @@ test("Academy launches the course and owner workspaces with enrollment-gated Glo
       expect((await notifications()).map((entry: { kind: string }) => entry.kind))
         .toEqual(expect.arrayContaining(["update", "post", "global_reply"]));
     });
+    if (isolatedAcademy) await page.goto("about:blank");
     await test.step("Community moderation", async () => {
       const messageId = randomUUID();
       expect((await staff.request.post(editorApi + `/spaces/${mini}/chat`, {
@@ -1667,6 +1694,11 @@ test("Academy launches the course and owner workspaces with enrollment-gated Glo
       await author.getByLabel("Confirm grant revocation").check();
       await author.getByRole("button", { name: "Revoke manual access" }).click();
       await expect(author.getByText(/Manual revocation and audit confirmed/)).toBeVisible();
+      const revoked = await courseDb.query(
+        "select status, revoke_reason from entitlement_grants where id = $1 and course_id = $2 and user_id = $3",
+        [grant.command.effects[0].grantId, paidCourse, learnerId],
+      );
+      expect(revoked.rows).toEqual([{ status: "revoked", revoke_reason: "manual" }]);
     });
   } finally {
     await Promise.all([staff.close(), db.end(), courseDb.end(), communityDb.end()]);

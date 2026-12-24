@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request as requestCourse } from "node:http";
+import { pipeline } from "node:stream/promises";
 
 let outage = false;
+function reportAuthorityTiming(start, status) {
+  if (process.env.COMMUNITY_E2E_ACADEMY_PROFILE !== "1") return;
+  const elapsedMs = Math.round(performance.now() - start);
+  if (status >= 500 || elapsedMs >= 750) console.error(JSON.stringify({ phase: "course-entitlement-relay", status, elapsedMs }));
+}
 const server = createServer(async (request, response) => {
+  const start = performance.now();
   try {
     if (
       request.method === "PUT" &&
@@ -27,22 +34,30 @@ const server = createServer(async (request, response) => {
     }
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    const result = await fetch("http://127.0.0.1:4107" + request.url, {
-      method: "POST",
-      headers: {
-        authorization: request.headers.authorization,
-        "content-type": "application/json",
-        "x-request-id": request.headers["x-request-id"],
-      },
-      body: Buffer.concat(chunks),
-      signal: AbortSignal.timeout(2_000),
+    const result = await new Promise((resolve, reject) => {
+      const requestId = request.headers["x-request-id"];
+      const upstream = requestCourse("http://127.0.0.1:4107" + request.url, {
+        method: "POST",
+        headers: {
+          authorization: request.headers.authorization,
+          "content-type": "application/json",
+          ...(requestId ? { "x-request-id": requestId } : {}),
+        },
+        signal: AbortSignal.timeout(2_000),
+      }, resolve);
+      upstream.once("error", reject);
+      upstream.end(Buffer.concat(chunks));
     });
-    response.writeHead(result.status, {
-      "content-type": result.headers.get("content-type") ?? "application/json",
+    const status = result.statusCode ?? 502;
+    response.writeHead(status, {
+      "content-type": result.headers["content-type"] ?? "application/json",
     });
-    response.end(Buffer.from(await result.arrayBuffer()));
+    await pipeline(result, response);
+    reportAuthorityTiming(start, status);
   } catch {
-    response.writeHead(502).end();
+    if (!response.headersSent && !response.destroyed) response.writeHead(502).end();
+    else response.destroy();
+    reportAuthorityTiming(start, 502);
   }
 });
 server.listen(4109, "127.0.0.1", () =>

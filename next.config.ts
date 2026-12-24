@@ -3,6 +3,10 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   serverExternalPackages: ["ws"],
   reactCompiler: true,
+  // The one-shot synthetic Academy browser never reuses an on-disk dev cache.
+  ...(process.env.NODE_ENV === "development" && process.env.COMMUNITY_E2E_ACADEMY_PROFILE === "1"
+    ? { experimental: { turbopackFileSystemCacheForDev: false } }
+    : {}),
   turbopack: {
     root: process.cwd(),
   },
