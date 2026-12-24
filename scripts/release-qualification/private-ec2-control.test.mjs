@@ -97,6 +97,7 @@ test("private SSM starts only after separately proven toolchain readiness for th
   let supplied=marker;
   let absent=true;
   let carrier=JSON.stringify({...plan,gatewayIp:host.gatewayIp})+"\n";
+  let failure;
   const markerKey=`bootstrap/${plan.releaseId}/${plan.launchNonce}.ready.json`;
   const aws=async (service,operation,args)=>{
     counters.push(operation);
@@ -129,7 +130,8 @@ test("private SSM starts only after separately proven toolchain readiness for th
         return {Command:{CommandId:"12345678-1234-1234-1234-123456789abc"}};
       case "get-command-invocation":
         return {InstanceId:host.instanceId,CommandId:readArg("--command-id"),DocumentName:"lash-her-ephemeral-private-bootstrap-v2",
-          DocumentVersion:"1",Status:"Success",ResponseCode:0,StandardOutputContent:carrier};
+          DocumentVersion:"1",...(failure === undefined ? {Status:"Success",ResponseCode:0,StandardOutputContent:carrier}
+            : {Status:"Failed",ResponseCode:1,StandardErrorContent:failure})};
       default: assert.fail(operation);
     }
   };
@@ -140,6 +142,14 @@ test("private SSM starts only after separately proven toolchain readiness for th
   await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory}),/Complete private EC2 host receipt/u);
   carrier=" ".repeat(24_000)+"\n";
   await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory}),/Complete private EC2 host receipt/u);
+  const phases=[];
+  const checkpoint=phase=>phases.push(phase);
+  failure="Ephemeral host bootstrap failed (academy-image-load)\nfailed to run commands: exit status 1\n";
+  await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory,checkpoint}),/Owned bootstrap command failed/u);
+  assert.deepEqual(phases,["academy-image-load"]);
+  failure+="private child output";
+  await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory,checkpoint}),/Owned bootstrap command failed/u);
+  assert.deepEqual(phases,["academy-image-load"]);
   supplied={...marker,instanceId:"i-77777777777777777"};
   counters.length=0;
   await assert.rejects(configureEphemeralHost({aws,settings,plan,host,packet,toolchain,directory}));

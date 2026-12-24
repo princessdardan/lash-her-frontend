@@ -218,7 +218,7 @@ export async function verifyEphemeralToolchainReady({ aws, settings, plan, host,
   }
 }
 
-export async function configureEphemeralHost({ aws, settings, plan, host, packet, pause, toolchain, directory }) {
+export async function configureEphemeralHost({ aws, settings, plan, host, packet, pause, toolchain, directory, checkpoint = () => {} }) {
   const privateV4 = toolchain !== undefined;
   const documentName = privateV4 ? "lash-her-ephemeral-private-bootstrap-v2" : "lash-her-ephemeral-bootstrap-v1";
   const documentHash = privateV4 ? settings.privateSsmDocumentHash : settings.ssmDocumentHash;
@@ -245,11 +245,18 @@ export async function configureEphemeralHost({ aws, settings, plan, host, packet
   const id = result.Command?.CommandId;
   if (!/^[a-f0-9-]{36}$/u.test(id ?? "")) throw new Error("Invalid owned bootstrap command ID");
   const invocation = await poll(155, () => aws("ssm", "get-command-invocation", ["--command-id", id, "--instance-id", host.instanceId],
-    stderr => /\(InvocationDoesNotExist\)/u.test(stderr)), value => value?.Status === "Success",
+    stderr => /\(InvocationDoesNotExist\)/u.test(stderr)), value => ["Success", "Failed"].includes(value?.Status),
   value => value === null || ["Pending", "InProgress", "Delayed"].includes(value.Status), pause);
   if (invocation.InstanceId !== host.instanceId || invocation.CommandId !== id ||
-    invocation.DocumentName !== documentName || invocation.DocumentVersion !== "1" ||
-    invocation.ResponseCode !== 0) throw new Error("Exact owned bootstrap result required");
+    invocation.DocumentName !== documentName || invocation.DocumentVersion !== "1") throw new Error("Exact owned bootstrap result required");
+  if (invocation.Status === "Failed" || invocation.ResponseCode !== 0) {
+    if (privateV4 && invocation.Status === "Failed") {
+      const failure = /^Ephemeral host bootstrap failed \((academy-(?:host-admission|archive|image-load|image-check|browser|receipt|release-runtime))\)(?:\r?\nfailed to run commands: exit status 1)?\r?\n?$/u;
+      const phase = failure.exec(invocation.StandardErrorContent ?? "")?.[1];
+      if (phase) checkpoint(phase);
+    }
+    throw new Error("Owned bootstrap command failed");
+  }
   const carrier = invocation.StandardOutputContent;
   if (privateV4 && (typeof carrier !== "string" || Buffer.byteLength(carrier) >= 24_000 || !carrier.endsWith("\n"))) {
     throw new Error("Complete private EC2 host receipt required");
